@@ -17468,7 +17468,7 @@ paths:
                 error: Request failed
                 code: VALIDATION_FAILED
         '409':
-          description: 'A rule with this name already exists. Code: CONFLICT.'
+          description: 'A rule with this name already exists (code CONFLICT), or the project already has the most enabled chains set to kill, 64 (code KILL_CHAIN_LIMIT).'
           content:
             application/json:
               schema:
@@ -17500,7 +17500,7 @@ paths:
     put:
       summary: Update a correlation rule
       operationId: CorrelationRulesHandler_Update
-      description: Changes a rule and reloads the engine. A custom rule can change description, enabled, entity, span and stages (name is fixed). A built-in rule can only be enabled or disabled and given a description; its stages are the audited detection itself. Validation is the same as on create. Writes the audit entry correlation.rule_updated. Owner only.
+      description: Changes a rule and reloads the engine. A custom rule can change description, enabled, entity, span and stages (name is fixed). A built-in rule can only be enabled or disabled, given a description and given an action; its stages are the audited detection itself. Validation is the same as on create. Writes the audit entry correlation.rule_updated. Owner only.
       tags:
         - Projects
         - Runtime security
@@ -17589,6 +17589,15 @@ paths:
               example:
                 error: Request failed
                 code: VALIDATION_FAILED
+        '409':
+          description: 'The project already has the most enabled chains set to kill, 64. Code: KILL_CHAIN_LIMIT.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: A project can have at most 64 enabled chains set to kill.
+                code: KILL_CHAIN_LIMIT
         '429':
           description: 'Rate limit exceeded. Codes: RATE_LIMITED, RATE_LIMIT_EXCEEDED. May carry Retry-After.'
           content:
@@ -21036,6 +21045,12 @@ components:
           minItems: 2
           maxItems: 8
           description: Ordered steps; 2 to 8, each with at least one condition.
+        action:
+          type: string
+          enum:
+            - escalate
+            - kill
+          description: What a completed chain does. Omitted or empty means escalate.
       required:
         - name
         - stages
@@ -21086,6 +21101,12 @@ components:
           minItems: 2
           maxItems: 8
           description: Ordered steps; 2 to 8.
+        action:
+          type: string
+          enum:
+            - escalate
+            - kill
+          description: 'What a completed chain does: escalate raises the completing event to critical; kill also has the host agents of the project kill the process that completes it and, where Kill blocking is on, block its last step.'
       required:
         - id
         - name
@@ -21095,7 +21116,7 @@ components:
       additionalProperties: false
     CorrelationRuleUpdateRequest:
       type: object
-      description: Partial update. Built-in rules accept only enabled and description. Unknown fields are ignored.
+      description: Partial update. Built-in rules accept only enabled, description and action. Unknown fields are ignored.
       properties:
         name:
           type: string
@@ -21125,6 +21146,12 @@ components:
           minItems: 2
           maxItems: 8
           description: New steps. Omitted keeps the current ones. Ignored for built-in rules.
+        action:
+          type: string
+          enum:
+            - escalate
+            - kill
+          description: What a completed chain does. Omitted or empty keeps the current action. A built-in rule may change it.
       required: []
       additionalProperties: false
       example:

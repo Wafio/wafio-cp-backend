@@ -35,6 +35,9 @@ type CorrelationRule struct {
 	Entity  string             `json:"entity"` // CorrelateByProcess | CorrelateByCgroup
 	MaxSpan time.Duration      `json:"max_span"`
 	Stages  []CorrelationStage `json:"stages"`
+	// Action: escalate ("" too) escalates the completing event at ingest;
+	// kill also has host agents stop the chain on the host.
+	Action string `json:"action,omitempty"`
 
 	// Technique/Tactic name the MITRE ATT&CK attribution of a completed
 	// chain; the incident the escalated event opens groups under it instead

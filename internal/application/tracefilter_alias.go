@@ -13,9 +13,19 @@ type (
 	CorrelationStage     = tracefilter.CorrelationStage
 	CorrelationRule      = tracefilter.CorrelationRule
 	CorrelationEvent     = tracefilter.CorrelationEvent
+	CorrelationEngine    = tracefilter.CorrelationEngine
+	CorrelationStep      = tracefilter.CorrelationStep
 	TraceForwardVerdict  = tracefilter.TraceForwardVerdict
 	TraceForwardReport   = tracefilter.TraceForwardReport
 	TraceForwardFilter   = tracefilter.TraceForwardFilter
+)
+
+// Correlation entities and actions.
+const (
+	CorrelateByProcess        = tracefilter.CorrelateByProcess
+	CorrelateByCgroup         = tracefilter.CorrelateByCgroup
+	CorrelationActionEscalate = tracefilter.CorrelationActionEscalate
+	CorrelationActionKill     = tracefilter.CorrelationActionKill
 )
 
 // Destination scopes of dest_scope.
@@ -44,14 +54,11 @@ var (
 	NewTraceRuleEvaluator   = tracefilter.NewTraceRuleEvaluator
 	BuildTraceForwardFilter = tracefilter.BuildTraceForwardFilter
 	ParseTraceForwardFilter = tracefilter.ParseTraceForwardFilter
+	NewCorrelationEngine    = tracefilter.NewCorrelationEngine
+	ValidateCorrelationRule = tracefilter.ValidateCorrelationRule
 
 	// Unexported names the rest of this package still uses.
-	matchConditions         = tracefilter.MatchConditions
 	toCorrelationEvent      = tracefilter.ToCorrelationEvent
 	buildTraceForwardFilter = tracefilter.BuildTraceForwardFilterSized
 	storeTraceEvent         = tracefilter.StoreTraceEvent
-	boolValue               = tracefilter.ConditionBool
-	asString                = tracefilter.ConditionString
-	asSlice                 = tracefilter.ConditionStrings
-	severityValue           = tracefilter.ConditionSeverity
 )

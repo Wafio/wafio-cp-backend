@@ -105,6 +105,10 @@ type Server struct {
 	// EBPFPrepare decodes a v2 batch once before receipt deduplication. If
 	// decoding fails, the legacy callback preserves malformed-batch behavior.
 	EBPFPrepare func(payload []byte) (PreparedHostTelemetry, error)
+	// CorrelationEnforcement returns the correlation enforcement message of
+	// a project (correlation_enforce.go). Wired in cmd/wafio/serve.go; nil
+	// sends none.
+	CorrelationEnforcement func(projectID string) []byte
 
 	// KeyCrypto opens the sealed private keys of uploaded certificates for delivery to an agent
 	// (certificate_install.go). With none, no key can be opened and no delivery happens.
@@ -250,6 +254,8 @@ type streamHandle struct {
 	// features is Hello.features: capabilities the agent binary reports
 	// (script_rules, no_script_rules; see engine.AgentScriptRules).
 	features []string
+	// correlationMu orders the correlation enforcement sends of the stream.
+	correlationMu sync.Mutex
 	// legacyLogged holds the legacy-setting rewrites already logged on this
 	// connection (one line per scope and rewrite).
 	legacyLogged sync.Map
@@ -1407,6 +1413,7 @@ func (s *Server) Stream(stream agentv1.AgentControl_StreamServer) error {
 	defer handle.stopDeliveries()
 	defer handle.dropPurges()
 	s.announceTelemetryDemand(handle)
+	s.sendCorrelationEnforcement(handle)
 
 	// Send initial bundle for WAF agents only. Host/eBPF agents don't need routing
 	// config; sending a WAF bundle to them would be wasteful/confusing.

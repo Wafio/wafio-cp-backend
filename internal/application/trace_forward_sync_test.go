@@ -261,7 +261,7 @@ func TestRefreshTraceForwardFilters(t *testing.T) {
 	rules.set("h1", changed)
 	svc.RefreshTraceForwardFilters(project, "h1")
 	pushes := wait(2)
-	_, want := BuildTraceForwardFilter(changed, Correlations().engine(project).rules)
+	_, want := BuildTraceForwardFilter(changed, Correlations().engine(project).Rules())
 	for _, p := range pushes {
 		if _, d, err := ParseTraceForwardFilter(p.filter); err != nil || d != want {
 			t.Fatalf("pushed digest %q (%v), want %q", d, err, want)

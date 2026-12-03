@@ -100,3 +100,55 @@ func TestDBEnabledCorrelationRulesByProject(t *testing.T) {
 		t.Fatal("project without rows was loaded")
 	}
 }
+
+// The action is stored, read back by every reader and kept for a built-in when
+// its stages are replaced by the current definition.
+func TestDBCorrelationRuleAction(t *testing.T) {
+	dsn := os.Getenv("TEST_DB_URL")
+	if dsn == "" {
+		t.Skip("TEST_DB_URL not set")
+	}
+	ctx := context.Background()
+	repo, err := New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	project, user := dbfixture.SeedProject(t, repo.DB)
+	defer func() { _ = dbfixture.DeleteUser(repo.DB, user) }()
+	if err := repo.CorrelationRules.SeedBuiltins(ctx, project); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := repo.CorrelationRules.List(ctx, project)
+	if err != nil || len(stored) == 0 {
+		t.Fatalf("list: %v %d", err, len(stored))
+	}
+	b := stored[0]
+	if b.Rule.Action != application.CorrelationActionEscalate {
+		t.Fatalf("seeded action %q, want escalate", b.Rule.Action)
+	}
+	b.Rule.Action = application.CorrelationActionKill
+	if err := repo.CorrelationRules.Update(ctx, project, b.ID, &b); err != nil {
+		t.Fatal(err)
+	}
+	got, err := repo.CorrelationRules.Get(ctx, project, b.ID)
+	if err != nil || got.Rule.Action != application.CorrelationActionKill || len(got.Rule.Stages) == 0 {
+		t.Fatalf("get after update: %v %+v", err, got)
+	}
+	byProject, err := repo.CorrelationRules.EnabledCorrelationRulesByProject(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kills := 0
+	for _, r := range byProject[project] {
+		if r.Kills() {
+			kills++
+		}
+	}
+	if kills != 1 {
+		t.Fatalf("%d kill chains loaded, want 1", kills)
+	}
+	if _, err := repo.DB.Exec(ctx, `UPDATE correlation_rules SET action = 'block' WHERE id = $1`, b.ID); err == nil {
+		t.Fatal("the column took an unknown action")
+	}
+}

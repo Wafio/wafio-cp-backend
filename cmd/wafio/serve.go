@@ -453,7 +453,9 @@ func runServe(*cobra.Command, []string) error {
 							repo.DetectionRules.SetChangeHook(hostTelemetry.RefreshTraceForwardFilters)
 							application.Correlations().SetChangeHook(func(projectID string) {
 								hostTelemetry.RefreshTraceForwardFilters(projectID, "")
+								agentGRPCSrv.PushCorrelationEnforcement(projectID)
 							})
+							agentGRPCSrv.CorrelationEnforcement = application.Correlations().Enforcement
 							agentGRPCSrv.EBPFIngest = hostTelemetry.IngestJSON
 							agentGRPCSrv.EBPFPrepare = func(payload []byte) (agentserver.PreparedHostTelemetry, error) {
 								return hostTelemetry.Prepare(payload)

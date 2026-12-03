@@ -264,3 +264,26 @@ func (v TraceForwardVerdict) String() string {
 	}
 	return fmt.Sprintf("verdict(%d)", uint8(v))
 }
+
+// CorrelationView is the correlation engine's view of one trace event as the
+// agent encodes it, classified as ingest classifies it before correlating:
+// paths, lineage and the detection rules of the filter (f nil: none).
+// suppressed: ingest drops the event before correlation. ok is false for an
+// event that does not decode or completes one already sent.
+func (f *TraceForwardFilter) CorrelationView(event []byte, ts time.Time) (ev CorrelationEvent, suppressed, ok bool) {
+	var t TraceEventPayload
+	if gojson.Unmarshal(event, &t) != nil || t.OutcomeUpdate {
+		return CorrelationEvent{}, false, false
+	}
+	rules := noDetectionRules
+	if f != nil {
+		rules = f.rules
+	}
+	if suppressed, _, _ = ClassifyTraceEvent(&t, rules); suppressed {
+		return CorrelationEvent{}, true, true
+	}
+	return ToCorrelationEvent(&t, ts), false, true
+}
+
+// noDetectionRules classifies without detection rules.
+var noDetectionRules = NewTraceRuleEvaluator(nil)

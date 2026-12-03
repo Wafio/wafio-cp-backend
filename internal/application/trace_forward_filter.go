@@ -204,7 +204,7 @@ func (fs *traceForwardSync) filterFor(projectID, hostID string, rules []domain.D
 		msg   []byte
 	}
 	v, _, _ := fs.builds.Do(fmt.Sprintf("%s\x00%p\x00%d\x00%p", key, first, len(rules), engine), func() (any, error) {
-		msg, digest, size := buildTraceForwardFilter(rules, engine.rules)
+		msg, digest, size := buildTraceForwardFilter(rules, engine.Rules())
 		if msg == nil {
 			return built{}, nil
 		}
@@ -263,7 +263,7 @@ func (s *HostTelemetryIngest) pushTraceForward(streamProjectID, agentID string, 
 	}
 	if msg == nil {
 		var digest string
-		msg, digest, _ = buildTraceForwardFilter(entry.rules, entry.engine.rules)
+		msg, digest, _ = buildTraceForwardFilter(entry.rules, entry.engine.Rules())
 		if msg == nil || digest != entry.digest {
 			return
 		}

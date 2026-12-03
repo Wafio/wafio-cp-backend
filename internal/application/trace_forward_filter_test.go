@@ -3,7 +3,6 @@ package application
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"maps"
 	"math/rand/v2"
 	"os"
@@ -138,24 +137,8 @@ func ruleIDs(rules []*CorrelationRule) []string {
 	return ids
 }
 
-// liveChains lists the chain state that can still change a verdict at now:
-// open chains not yet stale and completions still cooling down.
-func liveChains(e *CorrelationEngine, now time.Time) map[string]string {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	out := map[string]string{}
-	for _, rule := range e.rules {
-		for entity, p := range e.chain[rule.ID] {
-			switch {
-			case p.stage < 0 && now.Before(p.coolUntil):
-				out[rule.ID+"/"+entity] = "cool:" + p.coolUntil.String()
-			case p.stage >= 0 && now.Sub(p.lastAt) <= correlationStateTTL+rule.MaxSpan:
-				out[rule.ID+"/"+entity] = fmt.Sprintf("stage %d at %s", p.stage, p.lastAt)
-			}
-		}
-	}
-	return out
-}
+// liveChains lists the chain state that can still change a verdict at now.
+func liveChains(e *CorrelationEngine, now time.Time) map[string]string { return e.LiveChains(now) }
 
 func TestForwardedRuleHitsAcceptsOnlyKnownRules(t *testing.T) {
 	ev := NewTraceRuleEvaluator(forwardTestRules())
@@ -235,7 +218,7 @@ func TestIngestTraceForwardHitsAndSync(t *testing.T) {
 		t.Fatalf("pushes %+v, want one to %s/agent-1", pusher.pushes, project)
 	}
 	want := pusher.lastDigest(t)
-	_, expected := BuildTraceForwardFilter(rules.rules, Correlations().engine(project).rules)
+	_, expected := BuildTraceForwardFilter(rules.rules, Correlations().engine(project).Rules())
 	if want != expected {
 		t.Fatalf("pushed digest %q, ingest evaluates %q", want, expected)
 	}
