@@ -1,6 +1,6 @@
 # Control plane image. The build stage holds the toolchain and the whole checkout; the image that runs holds the
 # binary, the migrations and the example configuration, and runs as a user without root.
-FROM golang:1.26 AS build
+FROM golang:1.27 AS build
 WORKDIR /src
 COPY . .
 ENV CGO_ENABLED=0 GOOS=linux GOARCH=amd64
