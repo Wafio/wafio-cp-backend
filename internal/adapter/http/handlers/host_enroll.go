@@ -7,7 +7,7 @@ import (
 	"log/slog"
 	"strings"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/wafio/wafio-cp-backend/internal/application"
 	"github.com/wafio/wafio-cp-backend/internal/certutil"
 	"github.com/wafio/wafio-cp-backend/internal/domain"
@@ -32,7 +32,7 @@ type hostEnrollBody struct {
 	AgentName string `json:"agent_name"`
 }
 
-func enrollError(c *fiber.Ctx, status int, code, msg string) error {
+func enrollError(c fiber.Ctx, status int, code, msg string) error {
 	return c.Status(status).JSON(fiber.Map{"error": msg, "code": code})
 }
 
@@ -41,7 +41,7 @@ func enrollError(c *fiber.Ctx, status int, code, msg string) error {
 //	POST /api/internal/host-enroll
 //	X-Wafio-Host-Key: wafh_…
 //	{"csr_pem": "-----BEGIN CERTIFICATE REQUEST-----…", "agent_kind": "host", "agent_name": "web-1@ebpf"}
-func (h *HostEnrollHandler) Enroll(c *fiber.Ctx) error {
+func (h *HostEnrollHandler) Enroll(c fiber.Ctx) error {
 	// The response carries a certificate and the request a secret header:
 	// nothing on the way may keep either.
 	c.Set(fiber.HeaderCacheControl, "no-store")
@@ -60,7 +60,7 @@ func (h *HostEnrollHandler) Enroll(c *fiber.Ctx) error {
 		return enrollError(c, fiber.StatusBadRequest, "INVALID_BODY", "body must be JSON with csr_pem, agent_kind and agent_name")
 	}
 
-	resp, err := h.Svc.Enroll(c.UserContext(), application.HostEnrollRequest{
+	resp, err := h.Svc.Enroll(c.Context(), application.HostEnrollRequest{
 		HostKey: key, CSRPEM: body.CSRPEM, AgentKind: body.AgentKind, AgentName: body.AgentName,
 		SourceIP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
 	})
@@ -72,7 +72,7 @@ func (h *HostEnrollHandler) Enroll(c *fiber.Ctx) error {
 
 // writeErr maps an enrollment error to its status and code. The host key is
 // never logged.
-func (h *HostEnrollHandler) writeErr(c *fiber.Ctx, err error) error {
+func (h *HostEnrollHandler) writeErr(c fiber.Ctx, err error) error {
 	switch {
 	case errors.Is(err, application.ErrEnrollAgentKind):
 		return enrollError(c, fiber.StatusBadRequest, "INVALID_AGENT_KIND", application.ErrEnrollAgentKind.Error())

@@ -6,7 +6,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/auth"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 	"github.com/wafio/wafio-cp-backend/internal/application"
@@ -30,9 +30,9 @@ const maxStorageBody = 8 << 10
 // database size status.
 //
 //	GET /api/admin/storage
-func (h *StorageHandler) GetStatus(c *fiber.Ctx) error {
+func (h *StorageHandler) GetStatus(c fiber.Ctx) error {
 	c.Set(fiber.HeaderCacheControl, "no-store")
-	st, err := h.Svc.Status(c.UserContext())
+	st, err := h.Svc.Status(c.Context())
 	if err != nil {
 		return storageUnavailable(c)
 	}
@@ -43,7 +43,7 @@ func (h *StorageHandler) GetStatus(c *fiber.Ctx) error {
 // the Administration banner and the header indicator.
 //
 //	GET /api/admin/storage/alert
-func (h *StorageHandler) GetAlert(c *fiber.Ctx) error {
+func (h *StorageHandler) GetAlert(c fiber.Ctx) error {
 	c.Set(fiber.HeaderCacheControl, "no-store")
 	return c.JSON(h.Svc.Alert())
 }
@@ -52,15 +52,15 @@ func (h *StorageHandler) GetAlert(c *fiber.Ctx) error {
 // default) and applies it at once; returns the new status.
 //
 //	PUT /api/admin/storage/retention {"tables": {"waf_decisions": 14}}
-func (h *StorageHandler) UpdateRetention(c *fiber.Ctx) error {
+func (h *StorageHandler) UpdateRetention(c fiber.Ctx) error {
 	c.Set(fiber.HeaderCacheControl, "no-store")
 	const action = "admin.retention_updated"
 	var body application.RetentionUpdate
-	if len(c.Body()) > maxStorageBody || c.BodyParser(&body) != nil {
+	if len(c.Body()) > maxStorageBody || c.Bind().Body(&body) != nil {
 		h.audit(c, action, "data_retention", fiber.StatusBadRequest, nil)
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid body", "code": "VALIDATION_FAILED"})
 	}
-	changes, err := h.Svc.UpdateRetention(c.UserContext(), body)
+	changes, err := h.Svc.UpdateRetention(c.Context(), body)
 	if status := storageError(c, err); status != 0 {
 		h.audit(c, action, "data_retention", status, nil)
 		return nil
@@ -74,18 +74,18 @@ func (h *StorageHandler) UpdateRetention(c *fiber.Ctx) error {
 // UpdateBudget sets or removes the database size budget (GB, decimal).
 //
 //	PUT /api/admin/storage/budget {"budget_gb": 50}
-func (h *StorageHandler) UpdateBudget(c *fiber.Ctx) error {
+func (h *StorageHandler) UpdateBudget(c fiber.Ctx) error {
 	c.Set(fiber.HeaderCacheControl, "no-store")
 	const action = "admin.storage_budget_updated"
 	var body application.BudgetUpdate
 	// budget_gb must be present: null removes the budget, so an empty or
 	// misspelled body must not.
 	var keys map[string]json.RawMessage
-	if len(c.Body()) > maxStorageBody || c.BodyParser(&body) != nil || json.Unmarshal(c.Body(), &keys) != nil || keys["budget_gb"] == nil {
+	if len(c.Body()) > maxStorageBody || c.Bind().Body(&body) != nil || json.Unmarshal(c.Body(), &keys) != nil || keys["budget_gb"] == nil {
 		h.audit(c, action, "db_size_budget", fiber.StatusBadRequest, nil)
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Enter a size in GB, or null to remove the budget.", "code": "VALIDATION_FAILED", "field": "budget_gb"})
 	}
-	oldBytes, newBytes, err := h.Svc.UpdateBudget(c.UserContext(), body)
+	oldBytes, newBytes, err := h.Svc.UpdateBudget(c.Context(), body)
 	if status := storageError(c, err); status != 0 {
 		h.audit(c, action, "db_size_budget", status, nil)
 		return nil
@@ -96,8 +96,8 @@ func (h *StorageHandler) UpdateBudget(c *fiber.Ctx) error {
 
 // statusAfterSave answers a committed save with the new status, or
 // {"ok": true} when the status cannot be read right now (the save stands).
-func (h *StorageHandler) statusAfterSave(c *fiber.Ctx) error {
-	st, err := h.Svc.Status(c.UserContext())
+func (h *StorageHandler) statusAfterSave(c fiber.Ctx) error {
+	st, err := h.Svc.Status(c.Context())
 	if err != nil {
 		return c.JSON(fiber.Map{"ok": true})
 	}
@@ -105,7 +105,7 @@ func (h *StorageHandler) statusAfterSave(c *fiber.Ctx) error {
 }
 
 // storageError answers a service error and returns its status (0 = nil).
-func storageError(c *fiber.Ctx, err error) int {
+func storageError(c fiber.Ctx, err error) int {
 	var inv *application.StorageInvalid
 	switch {
 	case err == nil:
@@ -123,7 +123,7 @@ func storageError(c *fiber.Ctx, err error) int {
 	}
 }
 
-func storageUnavailable(c *fiber.Ctx) error {
+func storageUnavailable(c fiber.Ctx) error {
 	return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
 		"error": "Unable to read or change the storage settings. Check the database connection.",
 		"code":  "STORAGE_UNAVAILABLE",
@@ -131,7 +131,7 @@ func storageUnavailable(c *fiber.Ctx) error {
 }
 
 // audit writes a system audit row (target type system_setting).
-func (h *StorageHandler) audit(c *fiber.Ctx, action, targetID string, status int, metadata map[string]any) {
+func (h *StorageHandler) audit(c fiber.Ctx, action, targetID string, status int, metadata map[string]any) {
 	logAudit := h.LogAudit
 	if logAudit == nil {
 		if h.Repo == nil || h.Repo.Audit == nil {

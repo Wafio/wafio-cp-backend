@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gofiber/fiber/v3"
 	"github.com/google/uuid"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/auth"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/handlers"
@@ -82,7 +83,7 @@ func TestStreamGuardWiredInNewFiberApp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	go func() { _ = app.Listener(ln) }()
+	go func() { _ = app.Listener(ln, fiber.ListenConfig{DisableStartupMessage: true}) }()
 	t.Cleanup(func() { _ = app.ShutdownWithTimeout(time.Second) })
 
 	req, err := http.NewRequest(http.MethodGet, "http://"+ln.Addr().String()+"/api/projects/"+uuid.NewString()+"/waf/stream", nil)

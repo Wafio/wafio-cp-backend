@@ -9,7 +9,7 @@ import (
 
 	"github.com/wafio/wafio-cp-backend/internal/apicontract"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/auth"
 )
 
@@ -75,11 +75,11 @@ func TestIsSSEPath(t *testing.T) {
 func newJWTApp() *fiber.App {
 	app := fiber.New()
 	app.Use(RequireJWT(secret, testUsers.states()))
-	app.Get("/api/me", func(c *fiber.Ctx) error {
+	app.Get("/api/me", func(c fiber.Ctx) error {
 		uid, _ := c.Locals(auth.UserIDKey).(string)
 		return c.SendString(uid)
 	})
-	app.Get("/api/projects/p1/host/stream", func(c *fiber.Ctx) error {
+	app.Get("/api/projects/p1/host/stream", func(c fiber.Ctx) error {
 		uid, _ := c.Locals(auth.UserIDKey).(string)
 		return c.SendString(uid)
 	})
@@ -185,11 +185,9 @@ func TestIngestRoutesNotBehindJWT(t *testing.T) {
 	}
 }
 
-// Fiber v2 matches group middleware by plain path prefix, so the
-// "/api/internal/host" ingest group would also run on
-// "/api/internal/host-enroll" if the enroll route came after it: its
-// RequireAgentKey accepts the previous key of a rotation and creates agent
-// rows before enrollment could refuse. With a well-formed key and an empty
+// The "/api/internal/host" ingest group must not run on
+// "/api/internal/host-enroll": its RequireAgentKey accepts the previous key
+// of a rotation and creates agent rows before enrollment could refuse. With a well-formed key and an empty
 // body the enroll handler answers 400 INVALID_BODY without touching the
 // database; RequireAgentKey would have looked the key up first (503 with
 // the unreachable test database, 401 for an unknown key).

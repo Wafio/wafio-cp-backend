@@ -21,7 +21,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/google/uuid"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/auth"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
@@ -121,7 +121,7 @@ var (
 )
 
 // writeBulkError answers a bulkReqError, or a generic 500 for anything else.
-func writeBulkError(c *fiber.Ctx, err error) error {
+func writeBulkError(c fiber.Ctx, err error) error {
 	var be *bulkReqError
 	if errors.As(err, &be) {
 		if be.status == fiber.StatusBadRequest {
@@ -207,7 +207,7 @@ type bulkActor struct {
 	userID, ip, userAgent string
 }
 
-func actorOf(c *fiber.Ctx) bulkActor {
+func actorOf(c fiber.Ctx) bulkActor {
 	userID, _ := c.Locals(auth.UserIDKey).(string)
 	return bulkActor{userID: userID, ip: c.IP(), userAgent: string(c.Request().Header.UserAgent())}
 }
@@ -355,8 +355,8 @@ type bulkApplyRun struct {
 	sourceDigest string
 }
 
-func (b *bulkApplyRun) run(c *fiber.Ctx) error {
-	ctx := c.UserContext()
+func (b *bulkApplyRun) run(c fiber.Ctx) error {
+	ctx := c.Context()
 	unlock, ok := tryLockApply(b.projectID)
 	if !ok {
 		return writeBulkError(c, errApplyInProgress)
@@ -526,7 +526,7 @@ func (op *firewallApplyOp) checkEntries(entries []hostpolicy.IPEntry) error {
 // ApplyFirewall applies one firewall list or port-rule change to many hosts.
 //
 //	POST /api/projects/:id/hosts/apply/firewall
-func (h *HostPolicyHandler) ApplyFirewall(c *fiber.Ctx) error {
+func (h *HostPolicyHandler) ApplyFirewall(c fiber.Ctx) error {
 	projectID := c.Params("id")
 	var body firewallApplyBody
 	if err := json.Unmarshal(c.Body(), &body); err != nil {
@@ -839,7 +839,7 @@ func (h *HostPolicyHandler) tracePoliciesToCopy(ctx context.Context, projectID s
 // a source host or inline bodies; identity on the target is the exact name.
 //
 //	POST /api/projects/:id/hosts/apply/trace-policies
-func (h *HostPolicyHandler) ApplyTracePolicies(c *fiber.Ctx) error {
+func (h *HostPolicyHandler) ApplyTracePolicies(c fiber.Ctx) error {
 	projectID := c.Params("id")
 	var body tracePolicyApplyBody
 	if err := json.Unmarshal(c.Body(), &body); err != nil {
@@ -853,7 +853,7 @@ func (h *HostPolicyHandler) ApplyTracePolicies(c *fiber.Ctx) error {
 	if err != nil {
 		return writeBulkError(c, err)
 	}
-	policies, sourceHost, err := h.tracePoliciesToCopy(c.UserContext(), projectID, body)
+	policies, sourceHost, err := h.tracePoliciesToCopy(c.Context(), projectID, body)
 	if err != nil {
 		return writeBulkError(c, err)
 	}

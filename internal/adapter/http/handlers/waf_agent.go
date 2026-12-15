@@ -13,7 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/auth"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 	"github.com/wafio/wafio-cp-backend/internal/application"
@@ -61,10 +61,10 @@ type assignRequest struct {
 	Mode    string `json:"mode"`
 }
 
-func (h *WAFAgentHandler) GetAppAgent(c *fiber.Ctx) error {
+func (h *WAFAgentHandler) GetAppAgent(c fiber.Ctx) error {
 	projectID := c.Params("id")
 	appID := c.Params("appId")
-	agentID, mode, err := h.Repo.WAF.GetAssignment(c.UserContext(), projectID, appID)
+	agentID, mode, err := h.Repo.WAF.GetAssignment(c.Context(), projectID, appID)
 	if err != nil {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{
 			"error": "no WAF agent assigned",
@@ -73,7 +73,7 @@ func (h *WAFAgentHandler) GetAppAgent(c *fiber.Ctx) error {
 	}
 	// null (unknown) when the agent has not said or the read fails: the
 	// assignment itself is still answered.
-	scriptRules, err := h.Repo.EBPF.AgentScriptRules(c.UserContext(), agentID)
+	scriptRules, err := h.Repo.EBPF.AgentScriptRules(c.Context(), agentID)
 	if err != nil {
 		slog.Warn("waf_agent_script_rules_read_failed", "agent_id", agentID, "err", err)
 	}
@@ -120,12 +120,12 @@ func (h *WAFAgentHandler) admitMaintenance(ctx context.Context, projectID, appID
 	}}
 }
 
-func (h *WAFAgentHandler) AssignAppAgent(c *fiber.Ctx) error {
+func (h *WAFAgentHandler) AssignAppAgent(c fiber.Ctx) error {
 	userID, _ := c.Locals(auth.UserIDKey).(string)
 	projectID := c.Params("id")
 	appID := c.Params("appId")
 	var req assignRequest
-	if err := c.BodyParser(&req); err != nil || req.AgentID == "" {
+	if err := c.Bind().Body(&req); err != nil || req.AgentID == "" {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"error": "agent_id required",
 			"code":  "WAF_ASSIGN_BAD_REQ",
@@ -138,8 +138,8 @@ func (h *WAFAgentHandler) AssignAppAgent(c *fiber.Ctx) error {
 	if mode != "block" && mode != "monitor" {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid mode"})
 	}
-	err := h.Repo.WAF.ReplaceAssignment(c.UserContext(), projectID, appID, req.AgentID, mode, func(stored domain.Maintenance) error {
-		return h.admitMaintenance(c.UserContext(), projectID, appID, req.AgentID, mode, stored)
+	err := h.Repo.WAF.ReplaceAssignment(c.Context(), projectID, appID, req.AgentID, mode, func(stored domain.Maintenance) error {
+		return h.admitMaintenance(c.Context(), projectID, appID, req.AgentID, mode, stored)
 	})
 	if err != nil {
 		var refuse *refusal
@@ -164,7 +164,7 @@ func (h *WAFAgentHandler) AssignAppAgent(c *fiber.Ctx) error {
 	if h.AgentServer != nil {
 		go h.AgentServer.PushBundleToProject(projectID)
 	}
-	_ = h.Repo.Audit.Log(c.UserContext(), repository.AuditEvent{
+	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
 		ProjectID: projectID, ActorUserID: userID,
 		Action: repository.AuditWafAppAssigned, TargetType: "app", TargetID: appID,
 		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
@@ -173,17 +173,17 @@ func (h *WAFAgentHandler) AssignAppAgent(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{"agent_id": req.AgentID, "app_id": appID, "mode": mode})
 }
 
-func (h *WAFAgentHandler) UnassignAppAgent(c *fiber.Ctx) error {
+func (h *WAFAgentHandler) UnassignAppAgent(c fiber.Ctx) error {
 	userID, _ := c.Locals(auth.UserIDKey).(string)
 	projectID := c.Params("id")
 	appID := c.Params("appId")
-	if err := h.Repo.WAF.ReplaceAssignment(c.UserContext(), projectID, appID, "", "", nil); err != nil {
+	if err := h.Repo.WAF.ReplaceAssignment(c.Context(), projectID, appID, "", "", nil); err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to unassign"})
 	}
 	if h.AgentServer != nil {
 		go h.AgentServer.PushBundleToProject(projectID)
 	}
-	_ = h.Repo.Audit.Log(c.UserContext(), repository.AuditEvent{
+	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
 		ProjectID: projectID, ActorUserID: userID,
 		Action: repository.AuditWafAppUnassigned, TargetType: "app", TargetID: appID,
 		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
@@ -197,13 +197,13 @@ func (h *WAFAgentHandler) UnassignAppAgent(c *fiber.Ctx) error {
 // ensureProjectOwner resolves the :id param, checks ownership, and returns the
 // project ID. Writes the appropriate error response on failure. Callers must
 // check the returned bool.
-func (h *WAFAgentHandler) ensureProjectOwner(c *fiber.Ctx) (string, bool) {
+func (h *WAFAgentHandler) ensureProjectOwner(c fiber.Ctx) (string, bool) {
 	projectID := c.Params("id")
 	if projectID == "" {
 		_ = c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "project id required"})
 		return "", false
 	}
-	if _, err := h.Repo.Project.GetByID(c.UserContext(), projectID); err != nil {
+	if _, err := h.Repo.Project.GetByID(c.Context(), projectID); err != nil {
 		_ = c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "project not found"})
 		return "", false
 	}
@@ -212,14 +212,14 @@ func (h *WAFAgentHandler) ensureProjectOwner(c *fiber.Ctx) (string, bool) {
 
 // ProjectSummary returns header KPIs for the new Overview dashboard.
 // Query: ?minutes=60 (1..43200, default 60).
-func (h *WAFAgentHandler) ProjectSummary(c *fiber.Ctx) error {
+func (h *WAFAgentHandler) ProjectSummary(c fiber.Ctx) error {
 	projectID, ok := h.ensureProjectOwner(c)
 	if !ok {
 		return nil
 	}
-	minutes := clampMinutes(c.QueryInt("minutes", 60))
+	minutes := clampMinutes(fiber.Query[int](c, "minutes", 60))
 	agentID := c.Query("agent_id")
-	s, err := h.Repo.WAF.SummarizeProject(c.UserContext(), projectID, agentID, minutes)
+	s, err := h.Repo.WAF.SummarizeProject(c.Context(), projectID, agentID, minutes)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "summary failed"})
 	}
@@ -229,7 +229,7 @@ func (h *WAFAgentHandler) ProjectSummary(c *fiber.Ctx) error {
 // ProjectRecent returns the most-recent decisions across a project, filtered
 // by action (?action=block|allow|log|monitor|challenge|upstream_error; log
 // also selects monitor rows) and capped by ?limit.
-func (h *WAFAgentHandler) ProjectRecent(c *fiber.Ctx) error {
+func (h *WAFAgentHandler) ProjectRecent(c fiber.Ctx) error {
 	projectID, ok := h.ensureProjectOwner(c)
 	if !ok {
 		return nil
@@ -240,8 +240,8 @@ func (h *WAFAgentHandler) ProjectRecent(c *fiber.Ctx) error {
 	default:
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid action filter"})
 	}
-	limit := c.QueryInt("limit", 100)
-	rows, err := h.Repo.WAF.ListDecisionsForProject(c.UserContext(), projectID, action, limit)
+	limit := fiber.Query[int](c, "limit", 100)
+	rows, err := h.Repo.WAF.ListDecisionsForProject(c.Context(), projectID, action, limit)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "list failed"})
 	}
@@ -250,15 +250,15 @@ func (h *WAFAgentHandler) ProjectRecent(c *fiber.Ctx) error {
 
 // ProjectTimeline returns per-bucket request counts for the timeline chart.
 // Query: ?minutes=60 (window), ?bucket_seconds=60 (granularity, auto-clamped).
-func (h *WAFAgentHandler) ProjectTimeline(c *fiber.Ctx) error {
+func (h *WAFAgentHandler) ProjectTimeline(c fiber.Ctx) error {
 	projectID, ok := h.ensureProjectOwner(c)
 	if !ok {
 		return nil
 	}
-	minutes := clampMinutes(c.QueryInt("minutes", 60))
-	bucket := c.QueryInt("bucket_seconds", 0)
+	minutes := clampMinutes(fiber.Query[int](c, "minutes", 60))
+	bucket := fiber.Query[int](c, "bucket_seconds", 0)
 	agentID := c.Query("agent_id")
-	rows, err := h.Repo.WAF.TimelineForProject(c.UserContext(), projectID, agentID, minutes, bucket)
+	rows, err := h.Repo.WAF.TimelineForProject(c.Context(), projectID, agentID, minutes, bucket)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "timeline failed"})
 	}
@@ -267,14 +267,14 @@ func (h *WAFAgentHandler) ProjectTimeline(c *fiber.Ctx) error {
 
 // ProjectTop dispatches to the requested Top-N dimension.
 // Path param :dim ∈ { ips, uris, categories, hosts }.
-func (h *WAFAgentHandler) ProjectTop(c *fiber.Ctx) error {
+func (h *WAFAgentHandler) ProjectTop(c fiber.Ctx) error {
 	projectID, ok := h.ensureProjectOwner(c)
 	if !ok {
 		return nil
 	}
 	dim := strings.ToLower(strings.TrimSpace(c.Params("dim")))
-	minutes := clampMinutes(c.QueryInt("minutes", 60))
-	limit := c.QueryInt("limit", 10)
+	minutes := clampMinutes(fiber.Query[int](c, "minutes", 60))
+	limit := fiber.Query[int](c, "limit", 10)
 	agentID := c.Query("agent_id")
 	var (
 		rows []repository.WAFTopRow
@@ -283,13 +283,13 @@ func (h *WAFAgentHandler) ProjectTop(c *fiber.Ctx) error {
 	switch dim {
 	case "ips":
 		onlyBad := c.Query("scope", "attackers") != "all"
-		rows, err = h.Repo.WAF.TopIPsForProject(c.UserContext(), projectID, agentID, minutes, limit, onlyBad)
+		rows, err = h.Repo.WAF.TopIPsForProject(c.Context(), projectID, agentID, minutes, limit, onlyBad)
 	case "uris":
-		rows, err = h.Repo.WAF.TopURIsForProject(c.UserContext(), projectID, agentID, minutes, limit)
+		rows, err = h.Repo.WAF.TopURIsForProject(c.Context(), projectID, agentID, minutes, limit)
 	case "categories":
-		rows, err = h.Repo.WAF.TopCategoriesForProject(c.UserContext(), projectID, agentID, minutes, limit)
+		rows, err = h.Repo.WAF.TopCategoriesForProject(c.Context(), projectID, agentID, minutes, limit)
 	case "hosts":
-		rows, err = h.Repo.WAF.TopHostsForProject(c.UserContext(), projectID, agentID, minutes, limit)
+		rows, err = h.Repo.WAF.TopHostsForProject(c.Context(), projectID, agentID, minutes, limit)
 	default:
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"error": "unknown dimension; expected ips|uris|categories|hosts",
@@ -324,7 +324,7 @@ func clampMinutes(m int) int {
 // (source=ws selects WebSocket frames + handshake decisions),
 // ?q=<substring over uri/host/ip/ua/method/detail/categories>, and the exact
 // filters ?method=GET|POST|… and ?ip=<address>, plus ?category=<substring>.
-func (h *WAFAgentHandler) AppDecisions(c *fiber.Ctx) error {
+func (h *WAFAgentHandler) AppDecisions(c fiber.Ctx) error {
 	appID := c.Params("appId")
 	action := c.Query("action")
 	source := strings.ToLower(strings.TrimSpace(c.Query("source")))
@@ -375,11 +375,11 @@ func (h *WAFAgentHandler) AppDecisions(c *fiber.Ctx) error {
 			"code":  "WAF_DECISIONS_BAD_RANGE",
 		})
 	}
-	limit := c.QueryInt("limit", 50)
+	limit := fiber.Query[int](c, "limit", 50)
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
-	offset := max(c.QueryInt("offset", 0), 0)
+	offset := max(fiber.Query[int](c, "offset", 0), 0)
 	if offset > repository.AppDecisionsMaxOffset {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"error": fmt.Sprintf("offset too large (max %d); page with cursor", repository.AppDecisionsMaxOffset),
@@ -397,7 +397,7 @@ func (h *WAFAgentHandler) AppDecisions(c *fiber.Ctx) error {
 		}
 		cursor = &cur
 	}
-	page, err := h.Repo.WAF.ListDecisionsForApp(c.UserContext(), c.Params("id"), appID, repository.AppDecisionsFilter{
+	page, err := h.Repo.WAF.ListDecisionsForApp(c.Context(), c.Params("id"), appID, repository.AppDecisionsFilter{
 		Action:   action,
 		Source:   source,
 		Q:        q,
@@ -476,10 +476,10 @@ var wafDecisionMethodRe = regexp.MustCompile(`^[A-Z][A-Z0-9-]{0,15}$`)
 
 // AppWAFSummary returns request counters (block / allow / errors / latency)
 // for an app over the last N minutes (default 60).
-func (h *WAFAgentHandler) AppSummary(c *fiber.Ctx) error {
+func (h *WAFAgentHandler) AppSummary(c fiber.Ctx) error {
 	appID := c.Params("appId")
-	since := clampMinutes(c.QueryInt("minutes", 60))
-	summary, err := h.Repo.WAF.SummarizeApp(c.UserContext(), c.Params("id"), appID, since)
+	since := clampMinutes(fiber.Query[int](c, "minutes", 60))
+	summary, err := h.Repo.WAF.SummarizeApp(c.Context(), c.Params("id"), appID, since)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
 			"error": "query failed",
@@ -490,11 +490,11 @@ func (h *WAFAgentHandler) AppSummary(c *fiber.Ctx) error {
 }
 
 // AppTimeline returns per-bucket request counts for the app-level timeline chart.
-func (h *WAFAgentHandler) AppTimeline(c *fiber.Ctx) error {
+func (h *WAFAgentHandler) AppTimeline(c fiber.Ctx) error {
 	appID := c.Params("appId")
-	minutes := clampMinutes(c.QueryInt("minutes", 60))
-	bucket := c.QueryInt("bucket_seconds", 0)
-	rows, err := h.Repo.WAF.TimelineForApp(c.UserContext(), c.Params("id"), appID, minutes, bucket)
+	minutes := clampMinutes(fiber.Query[int](c, "minutes", 60))
+	bucket := fiber.Query[int](c, "bucket_seconds", 0)
+	rows, err := h.Repo.WAF.TimelineForApp(c.Context(), c.Params("id"), appID, minutes, bucket)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "timeline failed"})
 	}
@@ -503,11 +503,11 @@ func (h *WAFAgentHandler) AppTimeline(c *fiber.Ctx) error {
 
 // AppTop dispatches to the requested Top-N dimension for a single app.
 // Path param :dim ∈ { ips, uris, categories }.
-func (h *WAFAgentHandler) AppTop(c *fiber.Ctx) error {
+func (h *WAFAgentHandler) AppTop(c fiber.Ctx) error {
 	appID := c.Params("appId")
 	dim := strings.ToLower(strings.TrimSpace(c.Params("dim")))
-	minutes := clampMinutes(c.QueryInt("minutes", 60))
-	limit := c.QueryInt("limit", 10)
+	minutes := clampMinutes(fiber.Query[int](c, "minutes", 60))
+	limit := fiber.Query[int](c, "limit", 10)
 	var (
 		rows []repository.WAFTopRow
 		err  error
@@ -515,13 +515,13 @@ func (h *WAFAgentHandler) AppTop(c *fiber.Ctx) error {
 	switch dim {
 	case "ips":
 		onlyBad := c.Query("scope", "attackers") != "all"
-		rows, err = h.Repo.WAF.TopIPsForApp(c.UserContext(), c.Params("id"), appID, minutes, limit, onlyBad)
+		rows, err = h.Repo.WAF.TopIPsForApp(c.Context(), c.Params("id"), appID, minutes, limit, onlyBad)
 	case "uris":
-		rows, err = h.Repo.WAF.TopURIsForApp(c.UserContext(), c.Params("id"), appID, minutes, limit)
+		rows, err = h.Repo.WAF.TopURIsForApp(c.Context(), c.Params("id"), appID, minutes, limit)
 	case "categories":
-		rows, err = h.Repo.WAF.TopCategoriesForApp(c.UserContext(), c.Params("id"), appID, minutes, limit)
+		rows, err = h.Repo.WAF.TopCategoriesForApp(c.Context(), c.Params("id"), appID, minutes, limit)
 	case "user_agents":
-		rows, err = h.Repo.WAF.TopUserAgentsForApp(c.UserContext(), c.Params("id"), appID, minutes, limit)
+		rows, err = h.Repo.WAF.TopUserAgentsForApp(c.Context(), c.Params("id"), appID, minutes, limit)
 	default:
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"error": "unknown dimension; expected ips|uris|categories|user_agents",
@@ -571,7 +571,7 @@ type agentRouteBody struct {
 // with ?limit= (≤ 100; omitted = up to 100) and ?offset=.
 //
 //	GET /api/projects/:id/agents/:agentId/routes?limit=&offset=
-func (h *WAFAgentHandler) ListAgentRoutes(c *fiber.Ctx) error {
+func (h *WAFAgentHandler) ListAgentRoutes(c fiber.Ctx) error {
 	projectID, ok := h.ensureProjectOwner(c)
 	if !ok {
 		return nil
@@ -581,11 +581,11 @@ func (h *WAFAgentHandler) ListAgentRoutes(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "agentId required", "code": "BAD_REQUEST"})
 	}
 	// Verify agent belongs to this project.
-	ag, err := h.Repo.EBPF.GetAgentByID(c.UserContext(), agentID)
+	ag, err := h.Repo.EBPF.GetAgentByID(c.Context(), agentID)
 	if err != nil || ag.ProjectID != projectID {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "agent not found in project", "code": "AGENT_NOT_FOUND"})
 	}
-	routes, err := h.Repo.WAF.ListRoutesForAgent(c.UserContext(), agentID)
+	routes, err := h.Repo.WAF.ListRoutesForAgent(c.Context(), agentID)
 	if err != nil {
 		slog.Error("agent_routes_list_failed", "agent_id", agentID, "err", err)
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "query failed", "code": "INTERNAL_ERROR"})
@@ -602,7 +602,7 @@ func (h *WAFAgentHandler) ListAgentRoutes(c *fiber.Ctx) error {
 }
 
 // CreateAgentRoute creates an app and immediately assigns it to the agent.
-func (h *WAFAgentHandler) CreateAgentRoute(c *fiber.Ctx) error {
+func (h *WAFAgentHandler) CreateAgentRoute(c fiber.Ctx) error {
 	userID, _ := c.Locals(auth.UserIDKey).(string)
 	projectID, ok := h.ensureProjectOwner(c)
 	if !ok {
@@ -612,13 +612,13 @@ func (h *WAFAgentHandler) CreateAgentRoute(c *fiber.Ctx) error {
 	if agentID == "" {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "agentId required"})
 	}
-	ag, err := h.Repo.EBPF.GetAgentByID(c.UserContext(), agentID)
+	ag, err := h.Repo.EBPF.GetAgentByID(c.Context(), agentID)
 	if err != nil || ag.ProjectID != projectID {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "agent not found in project"})
 	}
 
 	var body agentRouteBody
-	err = c.BodyParser(&body)
+	err = c.Bind().Body(&body)
 	if err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid body"})
 	}
@@ -654,7 +654,7 @@ func (h *WAFAgentHandler) CreateAgentRoute(c *fiber.Ctx) error {
 		ProjectID: projectID,
 		Name:      body.Name,
 	}
-	created, err := h.Repo.App.Create(c.UserContext(), app)
+	created, err := h.Repo.App.Create(c.Context(), app)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return c.Status(fiber.StatusConflict).JSON(fiber.Map{
@@ -664,8 +664,8 @@ func (h *WAFAgentHandler) CreateAgentRoute(c *fiber.Ctx) error {
 		}
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to create app"})
 	}
-	if err := h.Repo.App.SetInlineProxy(c.UserContext(), created.ID, body.ListenHost, body.ListenPort, body.Upstream); err != nil {
-		_ = h.Repo.App.Delete(c.UserContext(), created.ID)
+	if err := h.Repo.App.SetInlineProxy(c.Context(), created.ID, body.ListenHost, body.ListenPort, body.Upstream); err != nil {
+		_ = h.Repo.App.Delete(c.Context(), created.ID)
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to set routing"})
 	}
 	// Save proxy config if provided (validated before persisting).
@@ -675,24 +675,24 @@ func (h *WAFAgentHandler) CreateAgentRoute(c *fiber.Ctx) error {
 			perr = pc.Validate()
 		}
 		if perr != nil {
-			_ = h.Repo.App.Delete(c.UserContext(), created.ID)
+			_ = h.Repo.App.Delete(c.Context(), created.ID)
 			return invalidInput(c, "INVALID_PROXY_CONFIG", perr)
 		}
-		if err := h.Repo.App.SetProxyConfig(c.UserContext(), created.ID, body.ProxyConfig); err != nil {
-			_ = h.Repo.App.Delete(c.UserContext(), created.ID)
+		if err := h.Repo.App.SetProxyConfig(c.Context(), created.ID, body.ProxyConfig); err != nil {
+			_ = h.Repo.App.Delete(c.Context(), created.ID)
 			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to set proxy config"})
 		}
 	}
 	// Persist FCGI config if provided (only relevant when upstream is fcgi:).
 	keepConn := body.FCGIKeepConn != nil && *body.FCGIKeepConn
 	if docRoot, index := derefString(body.FCGIDocRoot), derefString(body.FCGIIndex); docRoot != "" || index != "" || keepConn {
-		if err := h.Repo.App.SetFCGIConfig(c.UserContext(), created.ID, docRoot, index, keepConn); err != nil {
-			_ = h.Repo.App.Delete(c.UserContext(), created.ID)
+		if err := h.Repo.App.SetFCGIConfig(c.Context(), created.ID, docRoot, index, keepConn); err != nil {
+			_ = h.Repo.App.Delete(c.Context(), created.ID)
 			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to set fcgi config"})
 		}
 	}
-	if err := h.Repo.WAF.AssignApp(c.UserContext(), agentID, created.ID, mode); err != nil {
-		_ = h.Repo.App.Delete(c.UserContext(), created.ID)
+	if err := h.Repo.WAF.AssignApp(c.Context(), agentID, created.ID, mode); err != nil {
+		_ = h.Repo.App.Delete(c.Context(), created.ID)
 		if handled, answered := tlsRefused(c, err); handled {
 			return answered
 		}
@@ -704,7 +704,7 @@ func (h *WAFAgentHandler) CreateAgentRoute(c *fiber.Ctx) error {
 	if h.AgentServer != nil {
 		go h.AgentServer.PushBundleToProject(projectID)
 	}
-	_ = h.Repo.Audit.Log(c.UserContext(), repository.AuditEvent{
+	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
 		ProjectID: projectID, ActorUserID: userID,
 		Action: repository.AuditAppRouteCreated, TargetType: "app", TargetID: created.ID, TargetName: created.Name,
 		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
@@ -726,7 +726,7 @@ func (h *WAFAgentHandler) CreateAgentRoute(c *fiber.Ctx) error {
 }
 
 // UpdateAgentRoute updates the routing and WAF config of an existing route.
-func (h *WAFAgentHandler) UpdateAgentRoute(c *fiber.Ctx) error {
+func (h *WAFAgentHandler) UpdateAgentRoute(c fiber.Ctx) error {
 	userID, _ := c.Locals(auth.UserIDKey).(string)
 	projectID, ok := h.ensureProjectOwner(c)
 	if !ok {
@@ -738,18 +738,18 @@ func (h *WAFAgentHandler) UpdateAgentRoute(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "agentId and appId required"})
 	}
 	// Verify agent belongs to this project.
-	ag, err := h.Repo.EBPF.GetAgentByID(c.UserContext(), agentID)
+	ag, err := h.Repo.EBPF.GetAgentByID(c.Context(), agentID)
 	if err != nil || ag.ProjectID != projectID {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "agent not found in project"})
 	}
 	// Verify app belongs to this project.
-	app, err := h.Repo.App.GetByID(c.UserContext(), appID)
+	app, err := h.Repo.App.GetByID(c.Context(), appID)
 	if err != nil || app.ProjectID != projectID {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "route not found"})
 	}
 
 	var body agentRouteBody
-	if err := c.BodyParser(&body); err != nil {
+	if err := c.Bind().Body(&body); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid body"})
 	}
 	body.ListenHost = strings.TrimSpace(body.ListenHost)
@@ -779,7 +779,7 @@ func (h *WAFAgentHandler) UpdateAgentRoute(c *fiber.Ctx) error {
 		if err != nil {
 			return invalidInput(c, "INVALID_PROXY_CONFIG", err)
 		}
-		if err := requireRedirectsForPrefix(c.UserContext(), h.Repo, projectID, appID, app.ProxyConfig, body.ProxyConfig); err != nil {
+		if err := requireRedirectsForPrefix(c.Context(), h.Repo, projectID, appID, app.ProxyConfig, body.ProxyConfig); err != nil {
 			if handled, answered := edgeRefused(c, err); handled {
 				return answered
 			}
@@ -808,8 +808,8 @@ func (h *WAFAgentHandler) UpdateAgentRoute(c *fiber.Ctx) error {
 	}
 	patch.FCGIDocRoot, patch.FCGIIndex = fcgiPatch(body.FCGIDocRoot, body.FCGIIndex)
 	patch.FCGIKeepConn = body.FCGIKeepConn
-	if err := h.Repo.App.UpdateAtomic(c.UserContext(), projectID, appID, patch,
-		admitRouteChange(c.UserContext(), h.Repo, h.Bundles, projectID, appID, patch)); err != nil {
+	if err := h.Repo.App.UpdateAtomic(c.Context(), projectID, appID, patch,
+		admitRouteChange(c.Context(), h.Repo, h.Bundles, projectID, appID, patch)); err != nil {
 		var refuse *refusal
 		if errors.As(err, &refuse) {
 			return c.Status(refuse.status).JSON(refuse.body)
@@ -825,7 +825,7 @@ func (h *WAFAgentHandler) UpdateAgentRoute(c *fiber.Ctx) error {
 	if h.AgentServer != nil {
 		go h.AgentServer.PushBundleToProject(projectID)
 	}
-	_ = h.Repo.Audit.Log(c.UserContext(), repository.AuditEvent{
+	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
 		ProjectID: projectID, ActorUserID: userID,
 		Action: repository.AuditAppRouteUpdated, TargetType: "app", TargetID: appID, TargetName: app.Name,
 		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
@@ -835,7 +835,7 @@ func (h *WAFAgentHandler) UpdateAgentRoute(c *fiber.Ctx) error {
 }
 
 // DeleteAgentRoute removes a route from an agent AND deletes the underlying app.
-func (h *WAFAgentHandler) DeleteAgentRoute(c *fiber.Ctx) error {
+func (h *WAFAgentHandler) DeleteAgentRoute(c fiber.Ctx) error {
 	userID, _ := c.Locals(auth.UserIDKey).(string)
 	projectID, ok := h.ensureProjectOwner(c)
 	if !ok {
@@ -846,19 +846,19 @@ func (h *WAFAgentHandler) DeleteAgentRoute(c *fiber.Ctx) error {
 	if agentID == "" || appID == "" {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "agentId and appId required"})
 	}
-	ag, err := h.Repo.EBPF.GetAgentByID(c.UserContext(), agentID)
+	ag, err := h.Repo.EBPF.GetAgentByID(c.Context(), agentID)
 	if err != nil || ag.ProjectID != projectID {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "agent not found in project"})
 	}
-	app, err := h.Repo.App.GetByID(c.UserContext(), appID)
+	app, err := h.Repo.App.GetByID(c.Context(), appID)
 	if err != nil || app.ProjectID != projectID {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "route not found"})
 	}
 	// Delete the app; waf_agent_apps rows CASCADE delete automatically.
-	if err := h.Repo.App.Delete(c.UserContext(), appID); err != nil {
+	if err := h.Repo.App.Delete(c.Context(), appID); err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to delete route"})
 	}
-	_ = h.Repo.WAF.BumpBundleGeneration(c.UserContext(), agentID)
+	_ = h.Repo.WAF.BumpBundleGeneration(c.Context(), agentID)
 	if h.AgentServer != nil {
 		go h.AgentServer.PushBundleToProject(projectID)
 	}
@@ -872,7 +872,7 @@ func (h *WAFAgentHandler) DeleteAgentRoute(c *fiber.Ctx) error {
 	if app.ListenPort != nil {
 		routeDeleteMeta["listen_port"] = *app.ListenPort
 	}
-	_ = h.Repo.Audit.Log(c.UserContext(), repository.AuditEvent{
+	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
 		ProjectID: projectID, ActorUserID: userID,
 		Action: repository.AuditAppRouteDeleted, TargetType: "app", TargetID: appID, TargetName: app.Name,
 		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
@@ -886,18 +886,18 @@ func (h *WAFAgentHandler) DeleteAgentRoute(c *fiber.Ctx) error {
 // loads can reuse a recent snapshot; generated_at exposes its actual age.
 //
 //	GET /api/projects/:id/overview
-func (h *WAFAgentHandler) ProjectOverview(c *fiber.Ctx) error {
+func (h *WAFAgentHandler) ProjectOverview(c fiber.Ctx) error {
 	projectID, ok := h.ensureProjectOwner(c)
 	if !ok {
 		return nil
 	}
 	userID, _ := c.Locals(auth.UserIDKey).(string)
 
-	minutes := clampMinutes(c.QueryInt("minutes", 60))
-	bucketSecs := clampBucketSecs(c.QueryInt("bucket_seconds", 300), minutes)
+	minutes := clampMinutes(fiber.Query[int](c, "minutes", 60))
+	bucketSecs := clampBucketSecs(fiber.Query[int](c, "bucket_seconds", 300), minutes)
 	hostID := strings.TrimSpace(c.Query("host_id"))
 	wafAgentID := strings.TrimSpace(c.Query("waf_agent_id"))
-	limit := c.QueryInt("limit", 8)
+	limit := fiber.Query[int](c, "limit", 8)
 	if limit <= 0 || limit > 100 {
 		limit = 8
 	}

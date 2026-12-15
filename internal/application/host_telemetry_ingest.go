@@ -476,7 +476,9 @@ func (s *HostTelemetryIngest) ingestWithBody(ctx context.Context, projectID, age
 				// a completed attack chain escalates this event to CRITICAL
 				// so the incident surfaces as an active compromise.
 				tsC, _ := time.Parse(time.RFC3339Nano, t.Timestamp)
-				if completed := Correlations().EvaluateRules(projectID, toCorrelationEvent(t, tsC)); len(completed) > 0 {
+				ev := toCorrelationEvent(t, tsC)
+				ev.Host = agentID
+				if completed := Correlations().EvaluateRules(projectID, ev); len(completed) > 0 {
 					applyCorrelation(t, completed)
 				}
 			}

@@ -2,7 +2,7 @@ package httpadapter
 
 import (
 	"context"
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/google/uuid"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/auth"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
@@ -47,13 +47,13 @@ func TestProjectRoleMatrixAndNonmember404(t *testing.T) {
 				}
 			}
 			app := fiber.New()
-			app.Use(func(c *fiber.Ctx) error {
+			app.Use(func(c fiber.Ctx) error {
 				c.Locals(auth.UserIDKey, user.ID)
 				c.Locals(auth.UserRoleKey, tc.role)
 				return c.Next()
 			})
 			for _, route := range []struct{ path, role string }{{"read", "viewer"}, {"write", "member"}, {"remove", "owner"}} {
-				app.Get("/:id/"+route.path, RequireProjectAccess(repo, route.role), func(c *fiber.Ctx) error { return c.JSON(fiber.Map{"role": c.Locals("project_role")}) })
+				app.Get("/:id/"+route.path, RequireProjectAccess(repo, route.role), func(c fiber.Ctx) error { return c.JSON(fiber.Map{"role": c.Locals("project_role")}) })
 			}
 			for path, want := range map[string]int{"read": tc.read, "write": tc.write, "remove": tc.remove} {
 				response, err := app.Test(httptest.NewRequest("GET", "/"+project.ID+"/"+path, nil))

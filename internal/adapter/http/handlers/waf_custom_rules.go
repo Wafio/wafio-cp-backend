@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 	"github.com/wafio/wafio-cp-backend/internal/domain"
 	"github.com/wafio/wafio-cp-backend/internal/engine"
@@ -29,8 +29,8 @@ type WafCustomRulesHandler struct {
 // then served another tenant's rules under a 404 status, and Create, Update
 // and Delete wrote to another tenant's app. The routes are now also behind
 // RequireAppInProject; both layers stay.
-func (h *WafCustomRulesHandler) resolveApp(c *fiber.Ctx, projectID, appID string) error {
-	app, err := h.Repo.App.GetByID(c.UserContext(), appID)
+func (h *WafCustomRulesHandler) resolveApp(c fiber.Ctx, projectID, appID string) error {
+	app, err := h.Repo.App.GetByID(c.Context(), appID)
 	if err != nil || app == nil || app.ProjectID != projectID {
 		return errAppNotFound
 	}
@@ -61,13 +61,13 @@ type customRuleBody struct {
 // every rule.
 //
 //	GET /api/projects/:id/apps/:appId/custom-rules?limit=&offset=
-func (h *WafCustomRulesHandler) List(c *fiber.Ctx) error {
+func (h *WafCustomRulesHandler) List(c fiber.Ctx) error {
 	projectID := c.Params("id")
 	appID := c.Params("appId")
 	if err := h.resolveApp(c, projectID, appID); err != nil {
 		return err
 	}
-	all, err := h.Repo.WafCustomRules.List(c.UserContext(), appID)
+	all, err := h.Repo.WafCustomRules.List(c.Context(), appID)
 	if err != nil {
 		slog.Error("custom_rules_list_failed", "app_id", appID, "err", err)
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to list rules", "code": "INTERNAL_ERROR"})
@@ -80,7 +80,7 @@ func (h *WafCustomRulesHandler) List(c *fiber.Ctx) error {
 
 	// Hit stats are decoration on the listing, not data the caller asked for:
 	// when they cannot be read the rules still go out, without the keys.
-	stats, statsErr := h.Repo.WafCustomRules.HitStats(c.UserContext(), c.Params("id"), appID)
+	stats, statsErr := h.Repo.WafCustomRules.HitStats(c.Context(), c.Params("id"), appID)
 	if statsErr != nil {
 		slog.Debug("custom_rule_hit_stats_unavailable", "app_id", appID, "err", statsErr)
 		stats = nil
@@ -104,13 +104,13 @@ func (h *WafCustomRulesHandler) List(c *fiber.Ctx) error {
 
 // Create creates a new custom rule for a WAF app.
 // POST /api/projects/:id/apps/:appId/custom-rules
-func (h *WafCustomRulesHandler) Create(c *fiber.Ctx) error {
+func (h *WafCustomRulesHandler) Create(c fiber.Ctx) error {
 	projectID := c.Params("id")
 	appID := c.Params("appId")
 	userID, _ := c.Locals("user_id").(string)
 
 	var body customRuleBody
-	if err := c.BodyParser(&body); err != nil {
+	if err := c.Bind().Body(&body); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid body", "code": "BAD_REQUEST"})
 	}
 	if body.Mode == "script" && !isProjectOwner(c) {
@@ -134,7 +134,7 @@ func (h *WafCustomRulesHandler) Create(c *fiber.Ctx) error {
 
 	// Per-app rule cap (all modes combined). A failed count must not block
 	// creation — the INSERT itself will surface any real DB problem.
-	if count, err := h.Repo.WafCustomRules.CountByApp(c.UserContext(), appID); err == nil && count >= engine.MaxRulesPerApp {
+	if count, err := h.Repo.WafCustomRules.CountByApp(c.Context(), appID); err == nil && count >= engine.MaxRulesPerApp {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"error": fmt.Sprintf("rule limit reached: at most %d custom rules per app", engine.MaxRulesPerApp),
 			"code":  "RULE_LIMIT_REACHED",
@@ -160,20 +160,20 @@ func (h *WafCustomRulesHandler) Create(c *fiber.Ctx) error {
 		rule.Priority = *body.Priority
 	}
 
-	created, err := h.Repo.WafCustomRules.Create(c.UserContext(), appID, rule)
+	created, err := h.Repo.WafCustomRules.Create(c.Context(), appID, rule)
 	if err != nil {
 		apiErr := ResolveDBError(err, "custom_rule")
 		return c.Status(apiErr.HTTPStatus).JSON(fiber.Map{"error": apiErr.Message, "code": apiErr.Code})
 	}
 
-	_ = h.Repo.Audit.Log(c.UserContext(), repository.AuditEvent{
+	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
 		ProjectID: projectID, ActorUserID: userID,
 		Action:     repository.AuditCustomRuleCreated,
 		TargetType: "custom_rule", TargetID: created.ID, TargetName: created.Name,
 		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
 	})
 
-	_ = h.Repo.WAF.BumpBundleForApp(c.UserContext(), appID)
+	_ = h.Repo.WAF.BumpBundleForApp(c.Context(), appID)
 	if h.AgentServer != nil {
 		go h.AgentServer.PushBundleToProject(projectID)
 	}
@@ -197,14 +197,14 @@ func (h *WafCustomRulesHandler) Create(c *fiber.Ctx) error {
 // Both modes persist via the same Update, and both audit, bump the app's
 // bundle version and push the bundle to the project's agents.
 // PUT /api/projects/:id/apps/:appId/custom-rules/:ruleId
-func (h *WafCustomRulesHandler) Update(c *fiber.Ctx) error {
+func (h *WafCustomRulesHandler) Update(c fiber.Ctx) error {
 	projectID := c.Params("id")
 	appID := c.Params("appId")
 	ruleID := c.Params("ruleId")
 	userID, _ := c.Locals("user_id").(string)
 
 	var body customRuleBody
-	if err := c.BodyParser(&body); err != nil {
+	if err := c.Bind().Body(&body); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid body"})
 	}
 	owner := isProjectOwner(c)
@@ -217,7 +217,7 @@ func (h *WafCustomRulesHandler) Update(c *fiber.Ctx) error {
 
 	var rule domain.CustomRule
 	if isCustomRulePatch(body) {
-		existing, err := h.Repo.WafCustomRules.GetByID(c.UserContext(), appID, ruleID)
+		existing, err := h.Repo.WafCustomRules.GetByID(c.Context(), appID, ruleID)
 		if err != nil && !isNotFoundOrInvalidID(err) {
 			slog.Error("custom_rule_load_failed", "app_id", appID, "err", err)
 			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to load rule", "code": "INTERNAL_ERROR"})
@@ -246,7 +246,7 @@ func (h *WafCustomRulesHandler) Update(c *fiber.Ctx) error {
 		// A member may not rewrite an owner's script rule into another mode
 		// either: the stored mode decides too.
 		if !owner {
-			existing, err := h.Repo.WafCustomRules.GetByID(c.UserContext(), appID, ruleID)
+			existing, err := h.Repo.WafCustomRules.GetByID(c.Context(), appID, ruleID)
 			if err != nil && !isNotFoundOrInvalidID(err) {
 				slog.Error("custom_rule_load_failed", "app_id", appID, "err", err)
 				return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to load rule", "code": "INTERNAL_ERROR"})
@@ -281,7 +281,7 @@ func (h *WafCustomRulesHandler) Update(c *fiber.Ctx) error {
 		return err
 	}
 
-	updated, err := h.Repo.WafCustomRules.Update(c.UserContext(), appID, ruleID, rule)
+	updated, err := h.Repo.WafCustomRules.Update(c.Context(), appID, ruleID, rule)
 	if err != nil && isNotFoundOrInvalidID(err) {
 		// Missing, another app's, or not a UUID: no audit, no bundle bump.
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "rule not found", "code": "NOT_FOUND"})
@@ -294,14 +294,14 @@ func (h *WafCustomRulesHandler) Update(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "rule not found", "code": "NOT_FOUND"})
 	}
 
-	_ = h.Repo.Audit.Log(c.UserContext(), repository.AuditEvent{
+	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
 		ProjectID: projectID, ActorUserID: userID,
 		Action:     repository.AuditCustomRuleUpdated,
 		TargetType: "custom_rule", TargetID: ruleID, TargetName: updated.Name,
 		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
 	})
 
-	_ = h.Repo.WAF.BumpBundleForApp(c.UserContext(), appID)
+	_ = h.Repo.WAF.BumpBundleForApp(c.Context(), appID)
 	if h.AgentServer != nil {
 		go h.AgentServer.PushBundleToProject(projectID)
 	}
@@ -312,7 +312,7 @@ func (h *WafCustomRulesHandler) Update(c *fiber.Ctx) error {
 
 // Delete deletes a custom rule.
 // DELETE /api/projects/:id/apps/:appId/custom-rules/:ruleId
-func (h *WafCustomRulesHandler) Delete(c *fiber.Ctx) error {
+func (h *WafCustomRulesHandler) Delete(c fiber.Ctx) error {
 	projectID := c.Params("id")
 	appID := c.Params("appId")
 	ruleID := c.Params("ruleId")
@@ -321,7 +321,7 @@ func (h *WafCustomRulesHandler) Delete(c *fiber.Ctx) error {
 		return err
 	}
 
-	deleted, err := h.Repo.WafCustomRules.Delete(c.UserContext(), appID, ruleID)
+	deleted, err := h.Repo.WafCustomRules.Delete(c.Context(), appID, ruleID)
 	if (err != nil && isNotFoundOrInvalidID(err)) || (err == nil && !deleted) {
 		// Missing, another app's, or not a UUID: no audit, no bundle bump.
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "rule not found", "code": "NOT_FOUND"})
@@ -330,14 +330,14 @@ func (h *WafCustomRulesHandler) Delete(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to delete rule"})
 	}
 
-	_ = h.Repo.Audit.Log(c.UserContext(), repository.AuditEvent{
+	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
 		ProjectID: projectID, ActorUserID: userID,
 		Action:     repository.AuditCustomRuleDeleted,
 		TargetType: "custom_rule", TargetID: ruleID,
 		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
 	})
 
-	_ = h.Repo.WAF.BumpBundleForApp(c.UserContext(), appID)
+	_ = h.Repo.WAF.BumpBundleForApp(c.Context(), appID)
 	if h.AgentServer != nil {
 		go h.AgentServer.PushBundleToProject(projectID)
 	}
@@ -375,18 +375,18 @@ func normalizeLegacyTuning(t *domain.CustomRuleTuning) {
 // update of a rule that is already an enabled script rule is let through, so it
 // can be edited or switched off). Other rules, disabled rules, an app with no
 // agent and a failed lookup pass.
-func (h *WafCustomRulesHandler) refuseUnsupportedRule(c *fiber.Ctx, projectID, appID, ruleID string, rule domain.CustomRule) (bool, error) {
+func (h *WafCustomRulesHandler) refuseUnsupportedRule(c fiber.Ctx, projectID, appID, ruleID string, rule domain.CustomRule) (bool, error) {
 	if !rule.Enabled {
 		return false, nil
 	}
 	switch rule.Mode {
 	case "script":
-		caps, lookupErr := h.Repo.WAF.AppAgentCapabilities(c.UserContext(), projectID, appID)
+		caps, lookupErr := h.Repo.WAF.AppAgentCapabilities(c.Context(), projectID, appID)
 		if lookupErr == nil && !repository.AllReport(caps, noScriptRules) {
 			return false, nil
 		}
 		if lookupErr == nil && ruleID != "" {
-			if existing, err := h.Repo.WafCustomRules.GetByID(c.UserContext(), appID, ruleID); err == nil && existing != nil &&
+			if existing, err := h.Repo.WafCustomRules.GetByID(c.Context(), appID, ruleID); err == nil && existing != nil &&
 				existing.Mode == "script" && existing.Enabled {
 				return false, nil
 			}
@@ -398,11 +398,11 @@ func (h *WafCustomRulesHandler) refuseUnsupportedRule(c *fiber.Ctx, projectID, a
 
 // ValidateScript validates a uddin-lang script rule without saving it.
 // POST /api/projects/:id/apps/:appId/custom-rules/validate
-func (h *WafCustomRulesHandler) ValidateScript(c *fiber.Ctx) error {
+func (h *WafCustomRulesHandler) ValidateScript(c fiber.Ctx) error {
 	var body struct {
 		Script string `json:"script" validate:"required"`
 	}
-	if err := c.BodyParser(&body); err != nil {
+	if err := c.Bind().Body(&body); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid body", "code": "BAD_REQUEST"})
 	}
 	if err := validate.Struct(&body); err != nil {
@@ -428,7 +428,7 @@ func (h *WafCustomRulesHandler) ValidateScript(c *fiber.Ctx) error {
 // invalidRuleInput answers a custom-rule validation failure. The messages of
 // validateCustomRuleBody (mode, action, "condition N: …", "script syntax
 // error: …") are written for the rule editor; clientText still filters them.
-func invalidRuleInput(c *fiber.Ctx, err error) error {
+func invalidRuleInput(c fiber.Ctx, err error) error {
 	var forbidden *engine.ScriptForbiddenError
 	if errors.As(err, &forbidden) {
 		return scriptBuiltinForbidden(c, forbidden)
@@ -439,7 +439,7 @@ func invalidRuleInput(c *fiber.Ctx, err error) error {
 // scriptBuiltinForbidden answers a script that uses builtins outside the
 // script-rule allowlist: 400 SCRIPT_BUILTIN_FORBIDDEN, the names in
 // "forbidden" for the editor.
-func scriptBuiltinForbidden(c *fiber.Ctx, err *engine.ScriptForbiddenError) error {
+func scriptBuiltinForbidden(c fiber.Ctx, err *engine.ScriptForbiddenError) error {
 	return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 		"ok":        false,
 		"error":     err.Error(),
@@ -450,7 +450,7 @@ func scriptBuiltinForbidden(c *fiber.Ctx, err *engine.ScriptForbiddenError) erro
 
 // isProjectOwner reports whether the caller acts as project owner
 // (RequireProjectAccess stores "owner" for system admins too).
-func isProjectOwner(c *fiber.Ctx) bool {
+func isProjectOwner(c fiber.Ctx) bool {
 	role, _ := c.Locals("project_role").(string)
 	return role == "owner"
 }
@@ -458,7 +458,7 @@ func isProjectOwner(c *fiber.Ctx) bool {
 // scriptRuleOwnerRequired answers a non-owner creating or changing a script
 // rule: script rules run code on the WAF agent, so authoring them
 // needs project role owner. Members still read them.
-func scriptRuleOwnerRequired(c *fiber.Ctx) error {
+func scriptRuleOwnerRequired(c fiber.Ctx) error {
 	return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
 		"error": "Only project owners can create or change script rules.",
 		"code":  "SCRIPT_RULE_OWNER_REQUIRED",
@@ -481,7 +481,7 @@ func scriptRuleOwnerRequired(c *fiber.Ctx) error {
 // tuning scope resolution. The trace is additive — old callers ignoring it
 // see the same {matched, action} pair as before.
 // POST /api/projects/:id/apps/:appId/custom-rules/validate-gui
-func (h *WafCustomRulesHandler) ValidateGUI(c *fiber.Ctx) error {
+func (h *WafCustomRulesHandler) ValidateGUI(c fiber.Ctx) error {
 	var body struct {
 		Mode           string                       `json:"mode"`
 		Conditions     []domain.CustomRuleCondition `json:"conditions"`
@@ -490,7 +490,7 @@ func (h *WafCustomRulesHandler) ValidateGUI(c *fiber.Ctx) error {
 		Tuning         *domain.CustomRuleTuning     `json:"tuning"`
 		SampleRequest  map[string]any               `json:"sample_request"`
 	}
-	if err := c.BodyParser(&body); err != nil {
+	if err := c.Bind().Body(&body); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid body"})
 	}
 

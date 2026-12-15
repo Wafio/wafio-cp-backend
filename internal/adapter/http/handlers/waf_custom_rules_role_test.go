@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gofiber/fiber/v2"
-	"github.com/gofiber/fiber/v2/middleware/recover"
+	"github.com/gofiber/fiber/v3"
+	"github.com/gofiber/fiber/v3/middleware/recover"
 	"github.com/wafio/wafio-cp-backend/internal/domain"
 	"github.com/wafio/wafio-cp-backend/internal/engine"
 )
@@ -94,7 +94,7 @@ func customRulesTestApp() *fiber.App {
 	h := &WafCustomRulesHandler{}
 	app := fiber.New()
 	app.Use(recover.New())
-	app.Use(func(c *fiber.Ctx) error {
+	app.Use(func(c fiber.Ctx) error {
 		c.Locals("project_role", c.Get("X-Test-Role"))
 		return c.Next()
 	})
@@ -110,7 +110,7 @@ func doJSON(t *testing.T, app *fiber.App, method, path, role, body string) (int,
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Test-Role", role)
-	resp, err := app.Test(req, -1)
+	resp, err := app.Test(req, fiber.TestConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}

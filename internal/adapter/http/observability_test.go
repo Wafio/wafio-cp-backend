@@ -10,7 +10,7 @@ import (
 
 	"github.com/wafio/wafio-cp-backend/internal/apicontract"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/handlers"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
@@ -86,7 +86,7 @@ func TestReadyAndMetricsThroughNewFiberApp(t *testing.T) {
 func TestRecoverMiddlewareCountsPanics(t *testing.T) {
 	app := fiber.New(fiber.Config{ErrorHandler: ErrorHandler})
 	app.Use(recoverMiddleware())
-	app.Get("/boom", func(*fiber.Ctx) error { panic("secret detail") })
+	app.Get("/boom", func(fiber.Ctx) error { panic("secret detail") })
 	before := HTTPPanicsRecovered()
 	resp, err := app.Test(httptest.NewRequest("GET", "/boom", nil))
 	if err != nil {

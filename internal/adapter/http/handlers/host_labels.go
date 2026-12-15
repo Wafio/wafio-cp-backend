@@ -11,7 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/google/uuid"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/auth"
 	"github.com/wafio/wafio-cp-backend/internal/domain"
@@ -117,7 +117,7 @@ func (e *tooManyLabelsError) Error() string {
 // labels changed. Revoked hosts are editable (labels are metadata).
 //
 //	POST /api/projects/:id/hosts/labels
-func (h *HostsHandler) UpdateLabels(c *fiber.Ctx) error {
+func (h *HostsHandler) UpdateLabels(c fiber.Ctx) error {
 	projectID := c.Params("id")
 	var body hostLabelsBody
 	if err := json.Unmarshal(c.Body(), &body); err != nil {
@@ -136,7 +136,7 @@ func (h *HostsHandler) UpdateLabels(c *fiber.Ctx) error {
 	}
 	userID, _ := c.Locals(auth.UserIDKey).(string)
 	actor := domain.AuditActor{UserID: userID, IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent())}
-	result, updated, err := h.Repo.HostFleet.UpdateLabelsAudited(c.UserContext(), projectID, ids, edit, actor, uuid.NewString())
+	result, updated, err := h.Repo.HostFleet.UpdateLabelsAudited(c.Context(), projectID, ids, edit, actor, uuid.NewString())
 	var tooMany *tooManyLabelsError
 	switch {
 	case errors.Is(err, domain.ErrHostNotFound):

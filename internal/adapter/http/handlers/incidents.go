@@ -7,7 +7,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/auth"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
@@ -39,7 +39,7 @@ func rangeSince(r string) time.Time {
 	}
 }
 
-func (h *IncidentsHandler) List(c *fiber.Ctx) error {
+func (h *IncidentsHandler) List(c fiber.Ctx) error {
 	projectID := c.Params("id")
 
 	status := c.Query("status")
@@ -48,7 +48,7 @@ func (h *IncidentsHandler) List(c *fiber.Ctx) error {
 	}
 	hostID := c.Query("host_id")
 	if hostID != "" {
-		if _, err := h.Repo.Host.GetByID(c.UserContext(), projectID, hostID); err != nil {
+		if _, err := h.Repo.Host.GetByID(c.Context(), projectID, hostID); err != nil {
 			return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "host not found"})
 		}
 	}
@@ -60,7 +60,7 @@ func (h *IncidentsHandler) List(c *fiber.Ctx) error {
 	if offset < 0 {
 		offset = 0
 	}
-	incidents, total, err := h.Repo.Incident.List(c.UserContext(), projectID, status, limit, offset, hostID)
+	incidents, total, err := h.Repo.Incident.List(c.Context(), projectID, status, limit, offset, hostID)
 	if err != nil {
 		apiErr := ResolveDBError(err, "incident")
 		return c.Status(apiErr.HTTPStatus).JSON(fiber.Map{"error": apiErr.Message, "code": apiErr.Code})
@@ -71,9 +71,9 @@ func (h *IncidentsHandler) List(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{"incidents": incidents, "total": total})
 }
 
-func (h *IncidentsHandler) Stats(c *fiber.Ctx) error {
+func (h *IncidentsHandler) Stats(c fiber.Ctx) error {
 	projectID := c.Params("id")
-	stats, err := h.Repo.Incident.Stats(c.UserContext(), projectID, rangeSince(c.Query("range", "30d")))
+	stats, err := h.Repo.Incident.Stats(c.Context(), projectID, rangeSince(c.Query("range", "30d")))
 	if err != nil {
 		apiErr := ResolveDBError(err, "incident")
 		return c.Status(apiErr.HTTPStatus).JSON(fiber.Map{"error": apiErr.Message, "code": apiErr.Code})
@@ -81,8 +81,8 @@ func (h *IncidentsHandler) Stats(c *fiber.Ctx) error {
 	return c.JSON(stats)
 }
 
-func (h *IncidentsHandler) Acknowledge(c *fiber.Ctx) error { return h.mutate(c, "ack") }
-func (h *IncidentsHandler) Resolve(c *fiber.Ctx) error     { return h.mutate(c, "resolve") }
+func (h *IncidentsHandler) Acknowledge(c fiber.Ctx) error { return h.mutate(c, "ack") }
+func (h *IncidentsHandler) Resolve(c fiber.Ctx) error     { return h.mutate(c, "resolve") }
 
 // maxIncidentNoteRunes caps the optional note sent with ack/resolve.
 const maxIncidentNoteRunes = 500
@@ -106,7 +106,7 @@ func incidentNote(body []byte) (string, bool) {
 	return note, true
 }
 
-func (h *IncidentsHandler) mutate(c *fiber.Ctx, action string) error {
+func (h *IncidentsHandler) mutate(c fiber.Ctx, action string) error {
 	projectID := c.Params("id")
 	incidentID := c.Params("iid")
 	userID, _ := c.Locals(auth.UserIDKey).(string)
@@ -116,7 +116,7 @@ func (h *IncidentsHandler) mutate(c *fiber.Ctx, action string) error {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "body must be {\"note\": \"...\"} with at most 500 characters", "code": "INVALID_NOTE"})
 	}
 
-	exists, err := h.Repo.Incident.Exists(c.UserContext(), projectID, incidentID)
+	exists, err := h.Repo.Incident.Exists(c.Context(), projectID, incidentID)
 	if err != nil {
 		apiErr := ResolveDBError(err, "incident")
 		return c.Status(apiErr.HTTPStatus).JSON(fiber.Map{"error": apiErr.Message, "code": apiErr.Code})
@@ -128,10 +128,10 @@ func (h *IncidentsHandler) mutate(c *fiber.Ctx, action string) error {
 	var changed bool
 	var auditAction string
 	if action == "ack" {
-		changed, err = h.Repo.Incident.Acknowledge(c.UserContext(), projectID, incidentID, userID)
+		changed, err = h.Repo.Incident.Acknowledge(c.Context(), projectID, incidentID, userID)
 		auditAction = repository.AuditIncidentAcknowledged
 	} else {
-		changed, err = h.Repo.Incident.Resolve(c.UserContext(), projectID, incidentID, userID)
+		changed, err = h.Repo.Incident.Resolve(c.Context(), projectID, incidentID, userID)
 		auditAction = repository.AuditIncidentResolved
 	}
 	if err != nil {
@@ -147,7 +147,7 @@ func (h *IncidentsHandler) mutate(c *fiber.Ctx, action string) error {
 		if note != "" {
 			ev.MetadataJSON = map[string]any{"note": note}
 		}
-		_ = h.Repo.Audit.Log(c.UserContext(), ev)
+		_ = h.Repo.Audit.Log(c.Context(), ev)
 	}
 	return c.JSON(fiber.Map{"ok": true})
 }

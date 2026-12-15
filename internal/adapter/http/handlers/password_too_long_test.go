@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/auth"
 	"github.com/wafio/wafio-cp-backend/internal/apicontract"
 )
@@ -20,7 +20,7 @@ func TestNewPasswordOver72BytesIs400(t *testing.T) {
 	users := &UserManagementHandler{}
 	authH := &AuthHandler{}
 	app := fiber.New()
-	app.Use(func(c *fiber.Ctx) error {
+	app.Use(func(c fiber.Ctx) error {
 		c.Locals(auth.UserIDKey, "0b4f9a2e-6c1d-4e7a-9f35-2a8d1c7b5e10")
 		return c.Next()
 	})

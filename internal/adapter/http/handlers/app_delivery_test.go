@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 )
@@ -46,7 +46,7 @@ func TestEdgeRefused(t *testing.T) {
 	answer := func(err error) (int, map[string]any, bool) {
 		var handled bool
 		app := fiber.New()
-		app.Get("/", func(c *fiber.Ctx) error {
+		app.Get("/", func(c fiber.Ctx) error {
 			var answered error
 			handled, answered = edgeRefused(c, err)
 			if !handled {

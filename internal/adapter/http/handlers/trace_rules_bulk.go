@@ -8,7 +8,7 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/google/uuid"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 	"github.com/wafio/wafio-cp-backend/internal/domain"
@@ -98,7 +98,7 @@ func (h *DetectionRulesHandler) rulesToCopy(ctx context.Context, projectID strin
 // Identity on the target is the exact name among its non-built-in rules.
 //
 //	POST /api/projects/:id/hosts/apply/detection-rules
-func (h *DetectionRulesHandler) Apply(c *fiber.Ctx) error {
+func (h *DetectionRulesHandler) Apply(c fiber.Ctx) error {
 	projectID := c.Params("id")
 	var body detectionRuleApplyBody
 	if err := json.Unmarshal(c.Body(), &body); err != nil {
@@ -112,7 +112,7 @@ func (h *DetectionRulesHandler) Apply(c *fiber.Ctx) error {
 	if err != nil {
 		return writeBulkError(c, err)
 	}
-	rules, sourceHost, err := h.rulesToCopy(c.UserContext(), projectID, body)
+	rules, sourceHost, err := h.rulesToCopy(c.Context(), projectID, body)
 	if err != nil {
 		return writeBulkError(c, err)
 	}

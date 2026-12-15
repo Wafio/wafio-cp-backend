@@ -8,7 +8,7 @@ import (
 	"github.com/wafio/wafio-cp-backend/internal/application"
 
 	"github.com/go-playground/validator/v10"
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/wafio/wafio-cp-backend/internal/validate"
@@ -115,8 +115,8 @@ func ResolveDBError(err error, context string) APIError {
 // The parse error is logged rather than returned: encoding/json reports the Go
 // package, struct and field type it failed on, which tells a caller about
 // internal layout it has no business knowing.
-func BindJSON[T any](c *fiber.Ctx, dst *T) (ok bool, err error) {
-	if err := c.BodyParser(dst); err != nil {
+func BindJSON[T any](c fiber.Ctx, dst *T) (ok bool, err error) {
+	if err := c.Bind().Body(dst); err != nil {
 		slog.Debug("body_parse_failed", "path", c.Path(), "err", err)
 		return false, c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"error": "invalid body",
@@ -238,7 +238,7 @@ var (
 // most 72 bytes and GenerateFromPassword refuses a longer one
 // (bcrypt.ErrPasswordTooLong), which used to surface as a 500. Same answer
 // as POST /api/auth/reset-password.
-func passwordTooLong(c *fiber.Ctx) error {
+func passwordTooLong(c fiber.Ctx) error {
 	return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": passwordTooLongMessage, "code": "VALIDATION_FAILED"})
 }
 
@@ -247,7 +247,7 @@ const passwordTooLongMessage = "The password can be at most 72 bytes long."
 // newPasswordTooLong reports whether pw is longer than bcrypt can hash.
 func newPasswordTooLong(pw string) bool { return len(pw) > application.MaxPasswordBytes }
 
-func validationFailed(c *fiber.Ctx, err error) error {
+func validationFailed(c fiber.Ctx, err error) error {
 	slog.Debug("request_validation_failed", "path", c.Path(), "err", err)
 	return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 		"error": ValidationMessage(err),
@@ -260,12 +260,12 @@ func validationFailed(c *fiber.Ctx, err error) error {
 // engine.ValidateRulesJSON, domain *.Validate, …). The detail is logged; the
 // response carries the validator's sentence only when clientText judges it
 // safe, and a generic message otherwise.
-func invalidInput(c *fiber.Ctx, code string, err error) error {
+func invalidInput(c fiber.Ctx, code string, err error) error {
 	return writeClientError(c, code, err, "The request contains an invalid value.")
 }
 
 // writeClientError logs err and writes a 400 with a caller-safe message.
-func writeClientError(c *fiber.Ctx, code string, err error, fallback string) error {
+func writeClientError(c fiber.Ctx, code string, err error, fallback string) error {
 	slog.Info("request_rejected", "path", c.Path(), "status", fiber.StatusBadRequest, "code", code, "err", err)
 	return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 		"error": clientText(err, fallback),
@@ -328,10 +328,10 @@ type pageRequest struct {
 // "total" telling them when there is more. An explicit limit is clamped to
 // [1, maxLimit] and a negative offset is treated as 0; clamping instead of
 // rejecting keeps existing callers that send a larger limit working.
-func parsePage(c *fiber.Ctx, maxLimit int) pageRequest {
+func parsePage(c fiber.Ctx, maxLimit int) pageRequest {
 	limit := maxLimit
 	if strings.TrimSpace(c.Query("limit")) != "" {
-		limit = c.QueryInt("limit", maxLimit)
+		limit = fiber.Query[int](c, "limit", maxLimit)
 	}
 	if limit < 1 {
 		limit = 1
@@ -339,7 +339,7 @@ func parsePage(c *fiber.Ctx, maxLimit int) pageRequest {
 	if limit > maxLimit {
 		limit = maxLimit
 	}
-	offset := c.QueryInt("offset", 0)
+	offset := fiber.Query[int](c, "offset", 0)
 	if offset < 0 {
 		offset = 0
 	}
@@ -361,8 +361,8 @@ func pageOf[T any](items []T, p pageRequest) []T {
 // boundedLimit reads ?limit= for a "most recent N" feed: def when omitted or
 // not positive, clamped to maxFeedLimit. Feeds have no offset; callers poll for the
 // newest rows.
-func boundedLimit(c *fiber.Ctx, def int) int {
-	limit := c.QueryInt("limit", def)
+func boundedLimit(c fiber.Ctx, def int) int {
+	limit := fiber.Query[int](c, "limit", def)
 	if limit < 1 {
 		limit = def
 	}

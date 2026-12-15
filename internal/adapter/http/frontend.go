@@ -10,7 +10,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
+	"github.com/gofiber/fiber/v3/middleware/static"
 )
 
 // Cache-Control values for the static frontend.
@@ -183,7 +184,7 @@ func registerFrontend(app *fiber.App, root string) {
 	index := newFrontendIndex(root)
 	// serveIndex answers a client-side route with the SPA's index.html (a
 	// fixed path) and anything that looks like a file with 404.
-	serveIndex := func(c *fiber.Ctx) error {
+	serveIndex := func(c fiber.Ctx) error {
 		if looksLikeStaticFile(c.Path()) {
 			return c.SendStatus(fiber.StatusNotFound)
 		}
@@ -198,8 +199,10 @@ func registerFrontend(app *fiber.App, root string) {
 	// credential paths in Runtime Security, and the 200 fallback told the
 	// scanner the path existed. The answer is the same whether or not such a
 	// file exists under root.
-	app.Use(func(c *fiber.Ctx) error {
-		if hasHiddenSegment(c.Path(), string(c.Context().Path())) {
+	app.Use(func(c fiber.Ctx) error {
+		// The path as sent: c.Path() has "." and ".." segments removed.
+		sent, _, _ := strings.Cut(c.OriginalURL(), "?")
+		if hasHiddenSegment(sent, string(c.RequestCtx().Path())) {
 			return c.SendStatus(fiber.StatusNotFound)
 		}
 		// Only GET/HEAD of a build file reach the static handlers; every
@@ -210,7 +213,7 @@ func registerFrontend(app *fiber.App, root string) {
 		}
 		// The key is fasthttp's decoded, normalised path: exactly what the
 		// static handlers below would open.
-		if !index.has(string(c.Context().Path())) {
+		if !index.has(string(c.RequestCtx().Path())) {
 			return serveIndex(c)
 		}
 		return c.Next()
@@ -218,22 +221,22 @@ func registerFrontend(app *fiber.App, root string) {
 	// Hashed build output: cache for a year. Registered before "/" so these
 	// files get the immutable header; a miss falls through to the handlers
 	// below (fiber's static handler calls Next on 404).
-	app.Static("/_app/immutable", root+"/_app/immutable", fiber.Static{
-		ModifyResponse: func(c *fiber.Ctx) error {
+	app.Use("/_app/immutable", static.New(root+"/_app/immutable", static.Config{
+		ModifyResponse: func(c fiber.Ctx) error {
 			if c.Response().StatusCode() == fiber.StatusOK {
 				c.Set(fiber.HeaderCacheControl, cacheControlImmutable)
 			}
 			return nil
 		},
-	})
-	app.Static("/", root, fiber.Static{
-		ModifyResponse: func(c *fiber.Ctx) error {
+	}))
+	app.Use("/", static.New(root, static.Config{
+		ModifyResponse: func(c fiber.Ctx) error {
 			if strings.HasPrefix(string(c.Response().Header.ContentType()), fiber.MIMETextHTML) {
 				c.Set(fiber.HeaderCacheControl, cacheControlNoCache)
 			}
 			return nil
 		},
-	})
+	}))
 	// SPA fallback: an unmatched route returns index.html so SvelteKit's
 	// client-side router handles a full page reload. A missing file is a
 	// plain 404 instead.

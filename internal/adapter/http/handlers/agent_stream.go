@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/google/uuid"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 	"github.com/wafio/wafio-cp-backend/internal/agentserver"
@@ -64,7 +64,7 @@ var agentStreamHeartbeat = 25 * time.Second
 var storedNotifyInterval = 2 * time.Second
 
 // Stream is GET /api/projects/:id/agent-decisions/stream
-func (h *AgentStreamHandler) Stream(c *fiber.Ctx) error {
+func (h *AgentStreamHandler) Stream(c fiber.Ctx) error {
 	projectID := c.Params("id")
 	if projectID == "" {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "missing project id"})
@@ -91,7 +91,7 @@ func (h *AgentStreamHandler) Stream(c *fiber.Ctx) error {
 	// Subscribe before the SSE headers go out. Once they are set the response
 	// is committed to being a stream, and a refusal has to be an ordinary JSON
 	// status the browser can act on.
-	ownerID := streamProjectOwner(c.UserContext(), h.Repo, h.ownerOf, projectID)
+	ownerID := streamProjectOwner(c.Context(), h.Repo, h.ownerOf, projectID)
 	sub, err := h.Broker.SubscribeUserOwned(projectID, ownerID, uid, 128)
 	if err != nil {
 		return streamLimitResponse(c, err)
@@ -102,14 +102,14 @@ func (h *AgentStreamHandler) Stream(c *fiber.Ctx) error {
 	c.Set("Connection", "keep-alive")
 	c.Set("X-Accel-Buffering", "no")
 
-	// Not c.UserContext(): that one ends when this handler returns, which is
+	// Not c.Context(): that one ends when this handler returns, which is
 	// before the stream starts. The stream lives until the client goes, the
 	// viewer loses access, or the server shuts down.
 	life := newSSELifetime(c)
 	streamCtx, cancel := context.WithCancel(context.Background())
 
 	c.Status(fiber.StatusOK)
-	c.Context().SetBodyStreamWriter(func(w *bufio.Writer) {
+	c.RequestCtx().SetBodyStreamWriter(func(w *bufio.Writer) {
 		defer cancel()
 		defer h.Broker.Unsubscribe(sub)
 
@@ -162,7 +162,7 @@ func (h *AgentStreamHandler) Stream(c *fiber.Ctx) error {
 // channel; at a ceiling, refuse rather than degrade the stream for everyone
 // already connected. The per-user ceiling keeps one account from
 // filling the process-wide one.
-func streamLimitResponse(c *fiber.Ctx, err error) error {
+func streamLimitResponse(c fiber.Ctx, err error) error {
 	msg := "too many open event streams for this project; close an existing one and retry"
 	switch {
 	case errors.Is(err, agentserver.ErrStreamLimitUser):
@@ -179,13 +179,13 @@ func streamLimitResponse(c *fiber.Ctx, err error) error {
 // storedStream serves the ?app_id= form of the stream: `stored` events for one
 // app of the project (see AgentStreamHandler). An app outside the project is
 // 404, like every app route.
-func (h *AgentStreamHandler) storedStream(c *fiber.Ctx, projectID, uid, rawAppID string, watch *streamWatch) error {
+func (h *AgentStreamHandler) storedStream(c fiber.Ctx, projectID, uid, rawAppID string, watch *streamWatch) error {
 	parsed, err := uuid.Parse(rawAppID)
-	if err != nil || len(rawAppID) != 36 || !h.appInProject(c.UserContext(), projectID, parsed.String()) {
+	if err != nil || len(rawAppID) != 36 || !h.appInProject(c.Context(), projectID, parsed.String()) {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "not found"})
 	}
 	appID := parsed.String()
-	ownerID := streamProjectOwner(c.UserContext(), h.Repo, h.ownerOf, projectID)
+	ownerID := streamProjectOwner(c.Context(), h.Repo, h.ownerOf, projectID)
 	sub, err := h.Broker.SubscribeStoredOwned(projectID, ownerID, appID, uid)
 	if err != nil {
 		return streamLimitResponse(c, err)
@@ -202,7 +202,7 @@ func (h *AgentStreamHandler) storedStream(c *fiber.Ctx, projectID, uid, rawAppID
 	}{appID})
 
 	c.Status(fiber.StatusOK)
-	c.Context().SetBodyStreamWriter(func(w *bufio.Writer) {
+	c.RequestCtx().SetBodyStreamWriter(func(w *bufio.Writer) {
 		defer h.Broker.Unsubscribe(sub)
 
 		_, _ = w.WriteString(": stream-open\n\n")

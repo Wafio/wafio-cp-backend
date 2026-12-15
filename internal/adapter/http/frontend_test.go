@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/handlers"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
@@ -89,7 +89,7 @@ func TestFrontendCaching(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.path, func(t *testing.T) {
-			resp, err := app.Test(httptest.NewRequest("GET", tc.path, nil), -1)
+			resp, err := app.Test(httptest.NewRequest("GET", tc.path, nil), fiber.TestConfig{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -120,7 +120,7 @@ func TestFrontendDoesNotShadowAPI(t *testing.T) {
 	app := newFrontendTestApp(t)
 	req := httptest.NewRequest("GET", "/api/no-such-endpoint.js", nil)
 	req.Header.Set("Authorization", "Bearer "+adminToken(t))
-	resp, err := app.Test(req, -1)
+	resp, err := app.Test(req, fiber.TestConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}

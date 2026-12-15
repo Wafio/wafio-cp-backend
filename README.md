@@ -20,7 +20,7 @@ The Wafio control plane: the HTTP API and gRPC server that agents connect to, th
 
 ## Requirements
 
-- Go 1.26.0 (`go` line of `go.mod`) with the `go1.26.11` toolchain (`toolchain` line), which the `go` command fetches on first use.
+- Go 1.26.0 (`go` line of `go.mod`) with the `go1.26.12` toolchain (`toolchain` line), which the `go` command fetches on first use.
 - PostgreSQL with TimescaleDB for anything that touches the database. `docker-compose.yml` starts `timescale/timescaledb:2.17.2-pg17`.
 - For the gates: `golangci-lint`, `gitleaks` 8.30.1, `python3` and `openssl`. A release needs nothing more here; `syft`, `gh` and the release signing key are needs of wafio-release. To regenerate the protocol code: `protoc` 36.2, `protoc-gen-go` 1.36.11, `protoc-gen-go-grpc` 1.6.1.
 - Linux for the test suite.
@@ -101,7 +101,7 @@ docker-compose.yml        services db (TimescaleDB) and api (the control plane i
 
 ## Migrations
 
-Files are `golang-migrate` pairs, `NNNNNN_name.up.sql` and `.down.sql`: 118 pairs, the latest is 000127, and 000066 to 000072, 000088 and 000092 are unused numbers. A new migration is numbered above every one already applied, or `golang-migrate` never runs it. `wafio migrate up`, `down [--steps N]` and `fresh` (development only, drops everything) run them; the applied version is in `SELECT version, dirty FROM schema_migrations`; `wafio serve --migrate` applies pending ones at boot. The migrations ship in the control plane bundle.
+Files are `golang-migrate` pairs, `NNNNNN_name.up.sql` and `.down.sql`: 120 pairs, the latest is 000129, and 000066 to 000072, 000088 and 000092 are unused numbers. A new migration is numbered above every one already applied, or `golang-migrate` never runs it. `wafio migrate up`, `down [--steps N]` and `fresh` (development only, drops everything) run them; the applied version is in `SELECT version, dirty FROM schema_migrations`; `wafio serve --migrate` applies pending ones at boot. The migrations ship in the control plane bundle.
 
 ## Delivery settings of an application
 

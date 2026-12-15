@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/jackc/pgx/v5"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/auth"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
@@ -119,11 +119,11 @@ func normalizeInviteRole(role string) (string, bool) {
 	}
 }
 
-func (h *InviteHandler) CreateInvite(c *fiber.Ctx) error {
+func (h *InviteHandler) CreateInvite(c fiber.Ctx) error {
 	callerID, _ := c.Locals(auth.UserIDKey).(string)
 
 	var body createInviteRequest
-	_ = c.BodyParser(&body)
+	_ = c.Bind().Body(&body)
 	body.Email = wemail.NormalizeEmail(body.Email)
 
 	token, err := generateInviteToken()
@@ -134,9 +134,9 @@ func (h *InviteHandler) CreateInvite(c *fiber.Ctx) error {
 	// for a day instead of a week.
 	expiresAt := time.Now().Add(inviteTTL(body.Email))
 
-	if err := h.Repo.InviteToken.Create(c.UserContext(), token, body.Email, callerID, "", "member", expiresAt); err != nil {
+	if err := h.Repo.InviteToken.Create(c.Context(), token, body.Email, callerID, "", "member", expiresAt); err != nil {
 		if h.Repo.Audit != nil {
-			_ = h.Repo.Audit.LogSystem(c.UserContext(), repository.SystemAuditEvent{
+			_ = h.Repo.Audit.LogSystem(c.Context(), repository.SystemAuditEvent{
 				ActorUserID: callerID,
 				Action:      "admin.invite_created",
 				TargetType:  "invite",
@@ -151,7 +151,7 @@ func (h *InviteHandler) CreateInvite(c *fiber.Ctx) error {
 	}
 
 	if h.Repo.Audit != nil {
-		_ = h.Repo.Audit.LogSystem(c.UserContext(), repository.SystemAuditEvent{
+		_ = h.Repo.Audit.LogSystem(c.Context(), repository.SystemAuditEvent{
 			ActorUserID: callerID,
 			Action:      "admin.invite_created",
 			TargetType:  "invite",
@@ -163,10 +163,10 @@ func (h *InviteHandler) CreateInvite(c *fiber.Ctx) error {
 		})
 	}
 
-	inviteURL := h.linkBase(c.UserContext()) + "/register?token=" + token
+	inviteURL := h.linkBase(c.Context()) + "/register?token=" + token
 
 	if body.Email != "" {
-		h.mailInvite(c.UserContext(), body.Email, "You've been invited to Wafio", inviteURL, expiresAt)
+		h.mailInvite(c.Context(), body.Email, "You've been invited to Wafio", inviteURL, expiresAt)
 	}
 
 	return c.Status(fiber.StatusCreated).JSON(fiber.Map{
@@ -177,13 +177,13 @@ func (h *InviteHandler) CreateInvite(c *fiber.Ctx) error {
 	})
 }
 
-func (h *InviteHandler) CreateProjectInvite(c *fiber.Ctx) error {
+func (h *InviteHandler) CreateProjectInvite(c fiber.Ctx) error {
 	projectID := c.Params("id")
 	callerID, _ := c.Locals(auth.UserIDKey).(string)
 	callerRole, _ := c.Locals(auth.UserRoleKey).(string)
 
 	var body createProjectInviteRequest
-	if err := c.BodyParser(&body); err != nil {
+	if err := c.Bind().Body(&body); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid body"})
 	}
 	body.Email = wemail.NormalizeEmail(body.Email)
@@ -196,7 +196,7 @@ func (h *InviteHandler) CreateProjectInvite(c *fiber.Ctx) error {
 	}
 
 	if callerRole != "admin" {
-		memberRole, err := h.Repo.ProjectMember.GetRole(c.UserContext(), projectID, callerID)
+		memberRole, err := h.Repo.ProjectMember.GetRole(c.Context(), projectID, callerID)
 		if err != nil {
 			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to verify project access"})
 		}
@@ -205,7 +205,7 @@ func (h *InviteHandler) CreateProjectInvite(c *fiber.Ctx) error {
 		}
 	}
 
-	if _, err := h.Repo.Project.GetByID(c.UserContext(), projectID); err != nil {
+	if _, err := h.Repo.Project.GetByID(c.Context(), projectID); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "project not found"})
 		}
@@ -219,15 +219,15 @@ func (h *InviteHandler) CreateProjectInvite(c *fiber.Ctx) error {
 	expiresAt := time.Now().Add(7 * 24 * time.Hour)
 
 	log.Printf("[invite] creating token: callerID=%q callerRole=%q projectID=%q email=%q role=%q", callerID, callerRole, projectID, body.Email, role)
-	if err := h.Repo.InviteToken.CreateForProject(c.UserContext(), token, body.Email, callerID, projectID, role, expiresAt); err != nil {
+	if err := h.Repo.InviteToken.CreateForProject(c.Context(), token, body.Email, callerID, projectID, role, expiresAt); err != nil {
 		log.Printf("[invite] CreateForProject error: %v (callerID=%s projectID=%s email=%s role=%s)", err, callerID, projectID, body.Email, role)
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to create invite"})
 	}
 
-	inviteURL := h.linkBase(c.UserContext()) + "/invite/" + token
-	h.mailInvite(c.UserContext(), body.Email, "You've been invited to join a Wafio project", inviteURL, expiresAt)
+	inviteURL := h.linkBase(c.Context()) + "/invite/" + token
+	h.mailInvite(c.Context(), body.Email, "You've been invited to join a Wafio project", inviteURL, expiresAt)
 
-	_ = h.Repo.Audit.Log(c.UserContext(), repository.AuditEvent{ProjectID: projectID, ActorUserID: callerID, Action: "member.invite_created", TargetType: "invite", TargetName: body.Email, IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()), MetadataJSON: map[string]any{"role": role, "expires_at": expiresAt, "delivery": "unconfirmed"}})
+	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{ProjectID: projectID, ActorUserID: callerID, Action: "member.invite_created", TargetType: "invite", TargetName: body.Email, IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()), MetadataJSON: map[string]any{"role": role, "expires_at": expiresAt, "delivery": "unconfirmed"}})
 	return c.Status(fiber.StatusCreated).JSON(fiber.Map{
 		"token":      token,
 		"invite_url": inviteURL,
@@ -241,15 +241,15 @@ func (h *InviteHandler) CreateProjectInvite(c *fiber.Ctx) error {
 // the invitee opens, next to the raw token.
 //
 //	GET /api/admin/invites?limit=&offset=
-func (h *InviteHandler) ListInvites(c *fiber.Ctx) error {
-	all, err := h.Repo.InviteToken.List(c.UserContext())
+func (h *InviteHandler) ListInvites(c fiber.Ctx) error {
+	all, err := h.Repo.InviteToken.List(c.Context())
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to list invites", "code": "INTERNAL_ERROR"})
 	}
 	page := parsePage(c, maxListLimit)
 	list := pageOf(all, page)
 	out := make([]fiber.Map, 0, len(list))
-	base := h.linkBase(c.UserContext())
+	base := h.linkBase(c.Context())
 	for _, it := range list {
 		// Same links CreateInvite and CreateProjectInvite hand out.
 		inviteURL := base + "/register?token=" + it.Token
@@ -271,16 +271,16 @@ func (h *InviteHandler) ListInvites(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{"invites": out, "total": len(all), "limit": page.Limit, "offset": page.Offset})
 }
 
-func (h *InviteHandler) DeleteInvite(c *fiber.Ctx) error {
+func (h *InviteHandler) DeleteInvite(c fiber.Ctx) error {
 	callerID, _ := c.Locals(auth.UserIDKey).(string)
 	token := c.Params("token")
 	targetID := "unknown"
-	if it, err := h.Repo.InviteToken.GetByToken(c.UserContext(), token); err == nil && it.Email != "" {
+	if it, err := h.Repo.InviteToken.GetByToken(c.Context(), token); err == nil && it.Email != "" {
 		targetID = it.Email
 	}
-	if err := h.Repo.InviteToken.Delete(c.UserContext(), token); err != nil {
+	if err := h.Repo.InviteToken.Delete(c.Context(), token); err != nil {
 		if h.Repo.Audit != nil {
-			_ = h.Repo.Audit.LogSystem(c.UserContext(), repository.SystemAuditEvent{
+			_ = h.Repo.Audit.LogSystem(c.Context(), repository.SystemAuditEvent{
 				ActorUserID: callerID,
 				Action:      "admin.invite_deleted",
 				TargetType:  "invite",
@@ -294,7 +294,7 @@ func (h *InviteHandler) DeleteInvite(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to delete invite"})
 	}
 	if h.Repo.Audit != nil {
-		_ = h.Repo.Audit.LogSystem(c.UserContext(), repository.SystemAuditEvent{
+		_ = h.Repo.Audit.LogSystem(c.Context(), repository.SystemAuditEvent{
 			ActorUserID: callerID,
 			Action:      "admin.invite_deleted",
 			TargetType:  "invite",
@@ -308,9 +308,9 @@ func (h *InviteHandler) DeleteInvite(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{"ok": true})
 }
 
-func (h *InviteHandler) GetInviteInfo(c *fiber.Ctx) error {
+func (h *InviteHandler) GetInviteInfo(c fiber.Ctx) error {
 	token := c.Params("token")
-	it, err := h.Repo.InviteToken.GetByToken(c.UserContext(), token)
+	it, err := h.Repo.InviteToken.GetByToken(c.Context(), token)
 	if err != nil {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "invite not found"})
 	}
@@ -323,7 +323,7 @@ func (h *InviteHandler) GetInviteInfo(c *fiber.Ctx) error {
 
 	projectName := ""
 	if it.ProjectID != "" {
-		project, err := h.Repo.Project.GetByID(c.UserContext(), it.ProjectID)
+		project, err := h.Repo.Project.GetByID(c.Context(), it.ProjectID)
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "invite not found"})
@@ -335,7 +335,7 @@ func (h *InviteHandler) GetInviteInfo(c *fiber.Ctx) error {
 
 	userExists := false
 	if inviteEmail := wemail.NormalizeEmail(it.Email); inviteEmail != "" {
-		_, err := h.Repo.User.GetByEmail(c.UserContext(), inviteEmail)
+		_, err := h.Repo.User.GetByEmail(c.Context(), inviteEmail)
 		switch {
 		case err == nil:
 			userExists = true
@@ -356,7 +356,7 @@ func (h *InviteHandler) GetInviteInfo(c *fiber.Ctx) error {
 	})
 }
 
-func (h *InviteHandler) AcceptInvite(c *fiber.Ctx) error {
+func (h *InviteHandler) AcceptInvite(c fiber.Ctx) error {
 	userID, _ := c.Locals(auth.UserIDKey).(string)
 	userEmail, _ := c.Locals(auth.UserEmailKey).(string)
 	if userID == "" {
@@ -364,7 +364,7 @@ func (h *InviteHandler) AcceptInvite(c *fiber.Ctx) error {
 	}
 
 	token := c.Params("token")
-	it, err := h.Repo.InviteToken.GetByToken(c.UserContext(), token)
+	it, err := h.Repo.InviteToken.GetByToken(c.Context(), token)
 	if err != nil {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "invite not found"})
 	}
@@ -389,7 +389,7 @@ func (h *InviteHandler) AcceptInvite(c *fiber.Ctx) error {
 
 	// Claim, membership and audit in one transaction; of two concurrent
 	// accepts of one token only the first succeeds.
-	it, _, err = h.Repo.InviteToken.AcceptProjectInvite(c.UserContext(), token, userID, emailMatches,
+	it, _, err = h.Repo.InviteToken.AcceptProjectInvite(c.Context(), token, userID, emailMatches,
 		func(inv *repository.InviteToken) repository.AuditEvent {
 			return repository.AuditEvent{
 				ActorUserID: userID, Action: repository.AuditMemberJoinedByInvite,
@@ -509,26 +509,26 @@ func buildInviteEmail(inviteURL string, expiresAt time.Time) string {
 	return sb.String()
 }
 
-func (h *InviteHandler) ListProjectInvites(c *fiber.Ctx) error {
-	limit, offset := c.QueryInt("limit", 20), c.QueryInt("offset", 0)
+func (h *InviteHandler) ListProjectInvites(c fiber.Ctx) error {
+	limit, offset := fiber.Query[int](c, "limit", 20), fiber.Query[int](c, "offset", 0)
 	if limit < 1 || limit > 100 || offset < 0 {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid pagination"})
 	}
-	list, total, err := h.Repo.InviteToken.ListPendingProject(c.UserContext(), c.Params("id"), limit, offset)
+	list, total, err := h.Repo.InviteToken.ListPendingProject(c.Context(), c.Params("id"), limit, offset)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to list invitations"})
 	}
 	out := make([]fiber.Map, 0, len(list))
-	base := h.linkBase(c.UserContext())
+	base := h.linkBase(c.Context())
 	for _, invite := range list {
 		out = append(out, fiber.Map{"token": invite.Token, "email": invite.Email, "role": invite.Role, "expires_at": invite.ExpiresAt, "invite_url": base + "/invite/" + invite.Token})
 	}
 	return c.JSON(fiber.Map{"invites": out, "total": total})
 }
 
-func (h *InviteHandler) DeleteProjectInvite(c *fiber.Ctx) error {
+func (h *InviteHandler) DeleteProjectInvite(c fiber.Ctx) error {
 	projectID := c.Params("id")
-	deleted, err := h.Repo.InviteToken.DeleteProject(c.UserContext(), projectID, c.Params("token"))
+	deleted, err := h.Repo.InviteToken.DeleteProject(c.Context(), projectID, c.Params("token"))
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to revoke invitation"})
 	}
@@ -536,6 +536,6 @@ func (h *InviteHandler) DeleteProjectInvite(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "invitation not found"})
 	}
 	userID, _ := c.Locals(auth.UserIDKey).(string)
-	_ = h.Repo.Audit.Log(c.UserContext(), repository.AuditEvent{ProjectID: projectID, ActorUserID: userID, Action: "member.invite_revoked", TargetType: "invite", IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent())})
+	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{ProjectID: projectID, ActorUserID: userID, Action: "member.invite_revoked", TargetType: "invite", IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent())})
 	return c.JSON(fiber.Map{"ok": true})
 }

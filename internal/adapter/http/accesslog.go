@@ -4,8 +4,8 @@ import (
 	"io"
 	"strings"
 
-	"github.com/gofiber/fiber/v2"
-	"github.com/gofiber/fiber/v2/middleware/logger"
+	"github.com/gofiber/fiber/v3"
+	"github.com/gofiber/fiber/v3/middleware/logger"
 )
 
 // accessLogConfig is the access logger's configuration. out nil = stdout.
@@ -21,20 +21,20 @@ func accessLogConfig(out io.Writer) logger.Config {
 		TimeFormat: "2006-01-02T15:04:05Z07:00",
 		TimeZone:   "UTC",
 		CustomTags: map[string]logger.LogFunc{
-			logger.TagPath: func(output logger.Buffer, c *fiber.Ctx, _ *logger.Data, _ string) (int, error) {
+			logger.TagPath: func(output logger.Buffer, c fiber.Ctx, _ *logger.Data, _ string) (int, error) {
 				return output.WriteString(redactLogPath(c.Path()))
 			},
 		},
 	}
 	if out != nil {
-		cfg.Output = out
+		cfg.Stream = out
 	}
 	return cfg
 }
 
 // logPath is the request path as any server log line may print it: without
 // the query string and with invite tokens masked.
-func logPath(c *fiber.Ctx) string { return redactLogPath(c.Path()) }
+func logPath(c fiber.Ctx) string { return redactLogPath(c.Path()) }
 
 // redactLogPath replaces the path segment after an "invite" or "invites"
 // segment with ":token". Routing is case-insensitive, so the match is too.

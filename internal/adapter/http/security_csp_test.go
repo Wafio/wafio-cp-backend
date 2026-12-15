@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 )
 
 // The dashboard loads no third-party analytics or flag images: the CSP must not
@@ -14,7 +14,7 @@ import (
 func TestCSPHasNoAnalyticsOrigins(t *testing.T) {
 	app := fiber.New()
 	ApplySecurityMiddleware(app, nil)
-	app.Get("/", func(c *fiber.Ctx) error { return c.SendString("ok") })
+	app.Get("/", func(c fiber.Ctx) error { return c.SendString("ok") })
 
 	resp, err := app.Test(httptest.NewRequest("GET", "/", nil))
 	if err != nil {

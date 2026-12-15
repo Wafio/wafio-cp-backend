@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/auth"
@@ -132,7 +132,7 @@ func maintenanceCapability(c repository.AgentCapabilities) *bool { return c.Main
 // state is the answer of both operations: the stored object, whether the serving agent supports
 // maintenance mode (null when no agent serves the application or it never said), and what the
 // dashboard needs to draw the form and the preview.
-func (h *AppMaintenanceHandler) state(c *fiber.Ctx, m domain.Maintenance, caps []repository.AgentCapabilities) fiber.Map {
+func (h *AppMaintenanceHandler) state(c fiber.Ctx, m domain.Maintenance, caps []repository.AgentCapabilities) fiber.Map {
 	var supported *bool
 	if len(caps) > 0 {
 		supported = caps[0].Maintenance
@@ -148,8 +148,8 @@ func (h *AppMaintenanceHandler) state(c *fiber.Ctx, m domain.Maintenance, caps [
 
 // agentCaps reads what the agent that serves the application reported. A failed read is logged
 // and counts as unknown, so the stored settings can still be read and saved.
-func (h *AppMaintenanceHandler) agentCaps(c *fiber.Ctx, projectID, appID string) []repository.AgentCapabilities {
-	caps, err := h.Repo.WAF.AppAgentCapabilities(c.UserContext(), projectID, appID)
+func (h *AppMaintenanceHandler) agentCaps(c fiber.Ctx, projectID, appID string) []repository.AgentCapabilities {
+	caps, err := h.Repo.WAF.AppAgentCapabilities(c.Context(), projectID, appID)
 	if err != nil {
 		slog.Warn("maintenance_agent_lookup_failed", "err", err)
 		return nil
@@ -157,16 +157,16 @@ func (h *AppMaintenanceHandler) agentCaps(c *fiber.Ctx, projectID, appID string)
 	return caps
 }
 
-func maintenanceNotFound(c *fiber.Ctx) error {
+func maintenanceNotFound(c fiber.Ctx) error {
 	return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "application not found", "code": "APP_NOT_FOUND"})
 }
 
 // Get returns the maintenance settings of the application.
 //
 //	GET /api/projects/:id/apps/:appId/maintenance
-func (h *AppMaintenanceHandler) Get(c *fiber.Ctx) error {
+func (h *AppMaintenanceHandler) Get(c fiber.Ctx) error {
 	projectID, appID := c.Params("id"), c.Params("appId")
-	m, err := h.Repo.App.GetMaintenance(c.UserContext(), projectID, appID)
+	m, err := h.Repo.App.GetMaintenance(c.Context(), projectID, appID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return maintenanceNotFound(c)
 	}
@@ -179,7 +179,7 @@ func (h *AppMaintenanceHandler) Get(c *fiber.Ctx) error {
 
 // refused answers a save that did not happen. It handles what UpdateMaintenance returns: the
 // application is not in the project, a field is not valid, a refusal, or a database error.
-func (h *AppMaintenanceHandler) refused(c *fiber.Ctx, err error) error {
+func (h *AppMaintenanceHandler) refused(c fiber.Ctx, err error) error {
 	var field *domain.MaintenanceFieldError
 	var refuse *refusal
 	switch {
@@ -240,15 +240,15 @@ func (h *AppMaintenanceHandler) checkBundle(ctx context.Context, projectID, appI
 // they will replace.
 //
 //	PUT /api/projects/:id/apps/:appId/maintenance
-func (h *AppMaintenanceHandler) Put(c *fiber.Ctx) error {
+func (h *AppMaintenanceHandler) Put(c fiber.Ctx) error {
 	userID, _ := c.Locals(auth.UserIDKey).(string)
 	projectID, appID := c.Params("id"), c.Params("appId")
 	var in domain.Maintenance
-	if err := c.BodyParser(&in); err != nil {
+	if err := c.Bind().Body(&in); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid body", "code": "BAD_REQUEST"})
 	}
 	var caps []repository.AgentCapabilities
-	stored, m, err := h.Repo.App.UpdateMaintenance(c.UserContext(), projectID, appID, func(stored domain.Maintenance) (domain.Maintenance, error) {
+	stored, m, err := h.Repo.App.UpdateMaintenance(c.Context(), projectID, appID, func(stored domain.Maintenance) (domain.Maintenance, error) {
 		m := in
 		if err := m.Normalize(time.Now(), stored); err != nil {
 			return m, err
@@ -263,7 +263,7 @@ func (h *AppMaintenanceHandler) Put(c *fiber.Ctx) error {
 				"code":  "MAINTENANCE_UNSUPPORTED",
 			}}
 		}
-		return m, h.checkBundle(c.UserContext(), projectID, appID, m)
+		return m, h.checkBundle(c.Context(), projectID, appID, m)
 	})
 	if err != nil {
 		return h.refused(c, err)
@@ -280,10 +280,10 @@ func (h *AppMaintenanceHandler) Put(c *fiber.Ctx) error {
 		action = repository.AuditAppMaintenanceDisabled
 	}
 	appName := ""
-	if app, err := h.Repo.App.GetByID(c.UserContext(), appID); err == nil {
+	if app, err := h.Repo.App.GetByID(c.Context(), appID); err == nil {
 		appName = app.Name
 	}
-	_ = h.Repo.Audit.Log(c.UserContext(), repository.AuditEvent{
+	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
 		ProjectID: projectID, ActorUserID: userID,
 		Action: action, TargetType: "app", TargetID: appID, TargetName: appName,
 		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),

@@ -7,7 +7,7 @@ import (
 	"log/slog"
 	"strings"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/google/uuid"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/auth"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
@@ -37,11 +37,11 @@ type ListProjectsQuery struct {
 	Offset int `query:"offset" validate:"gte=0"`
 }
 
-func (h *ProjectsHandler) List(c *fiber.Ctx) error {
+func (h *ProjectsHandler) List(c fiber.Ctx) error {
 	userID := c.Locals(auth.UserIDKey).(string)
 	userRole, _ := c.Locals(auth.UserRoleKey).(string)
 	q := ListProjectsQuery{Limit: 20, Offset: 0}
-	_ = c.QueryParser(&q)
+	_ = c.Bind().Query(&q)
 	if q.Limit == 0 {
 		q.Limit = 20
 	}
@@ -52,7 +52,7 @@ func (h *ProjectsHandler) List(c *fiber.Ctx) error {
 		return validationFailed(c, err)
 	}
 	limit, offset := q.Limit, q.Offset
-	list, total, err := h.Repo.Project.ListForUser(c.UserContext(), userID, userRole == "admin", limit, offset)
+	list, total, err := h.Repo.Project.ListForUser(c.Context(), userID, userRole == "admin", limit, offset)
 	if err != nil {
 		apiErr := ResolveDBError(err, "project")
 		return c.Status(apiErr.HTTPStatus).JSON(fiber.Map{"error": apiErr.Message, "code": apiErr.Code})
@@ -72,13 +72,13 @@ func (h *ProjectsHandler) List(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{"projects": out, "total": total})
 }
 
-func (h *ProjectsHandler) Create(c *fiber.Ctx) error {
+func (h *ProjectsHandler) Create(c fiber.Ctx) error {
 	userID := c.Locals(auth.UserIDKey).(string)
 	var body struct {
 		Name        string `json:"name" validate:"required"`
 		Description string `json:"description"`
 	}
-	if err := c.BodyParser(&body); err != nil {
+	if err := c.Bind().Body(&body); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid body"})
 	}
 	if err := validate.Struct(&body); err != nil {
@@ -86,7 +86,7 @@ func (h *ProjectsHandler) Create(c *fiber.Ctx) error {
 	}
 
 	code := "PRJ-" + strings.ReplaceAll(uuid.New().String(), "-", "")
-	proj, err := h.Repo.Project.Create(c.UserContext(), userID, body.Name, code, body.Description)
+	proj, err := h.Repo.Project.Create(c.Context(), userID, body.Name, code, body.Description)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return c.Status(fiber.StatusConflict).JSON(fiber.Map{"error": "A project with this code already exists.", "code": "CONFLICT"})
@@ -95,17 +95,17 @@ func (h *ProjectsHandler) Create(c *fiber.Ctx) error {
 		return c.Status(apiErr.HTTPStatus).JSON(fiber.Map{"error": apiErr.Message, "code": apiErr.Code})
 	}
 	// Create default config (thresholds, categories) so GET /config is not empty
-	if err := h.Repo.Project.UpsertConfig(c.UserContext(), proj.ID, engine.DefaultRulesJSON(), storedDetectionLevel); err != nil {
+	if err := h.Repo.Project.UpsertConfig(c.Context(), proj.ID, engine.DefaultRulesJSON(), storedDetectionLevel); err != nil {
 		apiErr := ResolveDBError(err, "config")
 		return c.Status(apiErr.HTTPStatus).JSON(fiber.Map{"error": apiErr.Message, "code": apiErr.Code})
 	}
 	// Built-in correlation chains are seeded with the project, not by the
 	// first GET of the rule list. Best effort: the startup seeder
 	// and the first rule write repair a failure here.
-	if err := h.Repo.CorrelationRules.EnsureBuiltins(c.UserContext(), proj.ID); err != nil {
+	if err := h.Repo.CorrelationRules.EnsureBuiltins(c.Context(), proj.ID); err != nil {
 		slog.Warn("correlation_builtins_seed_failed", "project_id", proj.ID, "err", err)
 	}
-	_ = h.Repo.Audit.Log(c.UserContext(), repository.AuditEvent{
+	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
 		ProjectID: proj.ID, ActorUserID: userID,
 		Action: repository.AuditProjectCreated, TargetType: "project", TargetID: proj.ID, TargetName: proj.Name,
 		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
@@ -124,13 +124,13 @@ type ProjectIDParam struct {
 	ID string `params:"id" validate:"required"`
 }
 
-func (h *ProjectsHandler) Get(c *fiber.Ctx) error {
+func (h *ProjectsHandler) Get(c fiber.Ctx) error {
 	p := ProjectIDParam{ID: c.Params("id")}
 	if err := validate.Struct(&p); err != nil {
 		return validationFailed(c, err)
 	}
 	id := p.ID
-	proj, err := h.Repo.Project.GetByID(c.UserContext(), id)
+	proj, err := h.Repo.Project.GetByID(c.Context(), id)
 	if err != nil {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "project not found"})
 	}
@@ -145,7 +145,7 @@ func (h *ProjectsHandler) Get(c *fiber.Ctx) error {
 	})
 }
 
-func (h *ProjectsHandler) Update(c *fiber.Ctx) error {
+func (h *ProjectsHandler) Update(c fiber.Ctx) error {
 	userID := c.Locals(auth.UserIDKey).(string)
 	p := ProjectIDParam{ID: c.Params("id")}
 	if err := validate.Struct(&p); err != nil {
@@ -156,18 +156,18 @@ func (h *ProjectsHandler) Update(c *fiber.Ctx) error {
 		Name        string `json:"name" validate:"required"`
 		Description string `json:"description"`
 	}
-	if err := c.BodyParser(&body); err != nil {
+	if err := c.Bind().Body(&body); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid body"})
 	}
 	if err := validate.Struct(&body); err != nil {
 		return validationFailed(c, err)
 	}
-	err := h.Repo.Project.Update(c.UserContext(), id, body.Name, body.Description)
+	err := h.Repo.Project.Update(c.Context(), id, body.Name, body.Description)
 	if err != nil {
 		apiErr := ResolveDBError(err, "project")
 		return c.Status(apiErr.HTTPStatus).JSON(fiber.Map{"error": apiErr.Message, "code": apiErr.Code})
 	}
-	_ = h.Repo.Audit.Log(c.UserContext(), repository.AuditEvent{
+	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
 		ProjectID: id, ActorUserID: userID,
 		Action: repository.AuditProjectUpdated, TargetType: "project", TargetID: id, TargetName: body.Name,
 		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
@@ -176,7 +176,7 @@ func (h *ProjectsHandler) Update(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{"ok": true})
 }
 
-func (h *ProjectsHandler) Delete(c *fiber.Ctx) error {
+func (h *ProjectsHandler) Delete(c fiber.Ctx) error {
 	userID := c.Locals(auth.UserIDKey).(string)
 	p := ProjectIDParam{ID: c.Params("id")}
 	if err := validate.Struct(&p); err != nil {
@@ -185,7 +185,7 @@ func (h *ProjectsHandler) Delete(c *fiber.Ctx) error {
 	id := p.ID
 	// The project's audit log is deleted with it, so the deletion itself is
 	// recorded in the system audit log, in the same transaction.
-	deleted, err := h.Repo.Project.DeleteAudited(c.UserContext(), id, repository.SystemAuditEvent{
+	deleted, err := h.Repo.Project.DeleteAudited(c.Context(), id, repository.SystemAuditEvent{
 		ActorUserID: userID, Action: repository.AuditProjectDeleted,
 		TargetType: "project", TargetID: id,
 		Outcome: "success", HTTPStatus: fiber.StatusOK,
@@ -201,20 +201,20 @@ func (h *ProjectsHandler) Delete(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{"ok": true})
 }
 
-func (h *ProjectsHandler) GetConfig(c *fiber.Ctx) error {
+func (h *ProjectsHandler) GetConfig(c fiber.Ctx) error {
 	p := ProjectIDParam{ID: c.Params("id")}
 	if err := validate.Struct(&p); err != nil {
 		return validationFailed(c, err)
 	}
 	id := p.ID
-	if _, err := h.Repo.Project.GetByID(c.UserContext(), id); err != nil {
+	if _, err := h.Repo.Project.GetByID(c.Context(), id); err != nil {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "project not found"})
 	}
-	revision, revisionErr := h.Repo.Project.ConfigRevision(c.UserContext(), id)
+	revision, revisionErr := h.Repo.Project.ConfigRevision(c.Context(), id)
 	if revisionErr != nil {
 		return c.Status(500).JSON(fiber.Map{"error": "failed to load configuration revision"})
 	}
-	cfg, err := h.Repo.Project.GetConfig(c.UserContext(), id)
+	cfg, err := h.Repo.Project.GetConfig(c.Context(), id)
 	if err != nil {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "config not found"})
 	}
@@ -235,7 +235,7 @@ type PutConfigBody struct {
 	RulesJSON        json.RawMessage `json:"rules_json"`
 }
 
-func (h *ProjectsHandler) PutConfig(c *fiber.Ctx) error {
+func (h *ProjectsHandler) PutConfig(c fiber.Ctx) error {
 	userID := c.Locals(auth.UserIDKey).(string)
 	p := ProjectIDParam{ID: c.Params("id")}
 	if err := validate.Struct(&p); err != nil {
@@ -243,13 +243,13 @@ func (h *ProjectsHandler) PutConfig(c *fiber.Ctx) error {
 	}
 	id := p.ID
 	var body PutConfigBody
-	if err := c.BodyParser(&body); err != nil {
+	if err := c.Bind().Body(&body); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid body"})
 	}
 	if bad, err := rejectInvalidRulesJSON(c, body.RulesJSON); bad {
 		return err
 	}
-	proj, err := h.Repo.Project.GetByID(c.UserContext(), id)
+	proj, err := h.Repo.Project.GetByID(c.Context(), id)
 	if err != nil {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "project not found"})
 	}
@@ -262,7 +262,7 @@ func (h *ProjectsHandler) PutConfig(c *fiber.Ctx) error {
 	rulesBytes := []byte(normalized)
 	parsed, _ := engine.LoadRuleMapFromJSON(rulesBytes)
 	rulesBytes = stampChallengeTemplateVersion(rulesBytes)
-	revision, err := h.Repo.Project.SaveConfigRevision(c.UserContext(), id, userID, *body.ExpectedRevision, rulesBytes, storedDetectionLevel, nil)
+	revision, err := h.Repo.Project.SaveConfigRevision(c.Context(), id, userID, *body.ExpectedRevision, rulesBytes, storedDetectionLevel, nil)
 	if errors.Is(err, repository.ErrConfigRevisionConflict) {
 		return c.Status(409).JSON(fiber.Map{"error": "configuration changed; reload before saving", "code": "CONFIG_CONFLICT"})
 	}
@@ -273,7 +273,7 @@ func (h *ProjectsHandler) PutConfig(c *fiber.Ctx) error {
 	if h.OnConfigUpdated != nil {
 		h.OnConfigUpdated(id)
 	}
-	_ = h.Repo.Audit.Log(c.UserContext(), repository.AuditEvent{
+	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
 		ProjectID: id, ActorUserID: userID,
 		Action: repository.AuditWafConfigSaved, TargetType: "project", TargetID: id, TargetName: proj.Name,
 		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
@@ -290,7 +290,7 @@ func (h *ProjectsHandler) PutConfig(c *fiber.Ctx) error {
 // RULES_JSON_REQUIRED; not an object, or rejected by the save-time validator
 // (engine.ValidateRulesJSONForSave, stricter than what an agent accepts from
 // a stored config) → INVALID_RULES.
-func rejectInvalidRulesJSON(c *fiber.Ctx, raw json.RawMessage) (bool, error) {
+func rejectInvalidRulesJSON(c fiber.Ctx, raw json.RawMessage) (bool, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return true, c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "rules_json is required", "code": "RULES_JSON_REQUIRED"})

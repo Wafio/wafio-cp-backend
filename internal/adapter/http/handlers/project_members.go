@@ -3,7 +3,7 @@ package handlers
 import (
 	"errors"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/auth"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 )
@@ -16,9 +16,9 @@ type ProjectMembersHandler struct {
 // omitted = up to 100) and ?offset=.
 //
 //	GET /api/projects/:id/members?limit=&offset=
-func (h *ProjectMembersHandler) ListMembers(c *fiber.Ctx) error {
+func (h *ProjectMembersHandler) ListMembers(c fiber.Ctx) error {
 	projectID := c.Params("id")
-	all, err := h.Repo.ProjectMember.List(c.UserContext(), projectID)
+	all, err := h.Repo.ProjectMember.List(c.Context(), projectID)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to list members", "code": "INTERNAL_ERROR"})
 	}
@@ -49,7 +49,7 @@ type addMemberRequest struct {
 // memberEvent is the audit row of a membership change (member
 // changes are always audited). The target is the member's user id. The
 // repository writes it in the transaction of the change itself.
-func memberEvent(c *fiber.Ctx, projectID, action, targetUserID string, meta map[string]any) repository.AuditEvent {
+func memberEvent(c fiber.Ctx, projectID, action, targetUserID string, meta map[string]any) repository.AuditEvent {
 	callerID, _ := c.Locals(auth.UserIDKey).(string)
 	return repository.AuditEvent{
 		ProjectID: projectID, ActorUserID: callerID,
@@ -59,18 +59,18 @@ func memberEvent(c *fiber.Ctx, projectID, action, targetUserID string, meta map[
 	}
 }
 
-func memberNotFound(c *fiber.Ctx) error {
+func memberNotFound(c fiber.Ctx) error {
 	return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "member not found", "code": "MEMBER_NOT_FOUND"})
 }
 
-func (h *ProjectMembersHandler) AddMember(c *fiber.Ctx) error {
+func (h *ProjectMembersHandler) AddMember(c fiber.Ctx) error {
 	projectID := c.Params("id")
 	var body addMemberRequest
 	if ok, err := BindJSON(c, &body); !ok {
 		return err
 	}
 	ev := memberEvent(c, projectID, repository.AuditMemberAdded, body.UserID, map[string]any{"role": body.Role})
-	added, err := h.Repo.ProjectMember.AddAudited(c.UserContext(), projectID, body.UserID, body.Role, ev)
+	added, err := h.Repo.ProjectMember.AddAudited(c.Context(), projectID, body.UserID, body.Role, ev)
 	if err != nil {
 		if isForeignKeyViolation(err) {
 			return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "user not found", "code": "USER_NOT_FOUND"})
@@ -91,7 +91,7 @@ type updateMemberRoleRequest struct {
 
 // UpdateMemberRole changes a member's role. 404 when the user is not a
 // member of the project; 409 LAST_OWNER when it would demote the only owner.
-func (h *ProjectMembersHandler) UpdateMemberRole(c *fiber.Ctx) error {
+func (h *ProjectMembersHandler) UpdateMemberRole(c fiber.Ctx) error {
 	projectID := c.Params("id")
 	targetUserID := c.Params("userId")
 	var body updateMemberRoleRequest
@@ -99,7 +99,7 @@ func (h *ProjectMembersHandler) UpdateMemberRole(c *fiber.Ctx) error {
 		return err
 	}
 	ev := memberEvent(c, projectID, repository.AuditMemberRoleChanged, targetUserID, map[string]any{"role": body.Role})
-	switch err := h.Repo.ProjectMember.UpdateRoleAudited(c.UserContext(), projectID, targetUserID, body.Role, ev); {
+	switch err := h.Repo.ProjectMember.UpdateRoleAudited(c.Context(), projectID, targetUserID, body.Role, ev); {
 	case err == nil:
 		return c.JSON(fiber.Map{"ok": true})
 	case errors.Is(err, repository.ErrMemberNotFound):
@@ -115,11 +115,11 @@ func (h *ProjectMembersHandler) UpdateMemberRole(c *fiber.Ctx) error {
 // documented contract); the owner check and the delete share one locked
 // transaction, so two concurrent removals cannot leave the project ownerless.
 // Removing a user who is not a member is a no-op 200, as before.
-func (h *ProjectMembersHandler) RemoveMember(c *fiber.Ctx) error {
+func (h *ProjectMembersHandler) RemoveMember(c fiber.Ctx) error {
 	projectID := c.Params("id")
 	targetUserID := c.Params("userId")
 	ev := memberEvent(c, projectID, repository.AuditMemberRemoved, targetUserID, nil)
-	switch err := h.Repo.ProjectMember.RemoveAudited(c.UserContext(), projectID, targetUserID, ev); {
+	switch err := h.Repo.ProjectMember.RemoveAudited(c.Context(), projectID, targetUserID, ev); {
 	case err == nil, errors.Is(err, repository.ErrMemberNotFound):
 		return c.JSON(fiber.Map{"ok": true})
 	case errors.Is(err, repository.ErrLastOwner):

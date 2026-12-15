@@ -5,9 +5,19 @@ import (
 	"io"
 	"net/http"
 	"testing"
+	"time"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 )
+
+// testConfig turns the optional timeout in milliseconds (negative: none) into
+// app.Test's.
+func testConfig(msTimeout []int) []fiber.TestConfig {
+	if len(msTimeout) == 0 {
+		return nil
+	}
+	return []fiber.TestConfig{{Timeout: time.Duration(msTimeout[0]) * time.Millisecond, FailOnTimeout: true}}
+}
 
 // FiberTest is app.Test plus contract validation: it runs req on app (built by
 // NewFiberApp, so the real routes answer), finds the documented operation by
@@ -35,7 +45,7 @@ func (s *Spec) fiberTest(t testing.TB, app *fiber.App, req *http.Request, msTime
 	t.Helper()
 	// Match before running: handlers may consume or rewrite the request.
 	key, documented := s.Match(req.Method, req.URL.Path)
-	resp, err := app.Test(req, msTimeout...)
+	resp, err := app.Test(req, testConfig(msTimeout)...)
 	if err != nil {
 		return resp, err
 	}
@@ -59,7 +69,7 @@ func (s *Spec) fiberTest(t testing.TB, app *fiber.App, req *http.Request, msTime
 // mount a handler at a path of their own. The body stays readable.
 func TestOperation(t testing.TB, app *fiber.App, operation string, req *http.Request, msTimeout ...int) (*http.Response, error) {
 	t.Helper()
-	resp, err := app.Test(req, msTimeout...)
+	resp, err := app.Test(req, testConfig(msTimeout)...)
 	if err != nil {
 		return resp, err
 	}

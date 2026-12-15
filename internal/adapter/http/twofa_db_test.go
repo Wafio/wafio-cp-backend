@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/pquerna/otp/totp"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/auth"
 	"golang.org/x/crypto/bcrypt"

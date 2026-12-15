@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 )
 
 func readinessResponse(t *testing.T, checks ReadinessChecks) (int, map[string]any, string) {

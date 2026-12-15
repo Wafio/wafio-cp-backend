@@ -1,4 +1,8 @@
 {
+  "actions": [
+    "escalate",
+    "kill"
+  ],
   "dest_scopes": [
     "public",
     "private",

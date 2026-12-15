@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/auth"
@@ -63,7 +63,7 @@ func joinLabels(parts []string) string {
 
 // edgeRefused answers the refusals that name the agent: it is too old for a change, or too old for
 // the application that moves to it. handled is false for any other error.
-func edgeRefused(c *fiber.Ctx, err error) (handled bool, answered error) {
+func edgeRefused(c fiber.Ctx, err error) (handled bool, answered error) {
 	var old *repository.AgentTooOldError
 	var unsupported *repository.FeatureUnsupportedError
 	switch {
@@ -169,8 +169,8 @@ func rawOrNull(raw json.RawMessage) json.RawMessage {
 // application, what that agent last reported, and the newest removals.
 //
 //	GET /api/projects/:id/apps/:appId/delivery
-func (h *AppDeliveryHandler) Get(c *fiber.Ctx) error {
-	ctx := c.UserContext()
+func (h *AppDeliveryHandler) Get(c fiber.Ctx) error {
+	ctx := c.Context()
 	projectID, appID := c.Params("id"), c.Params("appId")
 	d, err := h.Repo.Edge.GetDelivery(ctx, projectID, appID)
 	if err != nil {
@@ -212,7 +212,7 @@ func (h *AppDeliveryHandler) Get(c *fiber.Ctx) error {
 	return c.JSON(out)
 }
 
-func (h *AppDeliveryHandler) refused(c *fiber.Ctx, err error) error {
+func (h *AppDeliveryHandler) refused(c fiber.Ctx, err error) error {
 	var field *domain.DeliveryFieldError
 	var refuse *refusal
 	switch {
@@ -232,16 +232,16 @@ func (h *AppDeliveryHandler) refused(c *fiber.Ctx, err error) error {
 
 // ── Saves ─────────────────────────────────────────────────────────────────
 
-func badBody(c *fiber.Ctx) error {
+func badBody(c fiber.Ctx) error {
 	return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid body", "code": "BAD_REQUEST"})
 }
 
 // PutCompression replaces the compression settings.
 //
 //	PUT /api/projects/:id/apps/:appId/delivery/compression
-func (h *AppDeliveryHandler) PutCompression(c *fiber.Ctx) error {
+func (h *AppDeliveryHandler) PutCompression(c fiber.Ctx) error {
 	var in domain.Compression
-	if err := c.BodyParser(&in); err != nil {
+	if err := c.Bind().Body(&in); err != nil {
 		return badBody(c)
 	}
 	if err := in.Normalize(); err != nil {
@@ -253,9 +253,9 @@ func (h *AppDeliveryHandler) PutCompression(c *fiber.Ctx) error {
 // PutStaticFiles replaces the settings of files from a folder.
 //
 //	PUT /api/projects/:id/apps/:appId/delivery/static-files
-func (h *AppDeliveryHandler) PutStaticFiles(c *fiber.Ctx) error {
+func (h *AppDeliveryHandler) PutStaticFiles(c fiber.Ctx) error {
 	var in domain.StaticFiles
-	if err := c.BodyParser(&in); err != nil {
+	if err := c.Bind().Body(&in); err != nil {
 		return badBody(c)
 	}
 	if err := in.Normalize(); err != nil {
@@ -267,9 +267,9 @@ func (h *AppDeliveryHandler) PutStaticFiles(c *fiber.Ctx) error {
 // PutCache replaces the response cache settings.
 //
 //	PUT /api/projects/:id/apps/:appId/delivery/cache
-func (h *AppDeliveryHandler) PutCache(c *fiber.Ctx) error {
+func (h *AppDeliveryHandler) PutCache(c fiber.Ctx) error {
 	var in domain.Cache
-	if err := c.BodyParser(&in); err != nil {
+	if err := c.Bind().Body(&in); err != nil {
 		return badBody(c)
 	}
 	if err := in.Normalize(); err != nil {
@@ -282,7 +282,7 @@ func (h *AppDeliveryHandler) PutCache(c *fiber.Ctx) error {
 // switched on and differs from the stored one needs an agent that did not report that it lacks it;
 // turning a part off and saving the stored value again never does. A part that is switched on is also
 // measured against the size of the bundle of its agent, with the object this save would give it.
-func (h *AppDeliveryHandler) admit(c *fiber.Ctx, projectID, appID string, part repository.DeliveryPart, value any, enabled bool) repository.DeliveryAdmit {
+func (h *AppDeliveryHandler) admit(c fiber.Ctx, projectID, appID string, part repository.DeliveryPart, value any, enabled bool) repository.DeliveryAdmit {
 	return func(stored repository.AppDelivery, agent repository.EdgeAgent, agentID string) error {
 		if agentID == "" || !enabled {
 			return nil
@@ -301,7 +301,7 @@ func (h *AppDeliveryHandler) admit(c *fiber.Ctx, projectID, appID string, part r
 		if h.Bundles == nil {
 			return nil
 		}
-		name, size, over, err := bundleOverLimit(c.UserContext(), h.Repo, h.Bundles, projectID, agentID, func(rows []repository.WAFBundleAppRow) []repository.WAFBundleAppRow {
+		name, size, over, err := bundleOverLimit(c.Context(), h.Repo, h.Bundles, projectID, agentID, func(rows []repository.WAFBundleAppRow) []repository.WAFBundleAppRow {
 			for i := range rows {
 				if rows[i].AppID != appID {
 					continue
@@ -329,9 +329,9 @@ func (h *AppDeliveryHandler) admit(c *fiber.Ctx, projectID, appID string, part r
 	}
 }
 
-func (h *AppDeliveryHandler) save(c *fiber.Ctx, part repository.DeliveryPart, action string, value any, enabled bool) error {
+func (h *AppDeliveryHandler) save(c fiber.Ctx, part repository.DeliveryPart, action string, value any, enabled bool) error {
 	projectID, appID := c.Params("id"), c.Params("appId")
-	upd, err := h.Repo.Edge.UpdateDelivery(c.UserContext(), projectID, appID, part, value, h.admit(c, projectID, appID, part, value, enabled))
+	upd, err := h.Repo.Edge.UpdateDelivery(c.Context(), projectID, appID, part, value, h.admit(c, projectID, appID, part, value, enabled))
 	if err != nil {
 		return h.refused(c, err)
 	}
@@ -351,13 +351,13 @@ func nullGeneration(gen int64) any {
 	return gen
 }
 
-func (h *AppDeliveryHandler) audit(c *fiber.Ctx, action, projectID, appID string, meta map[string]any) {
+func (h *AppDeliveryHandler) audit(c fiber.Ctx, action, projectID, appID string, meta map[string]any) {
 	userID, _ := c.Locals(auth.UserIDKey).(string)
 	appName := ""
-	if app, err := h.Repo.App.GetByID(c.UserContext(), appID); err == nil {
+	if app, err := h.Repo.App.GetByID(c.Context(), appID); err == nil {
 		appName = app.Name
 	}
-	_ = h.Repo.Audit.Log(c.UserContext(), repository.AuditEvent{
+	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
 		ProjectID: projectID, ActorUserID: userID,
 		Action: action, TargetType: "app", TargetID: appID, TargetName: appName,
 		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
@@ -376,10 +376,10 @@ type cachePurgeBody struct {
 // application, or to the agent when it comes back.
 //
 //	POST /api/projects/:id/apps/:appId/cache/purge
-func (h *AppDeliveryHandler) PurgeCache(c *fiber.Ctx) error {
+func (h *AppDeliveryHandler) PurgeCache(c fiber.Ctx) error {
 	projectID, appID := c.Params("id"), c.Params("appId")
 	var in cachePurgeBody
-	if err := c.BodyParser(&in); err != nil {
+	if err := c.Bind().Body(&in); err != nil {
 		return badBody(c)
 	}
 	url, err := domain.NormalizePurge(in.Scope, in.URL)
@@ -391,7 +391,7 @@ func (h *AppDeliveryHandler) PurgeCache(c *fiber.Ctx) error {
 		return h.refused(c, err)
 	}
 	userID, _ := c.Locals(auth.UserIDKey).(string)
-	p, err := h.Repo.Edge.CreateCachePurge(c.UserContext(), projectID, appID, userID, in.Scope, url)
+	p, err := h.Repo.Edge.CreateCachePurge(c.Context(), projectID, appID, userID, in.Scope, url)
 	switch {
 	case errors.Is(err, repository.ErrCacheOff):
 		return c.Status(fiber.StatusConflict).JSON(fiber.Map{

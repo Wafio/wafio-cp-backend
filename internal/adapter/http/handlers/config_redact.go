@@ -3,7 +3,7 @@ package handlers
 import (
 	"encoding/json"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 	"github.com/wafio/wafio-cp-backend/internal/domain"
 	"github.com/wafio/wafio-cp-backend/internal/engine"
@@ -17,7 +17,7 @@ import (
 // viewer still sees whether a webhook, captcha secret or AES key is set.
 // The legacy keys of a v1 document are rewritten (engine.NormalizeRulesJSON), so the
 // editor shows what the next save stores; the stored document is not changed.
-func configForReader(c *fiber.Ctx, raw []byte) (json.RawMessage, fiber.Map) {
+func configForReader(c fiber.Ctx, raw []byte) (json.RawMessage, fiber.Map) {
 	raw, _ = engine.NormalizeRulesJSON(raw)
 	redacted, found := domain.RedactWAFConfigSecrets(raw)
 	flags := fiber.Map{
@@ -35,14 +35,14 @@ func configForReader(c *fiber.Ctx, raw []byte) (json.RawMessage, fiber.Map) {
 
 // canReadSecrets: members and owners (admins act as owner) see configured
 // credentials; viewers do not.
-func canReadSecrets(c *fiber.Ctx) bool {
+func canReadSecrets(c fiber.Ctx) bool {
 	role, _ := c.Locals("project_role").(string)
 	return role == "member" || role == "owner"
 }
 
 // appForReader redacts an app for a caller below member: proxy_config
 // header values blanked (names kept) and userinfo stripped from upstream_url.
-func appForReader(c *fiber.Ctx, app *repository.App) {
+func appForReader(c fiber.Ctx, app *repository.App) {
 	if app == nil || canReadSecrets(c) {
 		return
 	}
@@ -55,7 +55,7 @@ func appForReader(c *fiber.Ctx, app *repository.App) {
 }
 
 // routeForReader is appForReader for an agent route row.
-func routeForReader(c *fiber.Ctx, route *repository.AgentRouteRow) {
+func routeForReader(c fiber.Ctx, route *repository.AgentRouteRow) {
 	if route == nil || canReadSecrets(c) {
 		return
 	}

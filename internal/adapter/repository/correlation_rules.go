@@ -39,7 +39,7 @@ type CorrelationRulesRepo struct {
 
 func (r *CorrelationRulesRepo) List(ctx context.Context, projectID string) ([]StoredCorrelationRule, error) {
 	rows, err := r.pool.Query(ctx, `
-		SELECT id, name, description, enabled, built_in, entity, max_span_ms, stages, created_at, updated_at
+		SELECT id, name, description, enabled, built_in, entity, max_span_ms, stages, action, created_at, updated_at
 		FROM correlation_rules
 		WHERE project_id = $1
 		ORDER BY built_in DESC, created_at ASC`, projectID)
@@ -54,7 +54,7 @@ func (r *CorrelationRulesRepo) List(ctx context.Context, projectID string) ([]St
 		var stagesJSON []byte
 		var maxSpanMs int64
 		if err := rows.Scan(&s.ID, &s.Name, &s.Description, &s.Enabled, &s.BuiltIn,
-			&s.Rule.Entity, &maxSpanMs, &stagesJSON, &s.CreatedAt, &s.UpdatedAt); err != nil {
+			&s.Rule.Entity, &maxSpanMs, &stagesJSON, &s.Rule.Action, &s.CreatedAt, &s.UpdatedAt); err != nil {
 			return nil, fmt.Errorf("scan correlation rule: %w", err)
 		}
 		s.ProjectID = projectID
@@ -94,7 +94,7 @@ func (r *CorrelationRulesRepo) EnabledRules(ctx context.Context, projectID strin
 // left out, so it keeps the built-in chains, and the error is logged.
 func (r *CorrelationRulesRepo) EnabledCorrelationRulesByProject(ctx context.Context) (map[string][]*application.CorrelationRule, error) {
 	rows, err := r.pool.Query(ctx, `
-		SELECT c.project_id::text, c.id, c.name, c.enabled, c.built_in, c.entity, c.max_span_ms, c.stages
+		SELECT c.project_id::text, c.id, c.name, c.enabled, c.built_in, c.entity, c.max_span_ms, c.stages, c.action
 		FROM correlation_rules c
 		JOIN projects p ON p.id = c.project_id
 		ORDER BY c.project_id, c.built_in DESC, c.created_at ASC`)
@@ -110,7 +110,7 @@ func (r *CorrelationRulesRepo) EnabledCorrelationRulesByProject(ctx context.Cont
 		var stagesJSON []byte
 		var maxSpanMs int64
 		if err := rows.Scan(&s.ProjectID, &s.ID, &s.Name, &s.Enabled, &s.BuiltIn,
-			&s.Rule.Entity, &maxSpanMs, &stagesJSON); err != nil {
+			&s.Rule.Entity, &maxSpanMs, &stagesJSON, &s.Rule.Action); err != nil {
 			return nil, fmt.Errorf("scan correlation rule: %w", err)
 		}
 		if _, ok := out[s.ProjectID]; !ok {
@@ -144,11 +144,11 @@ func (r *CorrelationRulesRepo) Get(ctx context.Context, projectID, id string) (*
 	var stagesJSON []byte
 	var maxSpanMs int64
 	err := r.pool.QueryRow(ctx, `
-		SELECT id, name, description, enabled, built_in, entity, max_span_ms, stages, created_at, updated_at
+		SELECT id, name, description, enabled, built_in, entity, max_span_ms, stages, action, created_at, updated_at
 		FROM correlation_rules
 		WHERE project_id = $1 AND id = $2`, projectID, id).
 		Scan(&s.ID, &s.Name, &s.Description, &s.Enabled, &s.BuiltIn,
-			&s.Rule.Entity, &maxSpanMs, &stagesJSON, &s.CreatedAt, &s.UpdatedAt)
+			&s.Rule.Entity, &maxSpanMs, &stagesJSON, &s.Rule.Action, &s.CreatedAt, &s.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -190,11 +190,11 @@ func (r *CorrelationRulesRepo) Create(ctx context.Context, projectID string, s *
 		return fmt.Errorf("encode stages: %w", err)
 	}
 	return r.pool.QueryRow(ctx, `
-		INSERT INTO correlation_rules (project_id, name, description, enabled, built_in, entity, max_span_ms, stages)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		INSERT INTO correlation_rules (project_id, name, description, enabled, built_in, entity, max_span_ms, stages, action)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		RETURNING id, created_at, updated_at`,
 		projectID, s.Name, s.Description, s.Enabled, s.BuiltIn,
-		s.Rule.Entity, s.Rule.MaxSpan.Milliseconds(), stagesJSON).
+		s.Rule.Entity, s.Rule.MaxSpan.Milliseconds(), stagesJSON, storedAction(s.Rule.Action)).
 		Scan(&s.ID, &s.CreatedAt, &s.UpdatedAt)
 }
 
@@ -205,9 +205,9 @@ func (r *CorrelationRulesRepo) Update(ctx context.Context, projectID, id string,
 	}
 	tag, err := r.pool.Exec(ctx, `
 		UPDATE correlation_rules
-		SET name = $3, description = $4, enabled = $5, entity = $6, max_span_ms = $7, stages = $8, updated_at = now()
+		SET name = $3, description = $4, enabled = $5, entity = $6, max_span_ms = $7, stages = $8, action = $9, updated_at = now()
 		WHERE project_id = $1 AND id = $2`,
-		projectID, id, s.Name, s.Description, s.Enabled, s.Rule.Entity, s.Rule.MaxSpan.Milliseconds(), stagesJSON)
+		projectID, id, s.Name, s.Description, s.Enabled, s.Rule.Entity, s.Rule.MaxSpan.Milliseconds(), stagesJSON, storedAction(s.Rule.Action))
 	if err != nil {
 		return fmt.Errorf("update correlation rule: %w", err)
 	}
@@ -309,6 +309,14 @@ func (r *CorrelationRulesRepo) SeedUnseededProjects(ctx context.Context) (int, e
 		seeded++
 	}
 	return seeded, nil
+}
+
+// storedAction is the column value of a rule's action: "" escalates.
+func storedAction(a string) string {
+	if a == "" {
+		return application.CorrelationActionEscalate
+	}
+	return a
 }
 
 func NewCorrelationRulesRepo(pool *pgxpool.Pool) *CorrelationRulesRepo {

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/google/uuid"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/auth"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
@@ -33,7 +33,7 @@ func TestSystemAuditRecordsFailedMutationWithoutSecret(t *testing.T) {
 	handler := &AuditHandler{Repo: repo}
 	app := fiber.New()
 	app.Use(handler.AuditUserMutation)
-	app.Post("/users/:userId/reset-password", func(c *fiber.Ctx) error { return c.Status(403).JSON(fiber.Map{"error": "denied"}) })
+	app.Post("/users/:userId/reset-password", func(c fiber.Ctx) error { return c.Status(403).JSON(fiber.Map{"error": "denied"}) })
 	request := httptest.NewRequest("POST", "/users/"+target+"/reset-password", strings.NewReader(`{"password":"must-never-be-in-audit"}`))
 	request.Header.Set("Content-Type", "application/json")
 	response, err := app.Test(request)
@@ -84,7 +84,7 @@ func TestSystemAuditRecordsInviteCreationAndDeletionWithoutSecretToken(t *testin
 
 	inviteH := &InviteHandler{Repo: repo, BaseURL: "http://localhost:5173"}
 	app := fiber.New()
-	app.Use(func(c *fiber.Ctx) error {
+	app.Use(func(c fiber.Ctx) error {
 		c.Locals(auth.UserIDKey, adminUser.ID)
 		return c.Next()
 	})
@@ -264,7 +264,7 @@ func TestSystemAuditRecordsSecurityDataUpdate(t *testing.T) {
 		Repo: repo,
 	}
 	app := fiber.New()
-	app.Use(func(c *fiber.Ctx) error {
+	app.Use(func(c fiber.Ctx) error {
 		c.Locals(auth.UserIDKey, adminUser.ID)
 		return c.Next()
 	})

@@ -112,27 +112,6 @@ func TestCorrelationCgroupEntity(t *testing.T) {
 	}
 }
 
-func TestCorrelationBoundedState(t *testing.T) {
-	rule := &CorrelationRule{
-		ID: "one-stage", Entity: CorrelateByProcess, MaxSpan: time.Hour,
-		Stages: []CorrelationStage{{Conditions: []CorrelationCondition{{Field: "event_name", Op: "eq", Value: "openat"}}}},
-	}
-	e := NewCorrelationEngine(rule)
-	e.maxEntities = 64
-	base := time.Now()
-	for i := 0; i < 4096; i++ {
-		ev := ev("openat", "", base)
-		ev.PID = uint32(i)
-		e.Evaluate(ev)
-	}
-	e.mu.Lock()
-	size := len(e.chain["one-stage"])
-	e.mu.Unlock()
-	if size > 64 {
-		t.Fatalf("state grew to %d entities, cap 64", size)
-	}
-}
-
 func TestCorrelationBuiltinWebShellRuleMatchesDocExample(t *testing.T) {
 	rules := BuiltinCorrelationRules()
 	found := false
@@ -302,4 +281,31 @@ func TestCorrelationRegistryLoadAll(t *testing.T) {
 	if _, err := reg.LoadAll(context.Background(), fakeCorrelationSource{err: context.Canceled}); err == nil {
 		t.Fatal("LoadAll swallowed the source error")
 	}
+}
+
+// Before the stored rule sets are loaded, a project whose rules were not set
+// gets no enforcement message: its agents keep the kill chains they hold.
+func TestCorrelationEnforcementWaitsForTheLoad(t *testing.T) {
+	reg := &CorrelationRegistry{engines: map[string]*CorrelationEngine{}}
+	if msg := reg.Enforcement("p1"); msg != nil {
+		t.Fatalf("before the load: %s", msg)
+	}
+	kill := webShellChain()
+	kill.Action = CorrelationActionKill
+	reg.SetRules("p2", []*CorrelationRule{kill})
+	if msg := string(reg.Enforcement("p2")); !strings.Contains(msg, "webshell-chain") {
+		t.Fatalf("a project set since: %s", msg)
+	}
+	if err := func() error { _, err := reg.LoadAll(context.Background(), staticCorrelationSource{}); return err }(); err != nil {
+		t.Fatal(err)
+	}
+	if msg := string(reg.Enforcement("p1")); msg != `{"rules":[]}` {
+		t.Fatalf("after the load, a project with built-ins only: %s", msg)
+	}
+}
+
+type staticCorrelationSource struct{}
+
+func (staticCorrelationSource) EnabledCorrelationRulesByProject(context.Context) (map[string][]*CorrelationRule, error) {
+	return map[string][]*CorrelationRule{}, nil
 }

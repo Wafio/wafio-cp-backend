@@ -3,8 +3,8 @@ package httpadapter
 import (
 	"time"
 
-	"github.com/gofiber/fiber/v2"
-	"github.com/gofiber/fiber/v2/middleware/limiter"
+	"github.com/gofiber/fiber/v3"
+	"github.com/gofiber/fiber/v3/middleware/limiter"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/auth"
 	"github.com/wafio/wafio-cp-backend/internal/config"
 )
@@ -34,7 +34,7 @@ func resolveRateLimitExpiration(cfg *config.Config, specificSec int) time.Durati
 
 func newRateLimitByIP(cfg *config.Config, max int, expiration time.Duration) fiber.Handler {
 	if cfg == nil || !cfg.Server.RateLimitEnabled || max <= 0 {
-		return func(c *fiber.Ctx) error { return c.Next() }
+		return func(c fiber.Ctx) error { return c.Next() }
 	}
 	if expiration <= 0 {
 		expiration = 60 * time.Second
@@ -42,7 +42,7 @@ func newRateLimitByIP(cfg *config.Config, max int, expiration time.Duration) fib
 	return limiter.New(limiter.Config{
 		Max:        max,
 		Expiration: expiration,
-		KeyGenerator: func(c *fiber.Ctx) string {
+		KeyGenerator: func(c fiber.Ctx) string {
 			return "ip:" + c.IP()
 		},
 		LimitReached: limitReachedHandler,
@@ -52,7 +52,7 @@ func newRateLimitByIP(cfg *config.Config, max int, expiration time.Duration) fib
 
 func newRateLimitByUser(cfg *config.Config, max int, expiration time.Duration) fiber.Handler {
 	if cfg == nil || !cfg.Server.RateLimitEnabled || max <= 0 {
-		return func(c *fiber.Ctx) error { return c.Next() }
+		return func(c fiber.Ctx) error { return c.Next() }
 	}
 	if expiration <= 0 {
 		expiration = 60 * time.Second
@@ -60,7 +60,7 @@ func newRateLimitByUser(cfg *config.Config, max int, expiration time.Duration) f
 	return limiter.New(limiter.Config{
 		Max:        max,
 		Expiration: expiration,
-		KeyGenerator: func(c *fiber.Ctx) string {
+		KeyGenerator: func(c fiber.Ctx) string {
 			if uid, ok := c.Locals(auth.UserIDKey).(string); ok && uid != "" {
 				return "user:" + uid
 			}
@@ -194,12 +194,12 @@ func RateLimitEnrollByIP(cfg *config.Config) fiber.Handler {
 	max := resolveRateLimitMax(cfg, cfg.Server.RateLimitEnrollMax)
 	expiration := resolveRateLimitExpiration(cfg, cfg.Server.RateLimitEnrollExpirationSec)
 	if cfg == nil || !cfg.Server.RateLimitEnabled || max <= 0 {
-		return func(c *fiber.Ctx) error { return c.Next() }
+		return func(c fiber.Ctx) error { return c.Next() }
 	}
 	return limiter.New(limiter.Config{
 		Max:        max,
 		Expiration: expiration,
-		KeyGenerator: func(c *fiber.Ctx) string {
+		KeyGenerator: func(c fiber.Ctx) string {
 			return "enroll-fail:ip:" + c.IP()
 		},
 		SkipSuccessfulRequests: true,
@@ -207,13 +207,13 @@ func RateLimitEnrollByIP(cfg *config.Config) fiber.Handler {
 	})
 }
 
-func limitReachedHandler(c *fiber.Ctx) error {
+func limitReachedHandler(c fiber.Ctx) error {
 	return c.Status(fiber.StatusTooManyRequests).JSON(fiber.Map{
 		"error": "Too many requests. Please try again later.",
 		"code":  "RATE_LIMIT_EXCEEDED",
 	})
 }
 
-func skipHealth(c *fiber.Ctx) bool {
+func skipHealth(c fiber.Ctx) bool {
 	return c.Path() == "/health"
 }

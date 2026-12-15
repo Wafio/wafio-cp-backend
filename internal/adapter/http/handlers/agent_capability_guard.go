@@ -3,7 +3,7 @@ package handlers
 import (
 	"log/slog"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 )
 
@@ -17,7 +17,7 @@ func noScriptRules(c repository.AgentCapabilities) *bool { return c.ScriptRules 
 
 // refuseScriptRule answers 400 SCRIPT_RULES_UNSUPPORTED when every agent that
 // serves the application reports it cannot run script rules.
-func refuseScriptRule(c *fiber.Ctx, caps []repository.AgentCapabilities, err error) (bool, error) {
+func refuseScriptRule(c fiber.Ctx, caps []repository.AgentCapabilities, err error) (bool, error) {
 	if err != nil {
 		slog.Warn("script_rule_agent_lookup_failed", "err", err)
 		return false, nil

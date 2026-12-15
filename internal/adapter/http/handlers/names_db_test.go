@@ -8,7 +8,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/auth"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 	"github.com/wafio/wafio-cp-backend/internal/testutil/dbfixture"
@@ -35,7 +35,7 @@ func TestNonASCIINamesAcceptedUnsafeIngestNameRefused(t *testing.T) {
 	}
 
 	app := fiber.New()
-	app.Use(func(c *fiber.Ctx) error {
+	app.Use(func(c fiber.Ctx) error {
 		c.Locals(auth.UserIDKey, user)
 		c.Locals("user_id", user)
 		return c.Next()
@@ -44,7 +44,7 @@ func TestNonASCIINamesAcceptedUnsafeIngestNameRefused(t *testing.T) {
 	app.Post("/api/projects/:id/agents", (&AgentManagerHandler{Repo: repo}).RegisterAgent)
 	app.Post("/api/projects/:id/host/agents", (&HostPolicyHandler{Repo: repo}).RegisterAgent)
 	ingest := &HostIngestHandler{Repo: repo}
-	app.Post("/api/internal/ebpf/ping", ingest.RequireAgentKey(), func(c *fiber.Ctx) error { return c.SendStatus(fiber.StatusNoContent) })
+	app.Post("/api/internal/ebpf/ping", ingest.RequireAgentKey(), func(c fiber.Ctx) error { return c.SendStatus(fiber.StatusNoContent) })
 
 	for _, tc := range []struct{ path, body string }{
 		{"/hosts", `{"name":"srv-ü-01"}`},

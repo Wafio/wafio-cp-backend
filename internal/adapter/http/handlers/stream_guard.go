@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/auth"
 )
 
@@ -61,7 +61,7 @@ type streamWatch struct {
 // newStreamWatch captures the subject from the request. It must run in the
 // handler, before SetBodyStreamWriter: the stream writer runs after the
 // handler returned, when the request's Locals are no longer usable.
-func newStreamWatch(c *fiber.Ctx, guard StreamGuard, minRole string) *streamWatch {
+func newStreamWatch(c fiber.Ctx, guard StreamGuard, minRole string) *streamWatch {
 	userID, _ := c.Locals(auth.UserIDKey).(string)
 	tv, _ := c.Locals(auth.TokenVersionKey).(int)
 	now := time.Now()
@@ -107,7 +107,7 @@ func writeStreamClosed(w *bufio.Writer, reason string) {
 
 // refuseUnguardedStream answers a stream route whose handler was wired
 // without a StreamGuard: no stream is opened that nothing would re-check.
-func refuseUnguardedStream(c *fiber.Ctx) error {
+func refuseUnguardedStream(c fiber.Ctx) error {
 	return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
 		"error": "event stream unavailable",
 		"code":  "SERVICE_UNAVAILABLE",

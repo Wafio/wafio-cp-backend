@@ -3,7 +3,7 @@ package handlers
 import (
 	"errors"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/jackc/pgx/v5"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/auth"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
@@ -31,16 +31,16 @@ type listUsersQuery struct {
 	Offset int `query:"offset" validate:"gte=0"`
 }
 
-func (h *UserManagementHandler) ListUsers(c *fiber.Ctx) error {
+func (h *UserManagementHandler) ListUsers(c fiber.Ctx) error {
 	q := listUsersQuery{Limit: 20, Offset: 0}
-	_ = c.QueryParser(&q)
+	_ = c.Bind().Query(&q)
 	if q.Limit == 0 {
 		q.Limit = 20
 	}
 	if err := validate.Struct(&q); err != nil {
 		return validationFailed(c, err)
 	}
-	users, total, err := h.Repo.User.List(c.UserContext(), q.Limit, q.Offset)
+	users, total, err := h.Repo.User.List(c.Context(), q.Limit, q.Offset)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to list users"})
 	}
@@ -64,9 +64,9 @@ type createUserRequest struct {
 	Role     string `json:"role" validate:"required,oneof=admin user"`
 }
 
-func (h *UserManagementHandler) CreateUser(c *fiber.Ctx) error {
+func (h *UserManagementHandler) CreateUser(c fiber.Ctx) error {
 	var body createUserRequest
-	if err := c.BodyParser(&body); err != nil {
+	if err := c.Bind().Body(&body); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid body"})
 	}
 	if err := validate.Struct(&body); err != nil {
@@ -79,7 +79,7 @@ func (h *UserManagementHandler) CreateUser(c *fiber.Ctx) error {
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to hash password"})
 	}
-	user, err := h.Repo.User.CreateWithRole(c.UserContext(), body.Email, string(hash), body.Name, body.Role)
+	user, err := h.Repo.User.CreateWithRole(c.Context(), body.Email, string(hash), body.Name, body.Role)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return c.Status(fiber.StatusConflict).JSON(fiber.Map{"error": "email already registered", "code": "CONFLICT"})
@@ -96,9 +96,9 @@ func (h *UserManagementHandler) CreateUser(c *fiber.Ctx) error {
 	})
 }
 
-func (h *UserManagementHandler) GetUser(c *fiber.Ctx) error {
+func (h *UserManagementHandler) GetUser(c fiber.Ctx) error {
 	userID := c.Params("userId")
-	user, err := h.Repo.User.GetByID(c.UserContext(), userID)
+	user, err := h.Repo.User.GetByID(c.Context(), userID)
 	if err != nil {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "user not found"})
 	}
@@ -116,12 +116,12 @@ type updateUserRequest struct {
 	Role string `json:"role" validate:"omitempty,oneof=admin user"`
 }
 
-func (h *UserManagementHandler) UpdateUser(c *fiber.Ctx) error {
+func (h *UserManagementHandler) UpdateUser(c fiber.Ctx) error {
 	callerID, _ := c.Locals(auth.UserIDKey).(string)
 	targetID := c.Params("userId")
 
 	var body updateUserRequest
-	if err := c.BodyParser(&body); err != nil {
+	if err := c.Bind().Body(&body); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid body"})
 	}
 	if err := validate.Struct(&body); err != nil {
@@ -132,20 +132,20 @@ func (h *UserManagementHandler) UpdateUser(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "cannot remove your own admin role"})
 	}
 	if body.Name != "" {
-		if err := h.Repo.User.UpdateName(c.UserContext(), targetID, body.Name); err != nil {
+		if err := h.Repo.User.UpdateName(c.Context(), targetID, body.Name); err != nil {
 			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to update user"})
 		}
 	}
 	if body.Role != "" {
 		// A real role change bumps token_version: the user's tokens, minted
 		// under the old role, stop working.
-		_, err := h.Repo.User.UpdateRole(c.UserContext(), targetID, body.Role)
+		_, err := h.Repo.User.UpdateRole(c.Context(), targetID, body.Role)
 		h.UserStates.Invalidate(targetID)
 		if err != nil {
 			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to update role"})
 		}
 	}
-	user, err := h.Repo.User.GetByID(c.UserContext(), targetID)
+	user, err := h.Repo.User.GetByID(c.Context(), targetID)
 	if err != nil {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "user not found"})
 	}
@@ -158,7 +158,7 @@ func (h *UserManagementHandler) UpdateUser(c *fiber.Ctx) error {
 	})
 }
 
-func (h *UserManagementHandler) DeleteUser(c *fiber.Ctx) error {
+func (h *UserManagementHandler) DeleteUser(c fiber.Ctx) error {
 	callerID, _ := c.Locals(auth.UserIDKey).(string)
 	targetID := c.Params("userId")
 	if callerID == targetID {
@@ -170,9 +170,9 @@ func (h *UserManagementHandler) DeleteUser(c *fiber.Ctx) error {
 	// periodic credential re-check still closes the streams.
 	var owned []string
 	if h.Streams != nil {
-		owned, _ = h.Repo.Project.ListIDsOwnedBy(c.UserContext(), targetID)
+		owned, _ = h.Repo.Project.ListIDsOwnedBy(c.Context(), targetID)
 	}
-	err := h.Repo.User.Delete(c.UserContext(), targetID)
+	err := h.Repo.User.Delete(c.Context(), targetID)
 	// The row is gone: RequireJWT rejects the user's tokens once the cached
 	// state is dropped.
 	h.UserStates.Invalidate(targetID)
@@ -189,10 +189,10 @@ type resetPasswordRequest struct {
 	Password string `json:"password" validate:"required,min=8"`
 }
 
-func (h *UserManagementHandler) ResetPassword(c *fiber.Ctx) error {
+func (h *UserManagementHandler) ResetPassword(c fiber.Ctx) error {
 	targetID := c.Params("userId")
 	var body resetPasswordRequest
-	if err := c.BodyParser(&body); err != nil {
+	if err := c.Bind().Body(&body); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid body"})
 	}
 	if err := validate.Struct(&body); err != nil {
@@ -206,7 +206,7 @@ func (h *UserManagementHandler) ResetPassword(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to hash password"})
 	}
 	// The reset bumps token_version: every session of the user ends.
-	_, err = h.Repo.User.UpdatePassword(c.UserContext(), targetID, string(hash))
+	_, err = h.Repo.User.UpdatePassword(c.Context(), targetID, string(hash))
 	h.UserStates.Invalidate(targetID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "user not found"})

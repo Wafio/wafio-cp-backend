@@ -4,7 +4,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 	"github.com/wafio/wafio-cp-backend/internal/agentserver"
 )
@@ -30,7 +30,7 @@ type blockEntryResponse struct {
 // List returns all active (non-expired) block entries for the given agent.
 //
 // GET /api/projects/:id/agents/:agentId/block-window
-func (h *BlockWindowHandler) List(c *fiber.Ctx) error {
+func (h *BlockWindowHandler) List(c fiber.Ctx) error {
 	projectID := c.Params("id")
 	agentID := c.Params("agentId")
 	if projectID == "" || agentID == "" {
@@ -60,7 +60,7 @@ func (h *BlockWindowHandler) List(c *fiber.Ctx) error {
 // Delete requests removal; evidence remains until all targeted streams ACK.
 //
 // DELETE /api/projects/:id/agents/:agentId/block-window/:entryId
-func (h *BlockWindowHandler) Delete(c *fiber.Ctx) error {
+func (h *BlockWindowHandler) Delete(c fiber.Ctx) error {
 	projectID := c.Params("id")
 	agentID := c.Params("agentId")
 	entryID := c.Params("entryId")
@@ -86,7 +86,7 @@ func (h *BlockWindowHandler) Delete(c *fiber.Ctx) error {
 	}
 	if h.Repo != nil {
 		userID, _ := c.Locals("user_id").(string)
-		_ = h.Repo.Audit.Log(c.UserContext(), repository.AuditEvent{ProjectID: projectID, ActorUserID: userID, Action: "waf.unblock_requested", TargetType: "agent", TargetID: agentID, IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()), MetadataJSON: map[string]any{"entry_id": entryID, "status": operation.Status, "command_id": operation.CommandID}})
+		_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{ProjectID: projectID, ActorUserID: userID, Action: "waf.unblock_requested", TargetType: "agent", TargetID: agentID, IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()), MetadataJSON: map[string]any{"entry_id": entryID, "status": operation.Status, "command_id": operation.CommandID}})
 	}
 	return c.Status(fiber.StatusAccepted).JSON(operation)
 }

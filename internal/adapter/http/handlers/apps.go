@@ -7,7 +7,7 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/auth"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 	"github.com/wafio/wafio-cp-backend/internal/domain"
@@ -35,15 +35,15 @@ type AppsHandler struct {
 // omitted = up to 100) and ?offset=.
 //
 //	GET /api/projects/:id/apps?limit=&offset=
-func (h *AppsHandler) List(c *fiber.Ctx) error {
+func (h *AppsHandler) List(c fiber.Ctx) error {
 	projectID := c.Params("id")
 	if projectID == "" {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "project id required", "code": "BAD_REQUEST"})
 	}
-	if _, err := h.Repo.Project.GetByID(c.UserContext(), projectID); err != nil {
+	if _, err := h.Repo.Project.GetByID(c.Context(), projectID); err != nil {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "project not found", "code": "PROJECT_NOT_FOUND"})
 	}
-	apps, err := h.Repo.App.ListByProject(c.UserContext(), projectID)
+	apps, err := h.Repo.App.ListByProject(c.Context(), projectID)
 	if err != nil {
 		apiErr := ResolveDBError(err, "app")
 		return c.Status(apiErr.HTTPStatus).JSON(fiber.Map{"error": apiErr.Message, "code": apiErr.Code})
@@ -71,17 +71,17 @@ type createAppBody struct {
 	UpstreamURL string `json:"upstream_url" validate:"omitempty,max=512"`
 }
 
-func (h *AppsHandler) Create(c *fiber.Ctx) error {
+func (h *AppsHandler) Create(c fiber.Ctx) error {
 	userID := c.Locals(auth.UserIDKey).(string)
 	projectID := c.Params("id")
 
-	if _, err := h.Repo.Project.GetByID(c.UserContext(), projectID); err != nil {
+	if _, err := h.Repo.Project.GetByID(c.Context(), projectID); err != nil {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "project not found"})
 	}
 	var err error
 
 	var body createAppBody
-	err = c.BodyParser(&body)
+	err = c.Bind().Body(&body)
 	if err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid body"})
 	}
@@ -102,7 +102,7 @@ func (h *AppsHandler) Create(c *fiber.Ctx) error {
 		ProjectID: projectID,
 		Name:      body.Name,
 	}
-	created, err := h.Repo.App.Create(c.UserContext(), app)
+	created, err := h.Repo.App.Create(c.Context(), app)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return c.Status(fiber.StatusConflict).JSON(fiber.Map{
@@ -118,9 +118,9 @@ func (h *AppsHandler) Create(c *fiber.Ctx) error {
 	// WAF agent yet, so its listen address cannot clash (uniqueness is per
 	// agent, migration 000094); the mapping stays for safety.
 	if body.ListenHost != "" || body.UpstreamURL != "" {
-		if err := h.Repo.App.SetRouting(c.UserContext(), created.ID, body.ListenHost, body.UpstreamURL); err != nil {
+		if err := h.Repo.App.SetRouting(c.Context(), created.ID, body.ListenHost, body.UpstreamURL); err != nil {
 			if conflict, ok := appUniqueConflict(err); ok {
-				_ = h.Repo.App.Delete(c.UserContext(), created.ID)
+				_ = h.Repo.App.Delete(c.Context(), created.ID)
 				return c.Status(fiber.StatusConflict).JSON(conflict)
 			}
 			apiErr := ResolveDBError(err, "app")
@@ -128,7 +128,7 @@ func (h *AppsHandler) Create(c *fiber.Ctx) error {
 		}
 	}
 
-	_ = h.Repo.Audit.Log(c.UserContext(), repository.AuditEvent{
+	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
 		ProjectID: projectID, ActorUserID: userID,
 		Action: repository.AuditAppCreated, TargetType: "app", TargetID: created.ID, TargetName: created.Name,
 		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
@@ -139,7 +139,7 @@ func (h *AppsHandler) Create(c *fiber.Ctx) error {
 
 // ── Get ───────────────────────────────────────────────────────────────────
 
-func (h *AppsHandler) Get(c *fiber.Ctx) error {
+func (h *AppsHandler) Get(c fiber.Ctx) error {
 	app, err := h.ownerApp(c)
 	if err != nil {
 		return nil
@@ -163,7 +163,7 @@ type updateAppBody struct {
 	ProxyConfig  json.RawMessage `json:"proxy_config"`
 }
 
-func (h *AppsHandler) Update(c *fiber.Ctx) error {
+func (h *AppsHandler) Update(c fiber.Ctx) error {
 	userID := c.Locals(auth.UserIDKey).(string)
 	app, fErr := h.ownerApp(c)
 	if fErr != nil {
@@ -171,7 +171,7 @@ func (h *AppsHandler) Update(c *fiber.Ctx) error {
 	}
 
 	var body updateAppBody
-	if err := c.BodyParser(&body); err != nil {
+	if err := c.Bind().Body(&body); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid body"})
 	}
 	if err := validate.Struct(&body); err != nil {
@@ -192,7 +192,7 @@ func (h *AppsHandler) Update(c *fiber.Ctx) error {
 		if err != nil {
 			return invalidInput(c, "INVALID_PROXY_CONFIG", err)
 		}
-		if err := requireRedirectsForPrefix(c.UserContext(), h.Repo, app.ProjectID, app.ID, app.ProxyConfig, body.ProxyConfig); err != nil {
+		if err := requireRedirectsForPrefix(c.Context(), h.Repo, app.ProjectID, app.ID, app.ProxyConfig, body.ProxyConfig); err != nil {
 			if handled, answered := edgeRefused(c, err); handled {
 				return answered
 			}
@@ -213,8 +213,8 @@ func (h *AppsHandler) Update(c *fiber.Ctx) error {
 	}
 	patch.FCGIDocRoot, patch.FCGIIndex = fcgiPatch(body.FCGIDocRoot, body.FCGIIndex)
 	patch.FCGIKeepConn = body.FCGIKeepConn
-	if err := h.Repo.App.UpdateAtomic(c.UserContext(), app.ProjectID, app.ID, patch,
-		admitRouteChange(c.UserContext(), h.Repo, h.Bundles, app.ProjectID, app.ID, patch)); err != nil {
+	if err := h.Repo.App.UpdateAtomic(c.Context(), app.ProjectID, app.ID, patch,
+		admitRouteChange(c.Context(), h.Repo, h.Bundles, app.ProjectID, app.ID, patch)); err != nil {
 		var refuse *refusal
 		if errors.As(err, &refuse) {
 			return c.Status(refuse.status).JSON(refuse.body)
@@ -232,8 +232,8 @@ func (h *AppsHandler) Update(c *fiber.Ctx) error {
 		go h.AgentServer.PushBundleToProject(app.ProjectID)
 	}
 
-	fresh, _ := h.Repo.App.GetByID(c.UserContext(), app.ID)
-	_ = h.Repo.Audit.Log(c.UserContext(), repository.AuditEvent{
+	fresh, _ := h.Repo.App.GetByID(c.Context(), app.ID)
+	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
 		ProjectID: app.ProjectID, ActorUserID: userID,
 		Action: repository.AuditAppUpdated, TargetType: "app", TargetID: app.ID, TargetName: app.Name,
 		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
@@ -244,13 +244,13 @@ func (h *AppsHandler) Update(c *fiber.Ctx) error {
 
 // ── Delete ────────────────────────────────────────────────────────────────
 
-func (h *AppsHandler) Delete(c *fiber.Ctx) error {
+func (h *AppsHandler) Delete(c fiber.Ctx) error {
 	userID := c.Locals(auth.UserIDKey).(string)
 	app, fErr := h.ownerApp(c)
 	if fErr != nil {
 		return nil
 	}
-	if err := h.Repo.App.Delete(c.UserContext(), app.ID); err != nil {
+	if err := h.Repo.App.Delete(c.Context(), app.ID); err != nil {
 		apiErr := ResolveDBError(err, "app")
 		return c.Status(apiErr.HTTPStatus).JSON(fiber.Map{"error": apiErr.Message, "code": apiErr.Code})
 	}
@@ -261,7 +261,7 @@ func (h *AppsHandler) Delete(c *fiber.Ctx) error {
 	if app.UpstreamURL != nil {
 		appDeleteMeta["upstream_url"] = domain.StripURLUserinfo(*app.UpstreamURL)
 	}
-	_ = h.Repo.Audit.Log(c.UserContext(), repository.AuditEvent{
+	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
 		ProjectID: app.ProjectID, ActorUserID: userID,
 		Action: repository.AuditAppDeleted, TargetType: "app", TargetID: app.ID, TargetName: app.Name,
 		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
@@ -272,18 +272,18 @@ func (h *AppsHandler) Delete(c *fiber.Ctx) error {
 
 // ── Helpers ──────────────────────────────────────────────────────────────
 
-func (h *AppsHandler) ownerApp(c *fiber.Ctx) (*repository.App, error) {
+func (h *AppsHandler) ownerApp(c fiber.Ctx) (*repository.App, error) {
 	projectID := c.Params("id")
 	appID := c.Params("appId")
 	if projectID == "" || appID == "" {
 		_ = c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "project id and app id required"})
 		return nil, errResponseSent
 	}
-	if _, err := h.Repo.Project.GetByID(c.UserContext(), projectID); err != nil {
+	if _, err := h.Repo.Project.GetByID(c.Context(), projectID); err != nil {
 		_ = c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "project not found"})
 		return nil, errResponseSent
 	}
-	app, err := h.Repo.App.GetByID(c.UserContext(), appID)
+	app, err := h.Repo.App.GetByID(c.Context(), appID)
 	if err != nil || app.ProjectID != projectID {
 		_ = c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "app not found"})
 		return nil, errResponseSent

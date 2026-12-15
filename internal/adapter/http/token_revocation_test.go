@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/auth"
@@ -29,7 +29,7 @@ func newRevocationApp() *revocationApp {
 	r.states = r.store.states()
 	r.app = fiber.New()
 	api := r.app.Group("/api", RequireJWTWith(secret, JWTOptions{Users: r.states, StreamTickets: r.tickets}))
-	echoRole := func(c *fiber.Ctx) error {
+	echoRole := func(c fiber.Ctx) error {
 		role, _ := c.Locals(auth.UserRoleKey).(string)
 		return c.SendString(role)
 	}

@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
@@ -235,7 +235,7 @@ func (h *AppTLSHandler) read(ctx context.Context, projectID, appID string) (tlsR
 
 // ── Answers ───────────────────────────────────────────────────────────────
 
-func tlsAnswer(c *fiber.Ctx, status int, code, text string, extra fiber.Map) error {
+func tlsAnswer(c fiber.Ctx, status int, code, text string, extra fiber.Map) error {
 	body := fiber.Map{"error": text, "code": code}
 	for k, v := range extra {
 		body[k] = v
@@ -246,7 +246,7 @@ func tlsAnswer(c *fiber.Ctx, status int, code, text string, extra fiber.Map) err
 // tlsRefused answers the refusals of the TLS checks. They come from the TLS endpoints and from the
 // edits of an application that can place it next to a TLS listener. handled is false for any other
 // error, which the caller maps as it always did.
-func tlsRefused(c *fiber.Ctx, err error) (handled bool, answered error) {
+func tlsRefused(c fiber.Ctx, err error) (handled bool, answered error) {
 	var field *domain.TLSFieldError
 	var conflict *domain.TLSConflictError
 	var coverage *repository.TLSCoverageError
@@ -280,7 +280,7 @@ func tlsRefused(c *fiber.Ctx, err error) (handled bool, answered error) {
 	return edgeRefused(c, err)
 }
 
-func (h *AppTLSHandler) refused(c *fiber.Ctx, err error) error {
+func (h *AppTLSHandler) refused(c fiber.Ctx, err error) error {
 	var refuse *refusal
 	if errors.Is(err, pgx.ErrNoRows) {
 		return maintenanceNotFound(c)
@@ -301,13 +301,13 @@ func (h *AppTLSHandler) push(projectID string, bumped bool) {
 	}
 }
 
-func (h *AppTLSHandler) audit(c *fiber.Ctx, action, projectID, appID string, meta map[string]any) {
+func (h *AppTLSHandler) audit(c fiber.Ctx, action, projectID, appID string, meta map[string]any) {
 	userID, _ := c.Locals(auth.UserIDKey).(string)
 	appName := ""
-	if app, err := h.Repo.App.GetByID(c.UserContext(), appID); err == nil {
+	if app, err := h.Repo.App.GetByID(c.Context(), appID); err == nil {
 		appName = app.Name
 	}
-	_ = h.Repo.Audit.Log(c.UserContext(), repository.AuditEvent{
+	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
 		ProjectID: projectID, ActorUserID: userID,
 		Action: action, TargetType: "app", TargetID: appID, TargetName: appName,
 		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
@@ -321,8 +321,8 @@ func (h *AppTLSHandler) audit(c *fiber.Ctx, action, projectID, appID string, met
 // the agent last reported.
 //
 //	GET /api/projects/:id/apps/:appId/tls
-func (h *AppTLSHandler) Get(c *fiber.Ctx) error {
-	r, err := h.read(c.UserContext(), c.Params("id"), c.Params("appId"))
+func (h *AppTLSHandler) Get(c fiber.Ctx) error {
+	r, err := h.read(c.Context(), c.Params("id"), c.Params("appId"))
 	if err != nil {
 		return h.refused(c, err)
 	}
@@ -363,17 +363,17 @@ func (h *AppTLSHandler) checkBundle(ctx context.Context, projectID, appID string
 // other.
 //
 //	PUT /api/projects/:id/apps/:appId/tls
-func (h *AppTLSHandler) Put(c *fiber.Ctx) error {
+func (h *AppTLSHandler) Put(c fiber.Ctx) error {
 	projectID, appID := c.Params("id"), c.Params("appId")
 	var in domain.TLSSettings
-	if err := c.BodyParser(&in); err != nil {
+	if err := c.Bind().Body(&in); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid body", "code": "BAD_REQUEST"})
 	}
 	if err := in.Normalize(); err != nil {
 		return h.refused(c, err)
 	}
-	out, err := h.Repo.TLS.UpdateTLSChecked(c.UserContext(), projectID, appID, in, time.Now(), func(saved repository.AppTLS, agentID string) error {
-		return h.checkBundle(c.UserContext(), projectID, appID, saved, agentID)
+	out, err := h.Repo.TLS.UpdateTLSChecked(c.Context(), projectID, appID, in, time.Now(), func(saved repository.AppTLS, agentID string) error {
+		return h.checkBundle(c.Context(), projectID, appID, saved, agentID)
 	})
 	if err != nil {
 		return h.refused(c, err)
@@ -389,15 +389,15 @@ func (h *AppTLSHandler) Put(c *fiber.Ctx) error {
 
 // answerState answers with the state as GET gives it. For the hosts in dnsHosts it adds the
 // dns_mismatch warnings.
-func (h *AppTLSHandler) answerState(c *fiber.Ctx, projectID, appID string, dnsHosts []string) error {
+func (h *AppTLSHandler) answerState(c fiber.Ctx, projectID, appID string, dnsHosts []string) error {
 	now := time.Now()
-	r, err := h.read(c.UserContext(), projectID, appID)
+	r, err := h.read(c.Context(), projectID, appID)
 	if err != nil {
 		return h.refused(c, err)
 	}
 	v := r.view(now)
 	if len(dnsHosts) > 0 && r.agent != nil {
-		v.Warnings = append(v.Warnings, h.dnsWarnings(c.UserContext(), projectID, r.agent.ID, dnsHosts)...)
+		v.Warnings = append(v.Warnings, h.dnsWarnings(c.Context(), projectID, r.agent.ID, dnsHosts)...)
 	}
 	return c.JSON(v)
 }
@@ -518,9 +518,9 @@ start:
 // RequestACME asks the agent to order a certificate, or to try again.
 //
 //	POST /api/projects/:id/apps/:appId/tls/acme
-func (h *AppTLSHandler) RequestACME(c *fiber.Ctx) error {
+func (h *AppTLSHandler) RequestACME(c fiber.Ctx) error {
 	projectID, appID := c.Params("id"), c.Params("appId")
-	out, err := h.Repo.TLS.RequestACME(c.UserContext(), projectID, appID, time.Now())
+	out, err := h.Repo.TLS.RequestACME(c.Context(), projectID, appID, time.Now())
 	if err != nil {
 		return h.refused(c, err)
 	}
@@ -535,7 +535,7 @@ func (h *AppTLSHandler) RequestACME(c *fiber.Ctx) error {
 
 // certRefusal answers an upload that is refused with the code and the reason, never with the
 // input.
-func certRefusal(c *fiber.Ctx, field, reason, text, host string) error {
+func certRefusal(c fiber.Ctx, field, reason, text, host string) error {
 	extra := fiber.Map{"field": field, "reason": reason}
 	if host != "" {
 		extra["host"] = host
@@ -549,7 +549,7 @@ func certRefusal(c *fiber.Ctx, field, reason, text, host string) error {
 // a code, a field and a fixed text, and never reaches the error handler, which logs what it is given.
 //
 //	POST /api/projects/:id/apps/:appId/tls/certificate
-func (h *AppTLSHandler) UploadCertificate(c *fiber.Ctx) error {
+func (h *AppTLSHandler) UploadCertificate(c fiber.Ctx) error {
 	userID, _ := c.Locals(auth.UserIDKey).(string)
 	projectID, appID := c.Params("id"), c.Params("appId")
 
@@ -576,7 +576,7 @@ func (h *AppTLSHandler) UploadCertificate(c *fiber.Ctx) error {
 	}
 	defer fields.wipe()
 
-	settings, _, err := h.Repo.TLS.GetTLS(c.UserContext(), projectID, appID)
+	settings, _, err := h.Repo.TLS.GetTLS(c.Context(), projectID, appID)
 	if err != nil {
 		return h.refused(c, err)
 	}
@@ -595,7 +595,7 @@ func (h *AppTLSHandler) UploadCertificate(c *fiber.Ctx) error {
 	defer clear(up.KeyPEM)
 
 	id := uuid.NewString()
-	stored, err := h.Repo.TLS.InsertCertificate(c.UserContext(), projectID, appID, repository.NewCertificate{
+	stored, err := h.Repo.TLS.InsertCertificate(c.Context(), projectID, appID, repository.NewCertificate{
 		ID: id, CertificateInfo: up.CertificateInfo, KeyType: up.KeyType, Key: up.KeyPEM, CreatedBy: userID,
 	}, enc)
 	if err != nil {
@@ -625,7 +625,7 @@ func (h *AppTLSHandler) UploadCertificate(c *fiber.Ctx) error {
 	}
 	// What is stored has the creation time of the database; another upload may also have replaced
 	// this one already, and then the answer is what this request stored.
-	if _, current, err := h.Repo.TLS.GetTLS(c.UserContext(), projectID, appID); err == nil && current != nil && current.ID == id {
+	if _, current, err := h.Repo.TLS.GetTLS(c.Context(), projectID, appID); err == nil && current != nil && current.ID == id {
 		view = *current
 	}
 	h.audit(c, repository.AuditAppTLSCertificateUploaded, projectID, appID, map[string]any{
@@ -639,9 +639,9 @@ func (h *AppTLSHandler) UploadCertificate(c *fiber.Ctx) error {
 // current one. It is refused while the application serves from that certificate.
 //
 //	DELETE /api/projects/:id/apps/:appId/tls/certificate
-func (h *AppTLSHandler) DeleteCertificate(c *fiber.Ctx) error {
+func (h *AppTLSHandler) DeleteCertificate(c fiber.Ctx) error {
 	projectID, appID := c.Params("id"), c.Params("appId")
-	id, err := h.Repo.TLS.DeleteCertificate(c.UserContext(), projectID, appID)
+	id, err := h.Repo.TLS.DeleteCertificate(c.Context(), projectID, appID)
 	if err != nil {
 		return h.refused(c, err)
 	}

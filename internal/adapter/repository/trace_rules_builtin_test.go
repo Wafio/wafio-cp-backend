@@ -70,6 +70,11 @@ func TestBuiltinRulePredicates(t *testing.T) {
 		t.Fatal(err)
 	}
 	migration = append(migration, tlsKeyDirMigration...)
+	credentialMountMigration, err := os.ReadFile(credentialMountsUpFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	migration = append(migration, credentialMountMigration...)
 	for _, rule := range builtinRules("project", "host") {
 		if err := rule.Validate(); err != nil {
 			t.Errorf("%s: %v", rule.Name, err)

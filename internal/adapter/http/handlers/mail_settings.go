@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/auth"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 	"github.com/wafio/wafio-cp-backend/internal/application"
@@ -32,9 +32,9 @@ const maxMailSettingsBody = 8 << 10
 // and password_set, never the password.
 //
 //	GET /api/admin/smtp-settings
-func (h *MailSettingsHandler) GetSMTPSettings(c *fiber.Ctx) error {
+func (h *MailSettingsHandler) GetSMTPSettings(c fiber.Ctx) error {
 	c.Set(fiber.HeaderCacheControl, "no-store")
-	view, err := h.Settings.View(c.UserContext())
+	view, err := h.Settings.View(c.Context())
 	if err != nil {
 		return mailSettingsUnavailable(c)
 	}
@@ -46,14 +46,14 @@ func (h *MailSettingsHandler) GetSMTPSettings(c *fiber.Ctx) error {
 // field set by the server configuration cannot be changed here (409).
 //
 //	PUT /api/admin/smtp-settings
-func (h *MailSettingsHandler) UpdateSMTPSettings(c *fiber.Ctx) error {
+func (h *MailSettingsHandler) UpdateSMTPSettings(c fiber.Ctx) error {
 	c.Set(fiber.HeaderCacheControl, "no-store")
 	var body application.MailSettingsUpdate
-	if len(c.Body()) > maxMailSettingsBody || c.BodyParser(&body) != nil {
+	if len(c.Body()) > maxMailSettingsBody || c.Bind().Body(&body) != nil {
 		h.audit(c, "admin.smtp_settings_updated", "system_setting", "smtp", fiber.StatusBadRequest)
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid body", "code": "VALIDATION_FAILED"})
 	}
-	change, err := h.Settings.Update(c.UserContext(), body)
+	change, err := h.Settings.Update(c.Context(), body)
 	if status := h.settingsError(c, err); status != 0 {
 		h.audit(c, "admin.smtp_settings_updated", "system_setting", "smtp", status)
 		return nil
@@ -61,7 +61,7 @@ func (h *MailSettingsHandler) UpdateSMTPSettings(c *fiber.Ctx) error {
 	// The row records what changed and the new non-secret values; the
 	// password only as changed / cleared / cleared (host changed).
 	h.auditWith(c, "admin.smtp_settings_updated", "system_setting", "smtp", fiber.StatusOK, change.AuditDetails())
-	view, err := h.Settings.View(c.UserContext())
+	view, err := h.Settings.View(c.Context())
 	if err != nil {
 		return mailSettingsUnavailable(c)
 	}
@@ -72,9 +72,9 @@ func (h *MailSettingsHandler) UpdateSMTPSettings(c *fiber.Ctx) error {
 // configuration stay in force.
 //
 //	DELETE /api/admin/smtp-settings
-func (h *MailSettingsHandler) DeleteSMTPSettings(c *fiber.Ctx) error {
+func (h *MailSettingsHandler) DeleteSMTPSettings(c fiber.Ctx) error {
 	c.Set(fiber.HeaderCacheControl, "no-store")
-	if status := h.settingsError(c, h.Settings.Clear(c.UserContext())); status != 0 {
+	if status := h.settingsError(c, h.Settings.Clear(c.Context())); status != 0 {
 		h.audit(c, "admin.smtp_settings_cleared", "system_setting", "smtp", status)
 		return nil
 	}
@@ -92,11 +92,11 @@ type smtpTestRequest struct {
 // reply text.
 //
 //	POST /api/admin/smtp-settings/test {to?}
-func (h *MailSettingsHandler) TestSMTPSettings(c *fiber.Ctx) error {
+func (h *MailSettingsHandler) TestSMTPSettings(c fiber.Ctx) error {
 	c.Set(fiber.HeaderCacheControl, "no-store")
 	var body smtpTestRequest
 	if len(c.Body()) > 0 {
-		if len(c.Body()) > maxMailSettingsBody || c.BodyParser(&body) != nil {
+		if len(c.Body()) > maxMailSettingsBody || c.Bind().Body(&body) != nil {
 			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid body", "code": "VALIDATION_FAILED"})
 		}
 	}
@@ -107,7 +107,7 @@ func (h *MailSettingsHandler) TestSMTPSettings(c *fiber.Ctx) error {
 	if err := validate.Struct(&body); err != nil || body.To == "" {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Enter one email address to send the test to.", "code": "VALIDATION_FAILED", "field": "to"})
 	}
-	err := h.Settings.SendTest(c.UserContext(), body.To)
+	err := h.Settings.SendTest(c.Context(), body.To)
 	var de *wemail.DeliveryError
 	switch {
 	case err == nil:
@@ -134,7 +134,7 @@ func (h *MailSettingsHandler) TestSMTPSettings(c *fiber.Ctx) error {
 
 // settingsError answers an Update/Clear error and returns its status, 0
 // when err is nil.
-func (h *MailSettingsHandler) settingsError(c *fiber.Ctx, err error) int {
+func (h *MailSettingsHandler) settingsError(c fiber.Ctx, err error) int {
 	var inv *application.MailSettingsInvalid
 	var managed *application.MailSettingsManaged
 	switch {
@@ -155,7 +155,7 @@ func (h *MailSettingsHandler) settingsError(c *fiber.Ctx, err error) int {
 	}
 }
 
-func mailSettingsUnavailable(c *fiber.Ctx) error {
+func mailSettingsUnavailable(c fiber.Ctx) error {
 	return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
 		"error": "Unable to read or save the email settings. Check server storage and encryption configuration.",
 		"code":  "SMTP_SETTINGS_UNAVAILABLE",
@@ -163,7 +163,7 @@ func mailSettingsUnavailable(c *fiber.Ctx) error {
 }
 
 // callerEmail is the signed-in administrator's address.
-func (h *MailSettingsHandler) callerEmail(c *fiber.Ctx) string {
+func (h *MailSettingsHandler) callerEmail(c fiber.Ctx) string {
 	if e, _ := c.Locals(auth.UserEmailKey).(string); strings.TrimSpace(e) != "" {
 		return wemail.NormalizeEmail(e)
 	}
@@ -171,7 +171,7 @@ func (h *MailSettingsHandler) callerEmail(c *fiber.Ctx) string {
 		return ""
 	}
 	id, _ := c.Locals(auth.UserIDKey).(string)
-	if u, err := h.Repo.User.GetByID(c.UserContext(), id); err == nil {
+	if u, err := h.Repo.User.GetByID(c.Context(), id); err == nil {
 		return wemail.NormalizeEmail(u.Email)
 	}
 	return ""
@@ -179,13 +179,13 @@ func (h *MailSettingsHandler) callerEmail(c *fiber.Ctx) string {
 
 // audit writes a system audit row without details: the target is "smtp"
 // or the test recipient.
-func (h *MailSettingsHandler) audit(c *fiber.Ctx, action, targetType, targetID string, status int) {
+func (h *MailSettingsHandler) audit(c fiber.Ctx, action, targetType, targetID string, status int) {
 	h.auditWith(c, action, targetType, targetID, status, nil)
 }
 
 // auditWith writes a system audit row with details (metadata). Never a
 // credential goes into it.
-func (h *MailSettingsHandler) auditWith(c *fiber.Ctx, action, targetType, targetID string, status int, metadata map[string]any) {
+func (h *MailSettingsHandler) auditWith(c fiber.Ctx, action, targetType, targetID string, status int, metadata map[string]any) {
 	if h.Repo == nil || h.Repo.Audit == nil {
 		return
 	}

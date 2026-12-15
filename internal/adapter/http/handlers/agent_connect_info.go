@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 	"github.com/wafio/wafio-cp-backend/internal/domain"
 )
@@ -110,7 +110,7 @@ func (h *AgentCredentialHandler) caFingerprint(ctx context.Context) (string, err
 // and the CA fingerprint, for the dashboard's "Connect this host" guide.
 //
 //	GET /api/projects/:id/agent-connect-info
-func (h *AgentCredentialHandler) ConnectInfo(c *fiber.Ctx) error {
+func (h *AgentCredentialHandler) ConnectInfo(c fiber.Ctx) error {
 	out := agentConnectInfo{
 		GRPCServerName:       AgentGRPCServerName(h.GRPCDomain),
 		GRPCDomainConfigured: strings.TrimSpace(h.GRPCDomain) != "",
@@ -120,7 +120,7 @@ func (h *AgentCredentialHandler) ConnectInfo(c *fiber.Ctx) error {
 	if ep := h.grpcEndpoint(); ep != "" {
 		out.GRPCEndpoint = &ep
 	}
-	fp, err := h.caFingerprint(c.UserContext())
+	fp, err := h.caFingerprint(c.Context())
 	if err != nil {
 		slog.Error("agent_connect_info_ca_failed", "err", err)
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "internal error", "code": "INTERNAL_ERROR"})

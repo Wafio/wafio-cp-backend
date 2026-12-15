@@ -4,11 +4,22 @@ import (
 	"log"
 	"strings"
 
-	"github.com/gofiber/fiber/v2"
-	"github.com/gofiber/fiber/v2/middleware/cors"
-	"github.com/gofiber/fiber/v2/middleware/helmet"
+	"github.com/gofiber/fiber/v3"
+	"github.com/gofiber/fiber/v3/middleware/cors"
+	"github.com/gofiber/fiber/v3/middleware/helmet"
 	"github.com/wafio/wafio-cp-backend/internal/config"
 )
+
+// commaList splits a comma-separated setting, without blanks or empty entries.
+func commaList(s string) []string {
+	var out []string
+	for _, v := range strings.Split(s, ",") {
+		if v = strings.TrimSpace(v); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
 
 func ApplySecurityMiddleware(app *fiber.App, cfg *config.Config) {
 	if app == nil {
@@ -29,10 +40,10 @@ func ApplySecurityMiddleware(app *fiber.App, cfg *config.Config) {
 			allowHeaders = "Origin,Content-Type,Accept,Authorization"
 		}
 		app.Use(cors.New(cors.Config{
-			AllowOrigins:     allowOrigins,
-			AllowMethods:     allowMethods,
-			AllowHeaders:     allowHeaders,
-			ExposeHeaders:    strings.TrimSpace(cfg.Server.CORSExposeHeaders),
+			AllowOrigins:     commaList(allowOrigins),
+			AllowMethods:     commaList(allowMethods),
+			AllowHeaders:     commaList(allowHeaders),
+			ExposeHeaders:    commaList(cfg.Server.CORSExposeHeaders),
 			AllowCredentials: cfg.Server.CORSAllowCredentials,
 			MaxAge:           cfg.Server.CORSMaxAgeSec,
 		}))

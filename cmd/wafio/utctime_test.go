@@ -19,6 +19,7 @@ import (
 	"time"
 	_ "time/tzdata" // Asia/Jakarta must resolve even on a host without zoneinfo.
 
+	"github.com/gofiber/fiber/v3"
 	"github.com/google/uuid"
 	httpadapter "github.com/wafio/wafio-cp-backend/internal/adapter/http"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/auth"
@@ -101,7 +102,7 @@ func TestAPITimestampsAreUTC(t *testing.T) {
 	}
 	req := httptest.NewRequest("GET", "/api/projects", nil)
 	req.Header.Set("Authorization", "Bearer "+tok)
-	resp, err := app.Test(req, 10_000)
+	resp, err := app.Test(req, fiber.TestConfig{Timeout: 10 * time.Second, FailOnTimeout: true})
 	if err != nil {
 		t.Fatal(err)
 	}

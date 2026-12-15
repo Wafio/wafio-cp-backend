@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/gofiber/fiber/v2"
-	"github.com/gofiber/fiber/v2/middleware/recover"
+	"github.com/gofiber/fiber/v3"
+	"github.com/gofiber/fiber/v3/middleware/recover"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/auth"
 )
 
@@ -30,7 +30,7 @@ var unsafeNames = []string{
 func namesTestApp() *fiber.App {
 	app := fiber.New()
 	app.Use(recover.New())
-	app.Use(func(c *fiber.Ctx) error {
+	app.Use(func(c fiber.Ctx) error {
 		c.Locals(auth.UserIDKey, "u1")
 		c.Locals("user_id", "u1")
 		return c.Next()

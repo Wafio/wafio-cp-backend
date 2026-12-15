@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/google/uuid"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 	"github.com/wafio/wafio-cp-backend/internal/certutil"
@@ -94,14 +94,14 @@ type agentGRPCProvisionResp struct {
 // stored server-side.
 //
 // POST /api/projects/:id/agent-grpc-credentials
-func (h *AgentCredentialHandler) Provision(c *fiber.Ctx) error {
+func (h *AgentCredentialHandler) Provision(c fiber.Ctx) error {
 	projectID := c.Params("id")
 	if projectID == "" {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "missing project id"})
 	}
 
 	var body agentGRPCProvisionReq
-	_ = c.BodyParser(&body)
+	_ = c.Bind().Body(&body)
 	name := strings.TrimSpace(body.Name)
 	if name == "" {
 		name = "wafio-waf-agent"
@@ -116,7 +116,7 @@ func (h *AgentCredentialHandler) Provision(c *fiber.Ctx) error {
 	}
 	clientValidity := time.Duration(validityDays) * 24 * time.Hour
 
-	ca, err := h.ensureCA(c.UserContext())
+	ca, err := h.ensureCA(c.Context())
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
 			"error": "failed to load CA",
@@ -136,7 +136,7 @@ func (h *AgentCredentialHandler) Provision(c *fiber.Ctx) error {
 	// certificate is never trusted without an audit entry.
 	userID, _ := c.Locals("user_id").(string)
 	cred, ierr := h.Repo.AgentGRPC.CreateAgentCredentialAudited(
-		c.UserContext(), projectID, name, string(clientCertPEM),
+		c.Context(), projectID, name, string(clientCertPEM),
 		func(cred *repository.MTLSCredential) repository.AuditEvent {
 			return repository.AuditEvent{
 				ProjectID: projectID, ActorUserID: userID,
@@ -169,12 +169,12 @@ func (h *AgentCredentialHandler) Provision(c *fiber.Ctx) error {
 // to 100) and ?offset=.
 //
 // GET /api/projects/:id/agent-grpc-credentials?limit=&offset=
-func (h *AgentCredentialHandler) List(c *fiber.Ctx) error {
+func (h *AgentCredentialHandler) List(c fiber.Ctx) error {
 	projectID := c.Params("id")
 	if projectID == "" {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "missing project id", "code": "BAD_REQUEST"})
 	}
-	all, err := h.Repo.AgentGRPC.ListAgentCredentials(c.UserContext(), projectID)
+	all, err := h.Repo.AgentGRPC.ListAgentCredentials(c.Context(), projectID)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "internal error", "code": "INTERNAL_ERROR"})
 	}
@@ -216,7 +216,7 @@ func (h *AgentCredentialHandler) List(c *fiber.Ctx) error {
 // project, including another project's, is 404 and writes no audit entry.
 //
 // DELETE /api/projects/:id/agent-grpc-credentials/:credId
-func (h *AgentCredentialHandler) Revoke(c *fiber.Ctx) error {
+func (h *AgentCredentialHandler) Revoke(c fiber.Ctx) error {
 	projectID := c.Params("id")
 	credID := c.Params("credId")
 	if projectID == "" || credID == "" {
@@ -235,7 +235,7 @@ func (h *AgentCredentialHandler) Revoke(c *fiber.Ctx) error {
 	// commit, so a reconnect can no longer authenticate with the credential;
 	// the number closed is therefore logged, not part of the audit row.
 	revokeUserID, _ := c.Locals("user_id").(string)
-	deleted, err := h.Repo.AgentGRPC.DeleteAgentCredentialAudited(c.UserContext(), credID, projectID, repository.AuditEvent{
+	deleted, err := h.Repo.AgentGRPC.DeleteAgentCredentialAudited(c.Context(), credID, projectID, repository.AuditEvent{
 		ProjectID: projectID, ActorUserID: revokeUserID,
 		Action: repository.AuditCredentialRevoked, TargetType: "credential", TargetID: credID,
 		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),

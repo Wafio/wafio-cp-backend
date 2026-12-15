@@ -2,15 +2,17 @@ package handlers
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/jackc/pgx/v5"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/auth"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 	"github.com/wafio/wafio-cp-backend/internal/application"
 	"github.com/wafio/wafio-cp-backend/internal/validate"
+	"github.com/wafio/wafio-cp-backend/shared/tracefilter"
 )
 
 // CorrelationRulesHandler manages multi-stage attack-chain rules per project.
@@ -24,9 +26,9 @@ type CorrelationRulesHandler struct {
 // first rule write.
 //
 //	GET /api/projects/:id/correlation-rules?limit=&offset=
-func (h *CorrelationRulesHandler) List(c *fiber.Ctx) error {
+func (h *CorrelationRulesHandler) List(c fiber.Ctx) error {
 	projectID := c.Params("id")
-	rules, err := h.Repo.CorrelationRules.List(c.UserContext(), projectID)
+	rules, err := h.Repo.CorrelationRules.List(c.Context(), projectID)
 	if err != nil {
 		slog.Error("correlation_rules_list_failed", "project_id", projectID, "err", err)
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to list correlation rules", "code": "INTERNAL_ERROR"})
@@ -45,6 +47,8 @@ type correlationRulePayload struct {
 	Entity      string                         `json:"entity"`
 	MaxSpanMs   int64                          `json:"max_span_ms"`
 	Stages      []application.CorrelationStage `json:"stages"`
+	// Action: escalate (default) or kill (host agents stop the chain).
+	Action string `json:"action"`
 }
 
 func (p *correlationRulePayload) toStored() repository.StoredCorrelationRule {
@@ -61,14 +65,15 @@ func (p *correlationRulePayload) toStored() repository.StoredCorrelationRule {
 			Entity:  defaultEntity(p.Entity),
 			MaxSpan: spanFromMs(p.MaxSpanMs),
 			Stages:  p.Stages,
+			Action:  storedActionOf(p.Action),
 		},
 	}
 }
 
-func (h *CorrelationRulesHandler) Create(c *fiber.Ctx) error {
+func (h *CorrelationRulesHandler) Create(c fiber.Ctx) error {
 	projectID := c.Params("id")
 	var p correlationRulePayload
-	if err := c.BodyParser(&p); err != nil || validate.Struct(p) != nil {
+	if err := c.Bind().Body(&p); err != nil || validate.Struct(p) != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid body", "code": "BAD_REQUEST"})
 	}
 	s := p.toStored()
@@ -78,12 +83,15 @@ func (h *CorrelationRulesHandler) Create(c *fiber.Ctx) error {
 	if err := application.ValidateCorrelationRule(&s.Rule); err != nil {
 		return invalidInput(c, "INVALID_RULE", err)
 	}
+	if resp, refused := h.refuseKillChain(c, projectID, "", &s); refused {
+		return resp
+	}
 	s.Rule.ID = "" // engine ID is the row UUID once created
 	// First write for a project created before seeding moved out of GET.
-	if err := h.Repo.CorrelationRules.EnsureBuiltins(c.UserContext(), projectID); err != nil {
+	if err := h.Repo.CorrelationRules.EnsureBuiltins(c.Context(), projectID); err != nil {
 		slog.Warn("correlation_seed_failed", "project_id", projectID, "err", err)
 	}
-	if err := h.Repo.CorrelationRules.Create(c.UserContext(), projectID, &s); err != nil {
+	if err := h.Repo.CorrelationRules.Create(c.Context(), projectID, &s); err != nil {
 		if isUniqueViolation(err) {
 			return c.Status(fiber.StatusConflict).JSON(fiber.Map{"error": "A correlation rule with this name already exists.", "code": "CONFLICT"})
 		}
@@ -91,14 +99,14 @@ func (h *CorrelationRulesHandler) Create(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to create correlation rule", "code": "INTERNAL_ERROR"})
 	}
 	h.auditRule(c, projectID, repository.AuditCorrelationRuleCreated, s.ID, s.Name,
-		map[string]any{"enabled": s.Enabled, "stages": len(s.Rule.Stages)})
+		map[string]any{"enabled": s.Enabled, "stages": len(s.Rule.Stages), "action": s.Rule.Action})
 	h.reloadEngine(c, projectID)
 	return c.Status(fiber.StatusCreated).JSON(s)
 }
 
-func (h *CorrelationRulesHandler) Update(c *fiber.Ctx) error {
+func (h *CorrelationRulesHandler) Update(c fiber.Ctx) error {
 	projectID, id := c.Params("id"), c.Params("ruleId")
-	existing, err := h.Repo.CorrelationRules.Get(c.UserContext(), projectID, id)
+	existing, err := h.Repo.CorrelationRules.Get(c.Context(), projectID, id)
 	if err != nil && !isNotFoundOrInvalidID(err) {
 		slog.Error("correlation_rule_load_failed", "project_id", projectID, "err", err)
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to load correlation rule", "code": "INTERNAL_ERROR"})
@@ -107,7 +115,7 @@ func (h *CorrelationRulesHandler) Update(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "correlation rule not found", "code": "NOT_FOUND"})
 	}
 	var p correlationRulePayload
-	if err := c.BodyParser(&p); err != nil {
+	if err := c.Bind().Body(&p); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid body", "code": "BAD_REQUEST"})
 	}
 	// Built-ins: only enable/disable and threshold tuning are editable — the
@@ -117,6 +125,10 @@ func (h *CorrelationRulesHandler) Update(c *fiber.Ctx) error {
 	s.Description = valueOr(p.Description, existing.Description)
 	if p.Enabled != nil {
 		s.Enabled = *p.Enabled
+	}
+	// The action is the rule owner's choice for built-ins too.
+	if p.Action != "" {
+		s.Rule.Action = p.Action
 	}
 	if !existing.BuiltIn {
 		if p.Entity != "" {
@@ -134,7 +146,10 @@ func (h *CorrelationRulesHandler) Update(c *fiber.Ctx) error {
 	if err := application.ValidateCorrelationRule(&s.Rule); err != nil {
 		return invalidInput(c, "INVALID_RULE", err)
 	}
-	if err := h.Repo.CorrelationRules.Update(c.UserContext(), projectID, id, &s); err != nil {
+	if resp, refused := h.refuseKillChain(c, projectID, id, &s); refused {
+		return resp
+	}
+	if err := h.Repo.CorrelationRules.Update(c.Context(), projectID, id, &s); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "correlation rule not found", "code": "NOT_FOUND"})
 		}
@@ -142,14 +157,14 @@ func (h *CorrelationRulesHandler) Update(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to update correlation rule", "code": "INTERNAL_ERROR"})
 	}
 	h.auditRule(c, projectID, repository.AuditCorrelationRuleUpdated, id, existing.Name,
-		map[string]any{"enabled": s.Enabled, "built_in": existing.BuiltIn, "stages": len(s.Rule.Stages)})
+		map[string]any{"enabled": s.Enabled, "built_in": existing.BuiltIn, "stages": len(s.Rule.Stages), "action": s.Rule.Action})
 	h.reloadEngine(c, projectID)
 	return c.JSON(s)
 }
 
-func (h *CorrelationRulesHandler) Delete(c *fiber.Ctx) error {
+func (h *CorrelationRulesHandler) Delete(c fiber.Ctx) error {
 	projectID, id := c.Params("id"), c.Params("ruleId")
-	err := h.Repo.CorrelationRules.Delete(c.UserContext(), projectID, id)
+	err := h.Repo.CorrelationRules.Delete(c.Context(), projectID, id)
 	switch {
 	case err == nil:
 	case errors.Is(err, repository.ErrBuiltInCorrelation):
@@ -169,11 +184,41 @@ func (h *CorrelationRulesHandler) Delete(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{"ok": true})
 }
 
+// refuseKillChain answers a save that would make an enabled kill chain the
+// agents cannot take: one over the size limit, or one past the project's
+// limit of kill chains (except the rule itself, id).
+func (h *CorrelationRulesHandler) refuseKillChain(c fiber.Ctx, projectID, id string, s *repository.StoredCorrelationRule) (error, bool) {
+	if !s.Enabled || !s.Rule.Kills() {
+		return nil, false
+	}
+	if err := tracefilter.ValidateKillChain(&s.Rule); err != nil {
+		return invalidInput(c, "INVALID_RULE", err), true
+	}
+	rules, err := h.Repo.CorrelationRules.EnabledRules(c.Context(), projectID)
+	if err != nil {
+		slog.Error("correlation_rules_list_failed", "project_id", projectID, "err", err)
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to check the chains set to kill", "code": "INTERNAL_ERROR"}), true
+	}
+	kills := 0
+	for _, r := range rules {
+		if r.Kills() && r.ID != id {
+			kills++
+		}
+	}
+	if kills >= tracefilter.CorrelationEnforcementMaxRules {
+		return c.Status(fiber.StatusConflict).JSON(fiber.Map{
+			"error": fmt.Sprintf("A project can have at most %d enabled chains set to kill.", tracefilter.CorrelationEnforcementMaxRules),
+			"code":  "KILL_CHAIN_LIMIT",
+		}), true
+	}
+	return nil, false
+}
+
 // auditRule records a correlation-rule change. Best effort: the
 // repository logs and counts a failed write.
-func (h *CorrelationRulesHandler) auditRule(c *fiber.Ctx, projectID, action, ruleID, ruleName string, meta map[string]any) {
+func (h *CorrelationRulesHandler) auditRule(c fiber.Ctx, projectID, action, ruleID, ruleName string, meta map[string]any) {
 	userID, _ := c.Locals(auth.UserIDKey).(string)
-	_ = h.Repo.Audit.Log(c.UserContext(), repository.AuditEvent{
+	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
 		ProjectID: projectID, ActorUserID: userID,
 		Action: action, TargetType: "correlation_rule", TargetID: ruleID, TargetName: ruleName,
 		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
@@ -183,12 +228,20 @@ func (h *CorrelationRulesHandler) auditRule(c *fiber.Ctx, projectID, action, rul
 
 // reloadEngine swaps the in-memory engine for the project so the next ingest
 // batch evaluates against the persisted snapshot.
-func (h *CorrelationRulesHandler) reloadEngine(c *fiber.Ctx, projectID string) {
-	rules, err := h.Repo.CorrelationRules.EnabledRules(c.UserContext(), projectID)
+func (h *CorrelationRulesHandler) reloadEngine(c fiber.Ctx, projectID string) {
+	rules, err := h.Repo.CorrelationRules.EnabledRules(c.Context(), projectID)
 	if err != nil {
 		return
 	}
 	application.Correlations().SetRules(projectID, rules)
+}
+
+// storedActionOf is a requested action as stored: "" escalates.
+func storedActionOf(a string) string {
+	if a == "" {
+		return application.CorrelationActionEscalate
+	}
+	return a
 }
 
 func defaultEntity(e string) string {

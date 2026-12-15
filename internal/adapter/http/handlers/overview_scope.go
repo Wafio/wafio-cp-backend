@@ -1,7 +1,7 @@
 package handlers
 
 import (
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/google/uuid"
 )
 
@@ -31,9 +31,9 @@ func isCanonicalUUID(s string) bool {
 // Overview against the project: "" when both are absent or belong to it,
 // else the error code of the one that does not (answered as 404, like any
 // cross-tenant id), or err for a lookup failure (answered as 500).
-func (h *WAFAgentHandler) overviewScopeOwned(c *fiber.Ctx, projectID, hostID, wafAgentID string) (string, error) {
+func (h *WAFAgentHandler) overviewScopeOwned(c fiber.Ctx, projectID, hostID, wafAgentID string) (string, error) {
 	if hostID != "" {
-		host, err := h.Repo.Host.GetByID(c.UserContext(), projectID, hostID)
+		host, err := h.Repo.Host.GetByID(c.Context(), projectID, hostID)
 		switch {
 		case err != nil && !isNotFoundOrInvalidID(err):
 			return "", err
@@ -42,7 +42,7 @@ func (h *WAFAgentHandler) overviewScopeOwned(c *fiber.Ctx, projectID, hostID, wa
 		}
 	}
 	if wafAgentID != "" {
-		agent, err := h.Repo.EBPF.GetAgentByID(c.UserContext(), wafAgentID)
+		agent, err := h.Repo.EBPF.GetAgentByID(c.Context(), wafAgentID)
 		switch {
 		case err != nil && !isNotFoundOrInvalidID(err):
 			return "", err

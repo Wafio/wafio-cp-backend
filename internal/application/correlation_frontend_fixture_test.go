@@ -1,13 +1,13 @@
 package application
 
 import (
-	"maps"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/wafio/wafio-cp-backend/internal/testutil/jsonfixture"
+	"github.com/wafio/wafio-cp-backend/shared/tracefilter"
 )
 
 // The dashboard's chain editor lists the same fields, operators and
@@ -26,12 +26,14 @@ func TestFrontendCorrelationFixture(t *testing.T) {
 		t.Fatalf("unexpected validation error: %v", err)
 	}
 	scopes := strings.Split(m[1], ", ")
-	if got, want := slices.Sorted(slices.Values(scopes)), slices.Sorted(maps.Keys(destScopes)); !slices.Equal(got, want) {
-		t.Fatalf("the error names %v but destScopes holds %v", got, want)
+	fields, ops, destScopes, actions := tracefilter.CorrelationVocabulary()
+	if got := slices.Sorted(slices.Values(scopes)); !slices.Equal(got, destScopes) {
+		t.Fatalf("the error names %v but the validator holds %v", got, destScopes)
 	}
 	jsonfixture.Check(t, "../../test/frontend-fixtures/correlation.json", map[string]any{
-		"fields":      slices.Sorted(maps.Keys(correlationConditionFields)),
-		"ops":         slices.Sorted(maps.Keys(correlationConditionOps)),
+		"fields":      fields,
+		"ops":         ops,
 		"dest_scopes": scopes,
+		"actions":     actions,
 	})
 }

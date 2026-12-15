@@ -6,14 +6,14 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/wafio/wafio-cp-backend/internal/agentserver"
 	"github.com/wafio/wafio-cp-backend/internal/dashboard"
 )
 
-func (h *WAFAgentHandler) OverviewEvidence(c *fiber.Ctx) error {
+func (h *WAFAgentHandler) OverviewEvidence(c fiber.Ctx) error {
 	projectID, ok := h.ensureProjectOwner(c)
 	if !ok {
 		return nil
@@ -23,7 +23,7 @@ func (h *WAFAgentHandler) OverviewEvidence(c *fiber.Ctx) error {
 			return c.Status(400).JSON(fiber.Map{"error": "invalid host scope"})
 		}
 	}
-	result, err := h.Repo.WAF.OverviewEvidence(c.UserContext(), projectID, c.Query("host_id"))
+	result, err := h.Repo.WAF.OverviewEvidence(c.Context(), projectID, c.Query("host_id"))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return c.Status(404).JSON(fiber.Map{"error": "scope not found"})
 	}
@@ -79,7 +79,7 @@ func (h *WAFAgentHandler) OverviewEvidence(c *fiber.Ctx) error {
 		return a.ID < b.ID
 	})
 	result.Total = len(result.Actions)
-	limit, offset := c.QueryInt("limit", 20), c.QueryInt("offset", 0)
+	limit, offset := fiber.Query[int](c, "limit", 20), fiber.Query[int](c, "offset", 0)
 	if limit < 1 || limit > 100 {
 		limit = 20
 	}

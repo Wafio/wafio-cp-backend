@@ -6,7 +6,7 @@ import (
 	"log/slog"
 	"strings"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/google/uuid"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/auth"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
@@ -39,7 +39,7 @@ type HostStreams interface {
 // hostCredentialAudit builds the credential.revoked row of an enrolled
 // credential removed by a host revoke or delete (via = host_revoke |
 // host_delete).
-func hostCredentialAudit(c *fiber.Ctx, host *repository.Host, via string) repository.HostCredentialAudit {
+func hostCredentialAudit(c fiber.Ctx, host *repository.Host, via string) repository.HostCredentialAudit {
 	userID, _ := c.Locals(auth.UserIDKey).(string)
 	ip, ua := c.IP(), string(c.Request().Header.UserAgent())
 	return func(cred repository.MTLSCredential) repository.AuditEvent {
@@ -78,8 +78,8 @@ func (h *HostsHandler) disconnectHost(host *repository.Host, agentIDs []string) 
 
 // hostAgentIDs lists the ids of host's agents (nil on error; the stream
 // match by host id still applies).
-func (h *HostsHandler) hostAgentIDs(c *fiber.Ctx, host *repository.Host) []string {
-	agents, err := h.Repo.EBPF.ListAgentsByHost(c.UserContext(), host.ID)
+func (h *HostsHandler) hostAgentIDs(c fiber.Ctx, host *repository.Host) []string {
+	agents, err := h.Repo.EBPF.ListAgentsByHost(c.Context(), host.ID)
 	if err != nil {
 		slog.Warn("host_agents_lookup_failed", "host_id", host.ID, "err", err)
 		return nil
@@ -99,12 +99,12 @@ type createHostBody struct {
 // Create generates a new host + its one-shot Host Key. The raw key is
 // returned in the response body and MUST be displayed to the user only once.
 // Subsequent reads only reveal the short prefix.
-func (h *HostsHandler) Create(c *fiber.Ctx) error {
+func (h *HostsHandler) Create(c fiber.Ctx) error {
 	userID := c.Locals(auth.UserIDKey).(string)
 	projectID := c.Params("id")
 
 	var body createHostBody
-	err := c.BodyParser(&body)
+	err := c.Bind().Body(&body)
 	if err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid body"})
 	}
@@ -120,11 +120,11 @@ func (h *HostsHandler) Create(c *fiber.Ctx) error {
 		return invalidInput(c, code, err)
 	}
 	body.Labels = labels
-	if _, err = h.Repo.Project.GetByID(c.UserContext(), projectID); err != nil {
+	if _, err = h.Repo.Project.GetByID(c.Context(), projectID); err != nil {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "project not found"})
 	}
 
-	host, raw, err := h.Repo.Host.Create(c.UserContext(), userID, projectID, body.Name, body.Labels)
+	host, raw, err := h.Repo.Host.Create(c.Context(), userID, projectID, body.Name, body.Labels)
 	if err != nil {
 		if errors.Is(err, repository.ErrHostLimit) {
 			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
@@ -144,11 +144,11 @@ func (h *HostsHandler) Create(c *fiber.Ctx) error {
 
 	// Seed built-in detection rules for this host (best-effort). A failure is
 	// repaired by the startup seeder or by the first rule write for the host.
-	if err := h.Repo.DetectionRules.SeedBuiltinRules(c.UserContext(), projectID, host.ID); err != nil {
+	if err := h.Repo.DetectionRules.SeedBuiltinRules(c.Context(), projectID, host.ID); err != nil {
 		slog.Warn("host_builtin_rules_seed_failed", "project_id", projectID, "host_id", host.ID, "err", err)
 	}
 
-	_ = h.Repo.Audit.Log(c.UserContext(), repository.AuditEvent{
+	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
 		ProjectID: projectID, ActorUserID: userID,
 		Action: repository.AuditHostCreated, TargetType: "host",
 		TargetID: host.ID, TargetName: host.Name,
@@ -169,13 +169,13 @@ func (h *HostsHandler) Create(c *fiber.Ctx) error {
 // omitted = up to 100) and ?offset=.
 //
 //	GET /api/projects/:id/hosts?limit=&offset=
-func (h *HostsHandler) List(c *fiber.Ctx) error {
+func (h *HostsHandler) List(c fiber.Ctx) error {
 	projectID := c.Params("id")
-	_, err := h.Repo.Project.GetByID(c.UserContext(), projectID)
+	_, err := h.Repo.Project.GetByID(c.Context(), projectID)
 	if err != nil {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "project not found", "code": "PROJECT_NOT_FOUND"})
 	}
-	rows, err := h.Repo.Host.ListByProject(c.UserContext(), projectID)
+	rows, err := h.Repo.Host.ListByProject(c.Context(), projectID)
 	if err != nil {
 		apiErr := ResolveDBError(err, "host")
 		return c.Status(apiErr.HTTPStatus).JSON(fiber.Map{"error": apiErr.Message, "code": apiErr.Code})
@@ -193,7 +193,7 @@ func (h *HostsHandler) List(c *fiber.Ctx) error {
 // an empty page). Filters are client-side.
 //
 //	GET /api/projects/:id/hosts/fleet?limit=&offset=&host_id=
-func (h *HostsHandler) Fleet(c *fiber.Ctx) error {
+func (h *HostsHandler) Fleet(c fiber.Ctx) error {
 	projectID := c.Params("id")
 	hostID := strings.TrimSpace(c.Query("host_id"))
 	if hostID != "" {
@@ -202,7 +202,7 @@ func (h *HostsHandler) Fleet(c *fiber.Ctx) error {
 		}
 	}
 	page := parsePage(c, maxListLimit)
-	out, err := h.FleetSvc.Page(c.UserContext(), projectID, hostID, page.Limit, page.Offset)
+	out, err := h.FleetSvc.Page(c.Context(), projectID, hostID, page.Limit, page.Offset)
 	if err != nil {
 		slog.Error("host_fleet_failed", "project_id", projectID, "err", err)
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "internal error", "code": "INTERNAL_ERROR"})
@@ -211,7 +211,7 @@ func (h *HostsHandler) Fleet(c *fiber.Ctx) error {
 }
 
 // Get returns a single host with its current host_info snapshot.
-func (h *HostsHandler) Get(c *fiber.Ctx) error {
+func (h *HostsHandler) Get(c fiber.Ctx) error {
 	host, err := h.owner(c)
 	if err != nil {
 		return nil
@@ -223,12 +223,12 @@ func (h *HostsHandler) Get(c *fiber.Ctx) error {
 // Hello for repository.HostKeyGracePeriod but never enrolls; the new key
 // opens a domain.HostEnrollWindow enrollment window (renewal of enrolled
 // certificates = rotate, then run the install command again).
-func (h *HostsHandler) RotateKey(c *fiber.Ctx) error {
+func (h *HostsHandler) RotateKey(c fiber.Ctx) error {
 	host, err := h.owner(c)
 	if err != nil {
 		return nil
 	}
-	raw, enrollUntil, err := h.Repo.Host.RotateKey(c.UserContext(), host.ProjectID, host.ID)
+	raw, enrollUntil, err := h.Repo.Host.RotateKey(c.Context(), host.ProjectID, host.ID)
 	if errors.Is(err, repository.ErrHostNotRotatable) {
 		return c.Status(fiber.StatusConflict).JSON(fiber.Map{"error": "a revoked host's key cannot be rotated", "code": "HOST_REVOKED"})
 	}
@@ -237,7 +237,7 @@ func (h *HostsHandler) RotateKey(c *fiber.Ctx) error {
 		return c.Status(apiErr.HTTPStatus).JSON(fiber.Map{"error": apiErr.Message, "code": apiErr.Code})
 	}
 	userID, _ := c.Locals(auth.UserIDKey).(string)
-	_ = h.Repo.Audit.Log(c.UserContext(), repository.AuditEvent{
+	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
 		ProjectID: host.ProjectID, ActorUserID: userID,
 		Action: repository.AuditHostKeyRotated, TargetType: "host",
 		TargetID: host.ID, TargetName: host.Name,
@@ -258,12 +258,12 @@ func (h *HostsHandler) RotateKey(c *fiber.Ctx) error {
 // row each) and its streams closed, so the machine cannot reconnect under
 // another agent name either. Project-wide credentials (made on the
 // Credentials page, bound to no host) are not touched.
-func (h *HostsHandler) Revoke(c *fiber.Ctx) error {
+func (h *HostsHandler) Revoke(c fiber.Ctx) error {
 	host, err := h.owner(c)
 	if err != nil {
 		return nil
 	}
-	creds, err := h.Repo.Host.RevokeWithCredentials(c.UserContext(), host.ProjectID, host.ID, hostCredentialAudit(c, host, "host_revoke"))
+	creds, err := h.Repo.Host.RevokeWithCredentials(c.Context(), host.ProjectID, host.ID, hostCredentialAudit(c, host, "host_revoke"))
 	if err != nil {
 		apiErr := ResolveDBError(err, "host")
 		return c.Status(apiErr.HTTPStatus).JSON(fiber.Map{"error": apiErr.Message, "code": apiErr.Code})
@@ -271,7 +271,7 @@ func (h *HostsHandler) Revoke(c *fiber.Ctx) error {
 	h.disconnectCredentials(creds)
 	h.disconnectHost(host, h.hostAgentIDs(c, host))
 	userID, _ := c.Locals(auth.UserIDKey).(string)
-	_ = h.Repo.Audit.Log(c.UserContext(), repository.AuditEvent{
+	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
 		ProjectID: host.ProjectID, ActorUserID: userID,
 		Action: repository.AuditHostRevoked, TargetType: "host",
 		TargetID: host.ID, TargetName: host.Name,
@@ -286,7 +286,7 @@ func (h *HostsHandler) Revoke(c *fiber.Ctx) error {
 // by matching their hostname column against the host's name. The host's
 // enrolled credentials are revoked (audited) before the row goes, and their
 // streams closed.
-func (h *HostsHandler) Delete(c *fiber.Ctx) error {
+func (h *HostsHandler) Delete(c fiber.Ctx) error {
 	host, err := h.owner(c)
 	if err != nil {
 		return nil
@@ -296,9 +296,9 @@ func (h *HostsHandler) Delete(c *fiber.Ctx) error {
 	agentIDs := h.hostAgentIDs(c, host)
 	// Delete unlinked (mTLS) agents whose hostname matches the host name before
 	// removing the host row so that ON DELETE CASCADE handles the linked ones.
-	_ = h.Repo.EBPF.DeleteUnattachedAgentsByHostname(c.UserContext(), host.ProjectID, host.Name)
+	_ = h.Repo.EBPF.DeleteUnattachedAgentsByHostname(c.Context(), host.ProjectID, host.Name)
 
-	creds, err := h.Repo.Host.DeleteWithCredentials(c.UserContext(), host.ProjectID, host.ID, hostCredentialAudit(c, host, "host_delete"))
+	creds, err := h.Repo.Host.DeleteWithCredentials(c.Context(), host.ProjectID, host.ID, hostCredentialAudit(c, host, "host_delete"))
 	if err != nil {
 		apiErr := ResolveDBError(err, "host")
 		return c.Status(apiErr.HTTPStatus).JSON(fiber.Map{"error": apiErr.Message, "code": apiErr.Code})
@@ -306,7 +306,7 @@ func (h *HostsHandler) Delete(c *fiber.Ctx) error {
 	h.disconnectCredentials(creds)
 	h.disconnectHost(host, agentIDs)
 	userID, _ := c.Locals(auth.UserIDKey).(string)
-	_ = h.Repo.Audit.Log(c.UserContext(), repository.AuditEvent{
+	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
 		ProjectID: host.ProjectID, ActorUserID: userID,
 		Action: repository.AuditHostDeleted, TargetType: "host",
 		TargetID: host.ID, TargetName: host.Name,
@@ -318,12 +318,12 @@ func (h *HostsHandler) Delete(c *fiber.Ctx) error {
 
 // ListAgents returns every agent that has registered under this host
 // (both kinds, ebpf + waf).
-func (h *HostsHandler) ListAgents(c *fiber.Ctx) error {
+func (h *HostsHandler) ListAgents(c fiber.Ctx) error {
 	host, err := h.owner(c)
 	if err != nil {
 		return nil
 	}
-	agents, qErr := h.Repo.EBPF.ListAgentsByHost(c.UserContext(), host.ID)
+	agents, qErr := h.Repo.EBPF.ListAgentsByHost(c.Context(), host.ID)
 	if qErr != nil {
 		apiErr := ResolveDBError(qErr, "agent")
 		return c.Status(apiErr.HTTPStatus).JSON(fiber.Map{"error": apiErr.Message, "code": apiErr.Code})
@@ -337,19 +337,19 @@ func (h *HostsHandler) ListAgents(c *fiber.Ctx) error {
 
 // owner verifies the authenticated user owns the project + the host belongs
 // to it, then returns the Host.
-func (h *HostsHandler) owner(c *fiber.Ctx) (*repository.Host, error) {
+func (h *HostsHandler) owner(c fiber.Ctx) (*repository.Host, error) {
 	projectID := c.Params("id")
 	hostID := c.Params("hostId")
 	if projectID == "" || hostID == "" {
 		_ = c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "project id and host id required"})
 		return nil, errResponseSent
 	}
-	_, err := h.Repo.Project.GetByID(c.UserContext(), projectID)
+	_, err := h.Repo.Project.GetByID(c.Context(), projectID)
 	if err != nil {
 		_ = c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "project not found"})
 		return nil, errResponseSent
 	}
-	host, err := h.Repo.Host.GetByID(c.UserContext(), projectID, hostID)
+	host, err := h.Repo.Host.GetByID(c.Context(), projectID, hostID)
 	if err != nil {
 		_ = c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "host not found"})
 		return nil, errResponseSent

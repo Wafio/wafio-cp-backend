@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 )
 
 func mini(t *testing.T) *Spec {
@@ -152,17 +152,17 @@ func (c *captureTB) Helper() {}
 func TestFiberTestValidatesAndRecords(t *testing.T) {
 	s := mini(t)
 	app := fiber.New()
-	app.Get("/api/items/export", func(c *fiber.Ctx) error {
+	app.Get("/api/items/export", func(c fiber.Ctx) error {
 		c.Set("Content-Type", "text/csv")
 		return c.SendString("a,b\n")
 	})
-	app.Get("/api/items/:id", func(c *fiber.Ctx) error {
+	app.Get("/api/items/:id", func(c fiber.Ctx) error {
 		if c.Params("id") == "bad" {
 			return c.JSON(fiber.Map{"id": "bad", "name": "x", "leak": true})
 		}
 		return c.JSON(fiber.Map{"id": c.Params("id"), "name": nil})
 	})
-	app.Get("/undocumented", func(c *fiber.Ctx) error { return c.SendString("hi") })
+	app.Get("/undocumented", func(c fiber.Ctx) error { return c.SendString("hi") })
 
 	c := &captureTB{TB: t}
 	for _, path := range []string{"/api/items/1", "/api/items/export", "/undocumented"} {
