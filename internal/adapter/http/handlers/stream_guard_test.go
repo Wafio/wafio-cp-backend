@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/auth"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 	"github.com/wafio/wafio-cp-backend/internal/agentserver"
@@ -54,7 +54,7 @@ func shortStreamTimers(t *testing.T, lifetime time.Duration) {
 // streamApp serves handler at path as user u1 holding a token of version 3.
 func streamApp(path string, handler fiber.Handler) *fiber.App {
 	app := fiber.New()
-	app.Use(func(c *fiber.Ctx) error {
+	app.Use(func(c fiber.Ctx) error {
 		c.Locals(auth.UserIDKey, "u1")
 		c.Locals(auth.TokenVersionKey, 3)
 		return c.Next()

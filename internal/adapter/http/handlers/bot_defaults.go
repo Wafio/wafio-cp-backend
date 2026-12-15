@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/wafio/wafio-cp-backend/internal/engine"
 )
 
@@ -20,7 +20,7 @@ const (
 
 // UADefaultBlocklist returns the default User-Agent blocklist used when the project
 // leaves the UA blocklist empty. Data is loaded from security-data/user-agents/bot.txt.
-func UADefaultBlocklist(c *fiber.Ctx) error {
+func UADefaultBlocklist(c fiber.Ctx) error {
 	list := engine.DefaultBadBotUABlocklist()
 	return c.JSON(fiber.Map{
 		"source": uaBlocklistSource,
@@ -36,7 +36,7 @@ type JA4DefaultBlocklistItem struct {
 
 // JA4DefaultBlocklist returns the default JA4 blocklist used when the project
 // leaves the JA4 blocklist empty. Data is loaded from security-data/ja4/ja4.txt or built-in signatures.
-func JA4DefaultBlocklist(c *fiber.Ctx) error {
+func JA4DefaultBlocklist(c fiber.Ctx) error {
 	items, err := readJA4BlocklistWithComments()
 	if err != nil {
 		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{
@@ -51,7 +51,7 @@ func JA4DefaultBlocklist(c *fiber.Ctx) error {
 }
 
 // JA4DefaultAllowlist returns the default JA4 allowlist of legitimate web browsers and crawlers.
-func JA4DefaultAllowlist(c *fiber.Ctx) error {
+func JA4DefaultAllowlist(c fiber.Ctx) error {
 	items, err := readJA4AllowlistWithComments()
 	if err != nil {
 		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{
@@ -73,7 +73,7 @@ type JA3DefaultBlocklistItem struct {
 
 // JA3DefaultBlocklist returns the default JA3 blocklist used when the project
 // leaves the JA3 blocklist empty. Data is loaded from security-data/ja3/ja3.txt.
-func JA3DefaultBlocklist(c *fiber.Ctx) error {
+func JA3DefaultBlocklist(c fiber.Ctx) error {
 	items, err := readJA3BlocklistWithComments()
 	if err != nil {
 		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{

@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 	"github.com/wafio/wafio-cp-backend/internal/validate"
 )
@@ -41,7 +41,7 @@ func TestParsePageAndPageOf(t *testing.T) {
 		items[i] = i
 	}
 	app := fiber.New()
-	app.Get("/", func(c *fiber.Ctx) error {
+	app.Get("/", func(c fiber.Ctx) error {
 		p := parsePage(c, 100)
 		out := pageOf(items, p)
 		first := -1
@@ -80,7 +80,7 @@ func TestParsePageAndPageOf(t *testing.T) {
 
 func TestBoundedLimit(t *testing.T) {
 	app := fiber.New()
-	app.Get("/", func(c *fiber.Ctx) error {
+	app.Get("/", func(c fiber.Ctx) error {
 		return c.JSON(fiber.Map{"limit": boundedLimit(c, 500)})
 	})
 	for query, want := range map[string]float64{
@@ -99,7 +99,7 @@ func TestDesiredListPage(t *testing.T) {
 		entries[i] = fmt.Sprintf("10.0.0.%d", i)
 	}
 	app := fiber.New()
-	app.Get("/", func(c *fiber.Ctx) error { return desiredListPage(c, entries) })
+	app.Get("/", func(c fiber.Ctx) error { return desiredListPage(c, entries) })
 
 	_, body := getJSON(t, app, "/?limit=10&offset=20")
 	got, _ := body["entries"].([]any)
@@ -142,9 +142,9 @@ func TestClientText(t *testing.T) {
 // The raw validator text names Go structs; the response must not.
 func TestValidationFailedHidesStructNames(t *testing.T) {
 	app := fiber.New()
-	app.Post("/", func(c *fiber.Ctx) error {
+	app.Post("/", func(c fiber.Ctx) error {
 		var body createHostBody
-		_ = c.BodyParser(&body)
+		_ = c.Bind().Body(&body)
 		if err := validate.Struct(&body); err != nil {
 			return validationFailed(c, err)
 		}
@@ -196,7 +196,7 @@ func TestWAFStreamListsProjectAgentsWithOnlineState(t *testing.T) {
 		},
 	}
 	app := fiber.New()
-	app.Use(func(c *fiber.Ctx) error { c.Locals("user_id", "viewer-who-registered-nothing"); return c.Next() })
+	app.Use(func(c fiber.Ctx) error { c.Locals("user_id", "viewer-who-registered-nothing"); return c.Next() })
 	app.Get("/api/projects/:id/waf/stream", h.Stream)
 
 	resp, err := apicontract.FiberTest(t, app, httptest.NewRequest("GET", "/api/projects/p-1/waf/stream", nil), 5000)

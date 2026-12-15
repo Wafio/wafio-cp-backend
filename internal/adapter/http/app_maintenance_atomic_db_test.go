@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/google/uuid"
 
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/auth"
@@ -551,7 +551,7 @@ func TestAppMaintenancePutBundleCheck(t *testing.T) {
 	app := func(sizer handlers.BundleSizer) *fiber.App {
 		h := &handlers.AppMaintenanceHandler{Repo: m.repo, Bundles: sizer}
 		app := fiber.New(fiber.Config{ErrorHandler: ErrorHandler})
-		app.Put("/api/projects/:id/apps/:appId/maintenance", func(c *fiber.Ctx) error {
+		app.Put("/api/projects/:id/apps/:appId/maintenance", func(c fiber.Ctx) error {
 			c.Locals(auth.UserIDKey, m.userIDs["owner"])
 			return h.Put(c)
 		})
@@ -603,7 +603,7 @@ func TestAppMaintenancePutBundleCheck(t *testing.T) {
 	raw, _ := json.Marshal(page)
 	req := httptest.NewRequest(http.MethodPut, m.url, strings.NewReader(string(raw)))
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := app(broken).Test(req, 5000)
+	resp, err := app(broken).Test(req, fiber.TestConfig{Timeout: 5 * time.Second, FailOnTimeout: true})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 	"github.com/wafio/wafio-cp-backend/internal/dashboard"
 	"github.com/wafio/wafio-cp-backend/internal/validate"
@@ -27,14 +27,14 @@ type DashboardHandler struct {
 }
 
 // ensureProject returns the project and ensures the current user owns it. On failure writes the response and returns nil.
-func (h *DashboardHandler) ensureProject(c *fiber.Ctx) *repository.Project {
+func (h *DashboardHandler) ensureProject(c fiber.Ctx) *repository.Project {
 	p := ProjectIDParam{ID: c.Params("id")}
 	if err := validate.Struct(&p); err != nil {
 		_ = validationFailed(c, err)
 		return nil
 	}
 	projectID := p.ID
-	proj, err := h.Repo.Project.GetByID(c.UserContext(), projectID)
+	proj, err := h.Repo.Project.GetByID(c.Context(), projectID)
 	if err != nil {
 		apiErr := ResolveDBError(err, "project")
 		_ = c.Status(apiErr.HTTPStatus).JSON(fiber.Map{"error": apiErr.Message, "code": apiErr.Code})
@@ -44,7 +44,7 @@ func (h *DashboardHandler) ensureProject(c *fiber.Ctx) *repository.Project {
 }
 
 // parseTimeRange reads from_ts, to_ts from query (unix seconds). Defaults to last 24h if not set.
-func parseTimeRange(c *fiber.Ctx) (fromTS, toTS int64) {
+func parseTimeRange(c fiber.Ctx) (fromTS, toTS int64) {
 	now := time.Now().UTC().Unix()
 	toTS = now
 	fromTS = now - 86400 // 24h ago
@@ -63,7 +63,7 @@ func parseTimeRange(c *fiber.Ctx) (fromTS, toTS int64) {
 
 // Overview returns summary, by_action, and time_series for the project (single call for initial load).
 // Query: from_ts, to_ts (unix sec; default last 24h), interval (hour=3600, day=86400; default 3600).
-func (h *DashboardHandler) Overview(c *fiber.Ctx) error {
+func (h *DashboardHandler) Overview(c fiber.Ctx) error {
 	proj := h.ensureProject(c)
 	if proj == nil {
 		return nil
@@ -81,8 +81,8 @@ func (h *DashboardHandler) Overview(c *fiber.Ctx) error {
 	return h.overviewFromAgentDecisions(c, proj.ID, fromTS, toTS, interval)
 }
 
-func (h *DashboardHandler) overviewFromAgentDecisions(c *fiber.Ctx, projectID string, fromTS, toTS int64, interval int) error {
-	ctx := c.UserContext()
+func (h *DashboardHandler) overviewFromAgentDecisions(c fiber.Ctx, projectID string, fromTS, toTS int64, interval int) error {
+	ctx := c.Context()
 	summary, byAction, _, series, err := h.Repo.WAF.DashboardOverviewFromDecisions(ctx, projectID, fromTS, toTS, interval)
 	if err != nil {
 		log.Printf("dashboard Overview (agent decisions): %v", err)
@@ -139,17 +139,17 @@ func (h *DashboardHandler) byCountryFromAgentDecisions(ctx context.Context, proj
 
 // Logs returns paginated log entries.
 // Query: from_ts, to_ts, action (allow|log|block), limit, offset, search (substring in uri).
-func (h *DashboardHandler) Logs(c *fiber.Ctx) error {
+func (h *DashboardHandler) Logs(c fiber.Ctx) error {
 	proj := h.ensureProject(c)
 	if proj == nil {
 		return nil
 	}
 	fromTS, toTS := parseTimeRange(c)
-	limit := c.QueryInt("limit", 20)
-	offset := c.QueryInt("offset", 0)
+	limit := fiber.Query[int](c, "limit", 20)
+	offset := fiber.Query[int](c, "offset", 0)
 	action := c.Query("action")
 	search := c.Query("search")
-	ctx := c.UserContext()
+	ctx := c.Context()
 
 	total, rows, err := h.Repo.WAF.DecisionsLogsPage(ctx, proj.ID, fromTS, toTS, action, search, limit, offset)
 	if err != nil {
@@ -192,13 +192,13 @@ func (h *DashboardHandler) Logs(c *fiber.Ctx) error {
 }
 
 // Summary returns total and per-action counts.
-func (h *DashboardHandler) Summary(c *fiber.Ctx) error {
+func (h *DashboardHandler) Summary(c fiber.Ctx) error {
 	proj := h.ensureProject(c)
 	if proj == nil {
 		return nil
 	}
 	fromTS, toTS := parseTimeRange(c)
-	ctx := c.UserContext()
+	ctx := c.Context()
 	summary, _, _, _, err := h.Repo.WAF.DashboardOverviewFromDecisions(ctx, proj.ID, fromTS, toTS, 3600)
 	if err != nil {
 		log.Printf("dashboard Summary (agent decisions): %v", err)
@@ -217,13 +217,13 @@ func (h *DashboardHandler) Summary(c *fiber.Ctx) error {
 }
 
 // ByAction returns count per action.
-func (h *DashboardHandler) ByAction(c *fiber.Ctx) error {
+func (h *DashboardHandler) ByAction(c fiber.Ctx) error {
 	proj := h.ensureProject(c)
 	if proj == nil {
 		return nil
 	}
 	fromTS, toTS := parseTimeRange(c)
-	ctx := c.UserContext()
+	ctx := c.Context()
 	_, byAction, _, _, err := h.Repo.WAF.DashboardOverviewFromDecisions(ctx, proj.ID, fromTS, toTS, 3600)
 	if err != nil {
 		log.Printf("dashboard ByAction (agent decisions): %v", err)
@@ -236,14 +236,14 @@ func (h *DashboardHandler) ByAction(c *fiber.Ctx) error {
 }
 
 // ByCategory returns count per category.
-func (h *DashboardHandler) ByCategory(c *fiber.Ctx) error {
+func (h *DashboardHandler) ByCategory(c fiber.Ctx) error {
 	proj := h.ensureProject(c)
 	if proj == nil {
 		return nil
 	}
 	fromTS, toTS := parseTimeRange(c)
-	ctx := c.UserContext()
-	limit := c.QueryInt("limit", 50)
+	ctx := c.Context()
+	limit := fiber.Query[int](c, "limit", 50)
 	buckets, err := h.Repo.WAF.DecisionsByCategory(ctx, proj.ID, fromTS, toTS, limit)
 	if err != nil {
 		log.Printf("dashboard ByCategory (agent decisions): %v", err)
@@ -256,13 +256,13 @@ func (h *DashboardHandler) ByCategory(c *fiber.Ctx) error {
 }
 
 // ByAnalyzeMethod returns count per analyze_method.
-func (h *DashboardHandler) ByAnalyzeMethod(c *fiber.Ctx) error {
+func (h *DashboardHandler) ByAnalyzeMethod(c fiber.Ctx) error {
 	proj := h.ensureProject(c)
 	if proj == nil {
 		return nil
 	}
 	fromTS, toTS := parseTimeRange(c)
-	ctx := c.UserContext()
+	ctx := c.Context()
 	rows, err := h.Repo.WAF.DecisionsByAnalyzeMethod(ctx, proj.ID, fromTS, toTS)
 	if err != nil {
 		log.Printf("dashboard ByAnalyzeMethod (agent decisions): %v", err)
@@ -279,13 +279,13 @@ func (h *DashboardHandler) ByAnalyzeMethod(c *fiber.Ctx) error {
 }
 
 // ByMethod returns count per HTTP method.
-func (h *DashboardHandler) ByMethod(c *fiber.Ctx) error {
+func (h *DashboardHandler) ByMethod(c fiber.Ctx) error {
 	proj := h.ensureProject(c)
 	if proj == nil {
 		return nil
 	}
 	fromTS, toTS := parseTimeRange(c)
-	buckets, err := h.Repo.WAF.DecisionsByMethod(c.UserContext(), proj.ID, fromTS, toTS)
+	buckets, err := h.Repo.WAF.DecisionsByMethod(c.Context(), proj.ID, fromTS, toTS)
 	if err != nil {
 		log.Printf("dashboard ByMethod (agent decisions): %v", err)
 		return c.Status(fiber.StatusBadGateway).JSON(fiber.Map{
@@ -298,7 +298,7 @@ func (h *DashboardHandler) ByMethod(c *fiber.Ctx) error {
 
 // TimeSeries returns count per time bucket.
 // Query: from_ts, to_ts, interval (seconds; default 3600 for hour, use 86400 for day).
-func (h *DashboardHandler) TimeSeries(c *fiber.Ctx) error {
+func (h *DashboardHandler) TimeSeries(c fiber.Ctx) error {
 	proj := h.ensureProject(c)
 	if proj == nil {
 		return nil
@@ -310,7 +310,7 @@ func (h *DashboardHandler) TimeSeries(c *fiber.Ctx) error {
 			interval = n
 		}
 	}
-	ctx := c.UserContext()
+	ctx := c.Context()
 	_, _, _, series, err := h.Repo.WAF.DashboardOverviewFromDecisions(ctx, proj.ID, fromTS, toTS, interval)
 	if err != nil {
 		log.Printf("dashboard TimeSeries (agent decisions): %v", err)
@@ -323,15 +323,15 @@ func (h *DashboardHandler) TimeSeries(c *fiber.Ctx) error {
 }
 
 // TopURIs returns top URIs by count. Query: from_ts, to_ts, action (optional), limit (default 20).
-func (h *DashboardHandler) TopURIs(c *fiber.Ctx) error {
+func (h *DashboardHandler) TopURIs(c fiber.Ctx) error {
 	proj := h.ensureProject(c)
 	if proj == nil {
 		return nil
 	}
 	fromTS, toTS := parseTimeRange(c)
-	limit := c.QueryInt("limit", 20)
+	limit := fiber.Query[int](c, "limit", 20)
 	action := c.Query("action")
-	ctx := c.UserContext()
+	ctx := c.Context()
 	buckets, err := h.Repo.WAF.DecisionsTopURIs(ctx, proj.ID, fromTS, toTS, action, limit)
 	if err != nil {
 		log.Printf("dashboard TopURIs (agent decisions): %v", err)
@@ -344,15 +344,15 @@ func (h *DashboardHandler) TopURIs(c *fiber.Ctx) error {
 }
 
 // TopIPs returns top remote_addr by count. Query: from_ts, to_ts, action (optional), limit (default 20).
-func (h *DashboardHandler) TopIPs(c *fiber.Ctx) error {
+func (h *DashboardHandler) TopIPs(c fiber.Ctx) error {
 	proj := h.ensureProject(c)
 	if proj == nil {
 		return nil
 	}
 	fromTS, toTS := parseTimeRange(c)
-	limit := c.QueryInt("limit", 20)
+	limit := fiber.Query[int](c, "limit", 20)
 	action := c.Query("action")
-	ctx := c.UserContext()
+	ctx := c.Context()
 	buckets, err := h.Repo.WAF.DecisionsTopIPs(ctx, proj.ID, fromTS, toTS, action, limit)
 	if err != nil {
 		log.Printf("dashboard TopIPs (agent decisions): %v", err)
@@ -365,13 +365,13 @@ func (h *DashboardHandler) TopIPs(c *fiber.Ctx) error {
 }
 
 // ByCountry returns count per country (negara asal IP). Query: from_ts, to_ts.
-func (h *DashboardHandler) ByCountry(c *fiber.Ctx) error {
+func (h *DashboardHandler) ByCountry(c fiber.Ctx) error {
 	proj := h.ensureProject(c)
 	if proj == nil {
 		return nil
 	}
 	fromTS, toTS := parseTimeRange(c)
-	ctx := c.UserContext()
+	ctx := c.Context()
 	buckets := h.byCountryFromAgentDecisions(ctx, proj.ID, fromTS, toTS, "")
 	for i := range buckets {
 		if buckets[i].Key == "" {
@@ -382,14 +382,14 @@ func (h *DashboardHandler) ByCountry(c *fiber.Ctx) error {
 }
 
 // TopCountries returns top countries by request count. Query: from_ts, to_ts, action (optional), limit (default 20).
-func (h *DashboardHandler) TopCountries(c *fiber.Ctx) error {
+func (h *DashboardHandler) TopCountries(c fiber.Ctx) error {
 	proj := h.ensureProject(c)
 	if proj == nil {
 		return nil
 	}
 	fromTS, toTS := parseTimeRange(c)
-	limit := c.QueryInt("limit", 20)
-	ctx := c.UserContext()
+	limit := fiber.Query[int](c, "limit", 20)
+	ctx := c.Context()
 	// Country breakdown from agent decisions.
 	all := h.byCountryFromAgentDecisions(ctx, proj.ID, fromTS, toTS, c.Query("action"))
 	if limit <= 0 || limit > 100 {
@@ -409,13 +409,13 @@ func (h *DashboardHandler) TopCountries(c *fiber.Ctx) error {
 // GeoLocations returns distinct (remote_addr, country_code) with count for geo map.
 // Optionally enriches with city, lat, lon, ISP when GeoEnricher is set.
 // Query: from_ts, to_ts, limit (default 500, max 1000).
-func (h *DashboardHandler) GeoLocations(c *fiber.Ctx) error {
+func (h *DashboardHandler) GeoLocations(c fiber.Ctx) error {
 	proj := h.ensureProject(c)
 	if proj == nil {
 		return nil
 	}
 	fromTS, toTS := parseTimeRange(c)
-	limit := c.QueryInt("limit", 500)
+	limit := fiber.Query[int](c, "limit", 500)
 	if limit <= 0 {
 		limit = 500
 	}
@@ -426,8 +426,8 @@ func (h *DashboardHandler) GeoLocations(c *fiber.Ctx) error {
 	return h.geoLocationsFromAgentDecisions(c, proj.ID, fromTS, toTS, limit)
 }
 
-func (h *DashboardHandler) geoLocationsFromAgentDecisions(c *fiber.Ctx, projectID string, fromTS, toTS int64, limit int) error {
-	ctx := c.UserContext()
+func (h *DashboardHandler) geoLocationsFromAgentDecisions(c fiber.Ctx, projectID string, fromTS, toTS int64, limit int) error {
+	ctx := c.Context()
 	rows, err := h.Repo.WAF.DecisionsGeoAggregates(ctx, projectID, fromTS, toTS)
 	if err != nil {
 		log.Printf("dashboard GeoLocations (agent decisions): %v", err)
@@ -520,7 +520,7 @@ func (h *DashboardHandler) geoLocationsFromAgentDecisions(c *fiber.Ctx, projectI
 
 // AppGeoLocations is the app-scoped version of GeoLocations, filtered by :appId.
 // Query params: from_ts, to_ts, limit (default 500, max 1000).
-func (h *DashboardHandler) AppGeoLocations(c *fiber.Ctx) error {
+func (h *DashboardHandler) AppGeoLocations(c fiber.Ctx) error {
 	proj := h.ensureProject(c)
 	if proj == nil {
 		return nil
@@ -530,14 +530,14 @@ func (h *DashboardHandler) AppGeoLocations(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "appId required"})
 	}
 	fromTS, toTS := parseTimeRange(c)
-	limit := c.QueryInt("limit", 500)
+	limit := fiber.Query[int](c, "limit", 500)
 	if limit <= 0 {
 		limit = 500
 	}
 	if limit > 1000 {
 		limit = 1000
 	}
-	ctx := c.UserContext()
+	ctx := c.Context()
 
 	// Query via WAFRepo (PostgreSQL/TimescaleDB).
 	rows, ferr := h.Repo.WAF.DecisionsGeoAggregatesForApp(ctx, proj.ID, appID, fromTS, toTS, limit)

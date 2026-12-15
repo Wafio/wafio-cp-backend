@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 )
 
 // gRPC readiness states reported by ReadinessChecks.GRPC.
@@ -34,12 +34,12 @@ type ReadinessChecks struct {
 // establishes freshness or protection on remote agents. The body names check
 // states only, never error text.
 func Readiness(checks ReadinessChecks) fiber.Handler {
-	return func(c *fiber.Ctx) error {
+	return func(c fiber.Ctx) error {
 		c.Set(fiber.HeaderCacheControl, "no-store")
 		ready := true
 		result := fiber.Map{}
 
-		ctx, cancel := context.WithTimeout(c.UserContext(), time.Second)
+		ctx, cancel := context.WithTimeout(c.Context(), time.Second)
 		defer cancel()
 		if checks.Ping == nil || checks.Ping(ctx) != nil {
 			ready = false

@@ -14,6 +14,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/gofiber/fiber/v3"
 )
 
 // hiddenProbePaths are what internet scanners request (demo access log
@@ -68,7 +70,7 @@ func TestFrontendHiddenPathsNeverTouchDisk(t *testing.T) {
 	}
 	for _, p := range hiddenProbePaths {
 		t.Run(p, func(t *testing.T) {
-			resp, err := app.Test(rawGet(t, p), 2000)
+			resp, err := app.Test(rawGet(t, p), fiber.TestConfig{Timeout: 2 * time.Second, FailOnTimeout: true})
 			if err != nil {
 				t.Fatalf("request did not answer (file opened?): %v", err)
 			}
@@ -92,7 +94,7 @@ func TestFrontendHiddenFileExistenceNotLeaked(t *testing.T) {
 		t.Fatal(err)
 	}
 	get := func(p string) (int, string, string) {
-		resp, err := app.Test(httptest.NewRequest("GET", p, nil), -1)
+		resp, err := app.Test(httptest.NewRequest("GET", p, nil), fiber.TestConfig{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -162,7 +164,7 @@ func TestFrontendServesOnlyBuildFiles(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.path, func(t *testing.T) {
-			resp, err := app.Test(rawGet(t, tc.path), 2000)
+			resp, err := app.Test(rawGet(t, tc.path), fiber.TestConfig{Timeout: 2 * time.Second, FailOnTimeout: true})
 			if err != nil {
 				t.Fatalf("request did not answer (file opened?): %v", err)
 			}
@@ -183,7 +185,7 @@ func TestFrontendServesOnlyBuildFiles(t *testing.T) {
 		"/_app/immutable/entry/app.abc123.js": "console.log(1)",
 		"/index.html":                         "<title>wafio</title>",
 	} {
-		resp, err := app.Test(rawGet(t, p), 2000)
+		resp, err := app.Test(rawGet(t, p), fiber.TestConfig{Timeout: 2 * time.Second, FailOnTimeout: true})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -205,7 +207,7 @@ func TestFrontendIndexRescansOnBuildMiss(t *testing.T) {
 	if err := os.WriteFile(p, []byte("console.log(2)"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	resp, err := app.Test(rawGet(t, "/_app/immutable/entry/late.def456.js"), 2000)
+	resp, err := app.Test(rawGet(t, "/_app/immutable/entry/late.def456.js"), fiber.TestConfig{Timeout: 2 * time.Second, FailOnTimeout: true})
 	if err != nil {
 		t.Fatal(err)
 	}

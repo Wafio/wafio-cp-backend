@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/auth"
 )
 
@@ -26,14 +26,14 @@ type streamTicketBody struct {
 // again when the stream is opened.
 //
 //	POST /api/projects/:id/stream-ticket  {"stream": "host" | "waf" | "agent-decisions"}
-func (h *StreamTicketHandler) Issue(c *fiber.Ctx) error {
+func (h *StreamTicketHandler) Issue(c fiber.Ctx) error {
 	userID, _ := c.Locals(auth.UserIDKey).(string)
 	if userID == "" {
 		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "authentication required", "code": "UNAUTHORIZED"})
 	}
 	var body streamTicketBody
 	if len(c.Body()) > 0 {
-		if err := c.BodyParser(&body); err != nil {
+		if err := c.Bind().Body(&body); err != nil {
 			slog.Debug("stream_ticket_body_invalid", "err", err)
 			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid body", "code": "BAD_REQUEST"})
 		}

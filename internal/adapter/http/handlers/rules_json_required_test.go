@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gofiber/fiber/v2"
-	"github.com/gofiber/fiber/v2/middleware/recover"
+	"github.com/gofiber/fiber/v3"
+	"github.com/gofiber/fiber/v3/middleware/recover"
 )
 
 // configSaveTestApp mounts the project and app config save handlers without a
@@ -14,7 +14,7 @@ import (
 func configSaveTestApp() *fiber.App {
 	app := fiber.New()
 	app.Use(recover.New())
-	app.Use(func(c *fiber.Ctx) error {
+	app.Use(func(c fiber.Ctx) error {
 		c.Locals("user_id", "u1")
 		return c.Next()
 	})

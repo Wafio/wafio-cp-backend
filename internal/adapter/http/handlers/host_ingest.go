@@ -10,7 +10,7 @@ import (
 	"net"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 	"github.com/wafio/wafio-cp-backend/internal/application"
 	"github.com/wafio/wafio-cp-backend/internal/domain"
@@ -51,7 +51,7 @@ type HostIngestHandler struct {
 // On success the middleware populates `agent_id`, `agent_user_id`,
 // `host_id` and `project_id` in Fiber Locals.
 func (h *HostIngestHandler) RequireAgentKey() fiber.Handler {
-	return func(c *fiber.Ctx) error {
+	return func(c fiber.Ctx) error {
 		if hostKey := c.Get("X-Wafio-Host-Key"); hostKey != "" {
 			return h.authorizeWithHostKey(c, hostKey)
 		}
@@ -65,9 +65,9 @@ func (h *HostIngestHandler) RequireAgentKey() fiber.Handler {
 
 // authorizeWithHostKey resolves the Host Key to a host row, ensures there is
 // a host agent record for (host_id, name), and wires it into Locals.
-func (h *HostIngestHandler) authorizeWithHostKey(c *fiber.Ctx, rawKey string) error {
+func (h *HostIngestHandler) authorizeWithHostKey(c fiber.Ctx, rawKey string) error {
 	const kind = "host"
-	host, err := h.Repo.Host.VerifyKey(c.UserContext(), rawKey)
+	host, err := h.Repo.Host.VerifyKey(c.Context(), rawKey)
 	if err != nil && !errors.Is(err, repository.ErrHostKeyInvalid) {
 		// A database error or no verification slot says nothing about the
 		// key; the agent retries.
@@ -100,7 +100,7 @@ func (h *HostIngestHandler) authorizeWithHostKey(c *fiber.Ctx, rawKey string) er
 	if agentName == "" {
 		agentName = host.Name + "@ebpf"
 	}
-	agentID, err := h.Repo.EBPF.UpsertAgentForHost(c.UserContext(), host.ID, host.UserID, host.ProjectID, kind, agentName)
+	agentID, err := h.Repo.EBPF.UpsertAgentForHost(c.Context(), host.ID, host.UserID, host.ProjectID, kind, agentName)
 	if errors.Is(err, repository.ErrAgentLimit) {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"error": "agent limit reached for the project",
@@ -150,7 +150,7 @@ func (h *HostIngestHandler) authorizeWithHostKey(c *fiber.Ctx, rawKey string) er
 // Ingest receives and stores telemetry from an agent.
 //
 //	POST /api/internal/host/ingest
-func (h *HostIngestHandler) Ingest(c *fiber.Ctx) error {
+func (h *HostIngestHandler) Ingest(c fiber.Ctx) error {
 	agentID, ok := c.Locals("agent_id").(string)
 	if !ok || agentID == "" {
 		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "agent not authenticated"})
@@ -159,13 +159,13 @@ func (h *HostIngestHandler) Ingest(c *fiber.Ctx) error {
 	projectID, _ := c.Locals("project_id").(string)
 
 	var p application.HostTelemetryPayload
-	if err := c.BodyParser(&p); err != nil {
+	if err := c.Bind().Body(&p); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"error": "invalid payload",
 		})
 	}
 
-	if err := NewHostTelemetryIngest(h.Repo, h.GRPCSrv).IngestDecoded(c.UserContext(), projectID, agentID, hostID, &p); err != nil {
+	if err := NewHostTelemetryIngest(h.Repo, h.GRPCSrv).IngestDecoded(c.Context(), projectID, agentID, hostID, &p); err != nil {
 		return c.Status(fiber.StatusMultiStatus).JSON(fiber.Map{
 			"status":  "partial",
 			"message": "some data ingested with errors",

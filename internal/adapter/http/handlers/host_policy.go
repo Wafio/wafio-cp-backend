@@ -20,7 +20,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/jackc/pgx/v5"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 	"github.com/wafio/wafio-cp-backend/internal/agentserver"
@@ -98,7 +98,7 @@ func validateIPEntry(s string) error {
 // ipListError answers a list that cannot be stored: 400 IP_LIST_FULL when it
 // does not fit its map (the agent's maps never evict an operator entry to
 // make room, so the change is refused here), INVALID_IP otherwise.
-func ipListError(c *fiber.Ctx, list string, err error) error {
+func ipListError(c fiber.Ctx, list string, err error) error {
 	if errors.Is(err, hostpolicy.ErrIPListCapacity) {
 		return writeClientError(c, "IP_LIST_FULL", fmt.Errorf("the %s is full: %w", list, err),
 			"The list is full; remove entries or merge addresses into prefixes.")
@@ -136,12 +136,12 @@ func (h *HostPolicyHandler) pushPoliciesAfterChange(agentID string) {
 
 // resolveProjectID extracts the project ID from ":id" route param and verifies
 // the authenticated user owns the project.
-func (h *HostPolicyHandler) resolveProjectID(c *fiber.Ctx) (string, error) {
+func (h *HostPolicyHandler) resolveProjectID(c fiber.Ctx) (string, error) {
 	projectID := c.Params("id")
 	if projectID == "" {
 		return "", newPublicError(fiber.StatusBadRequest, "BAD_REQUEST", "project id required")
 	}
-	if _, err := h.Repo.Project.GetByID(c.UserContext(), projectID); err != nil {
+	if _, err := h.Repo.Project.GetByID(c.Context(), projectID); err != nil {
 		return "", errProjectNotFound
 	}
 	return projectID, nil
@@ -157,7 +157,7 @@ func (h *HostPolicyHandler) resolveProjectID(c *fiber.Ctx) (string, error) {
 //
 // Cross-tenant misses return 404 rather than 403, per the project's rule: 403
 // confirms the id exists.
-func (h *HostPolicyHandler) resolveAgentID(c *fiber.Ctx) (string, error) {
+func (h *HostPolicyHandler) resolveAgentID(c fiber.Ctx) (string, error) {
 	return h.resolveTargetAgent(c, false)
 }
 
@@ -170,13 +170,13 @@ var errHostTargetRequired = newPublicError(fiber.StatusBadRequest, "HOST_TARGET_
 
 // resolveTargetAgent is resolveAgentID; write = true refuses the
 // most-recently-seen fallback when the project has more than one host agent.
-func (h *HostPolicyHandler) resolveTargetAgent(c *fiber.Ctx, write bool) (string, error) {
+func (h *HostPolicyHandler) resolveTargetAgent(c fiber.Ctx, write bool) (string, error) {
 	projectID, err := h.resolveProjectID(c)
 	if err != nil {
 		return "", err
 	}
 	if agentID := c.Query("agent_id"); agentID != "" {
-		agent, err := h.Repo.EBPF.GetAgentByID(c.UserContext(), agentID)
+		agent, err := h.Repo.EBPF.GetAgentByID(c.Context(), agentID)
 		if err != nil || agent == nil || agent.ProjectID != projectID {
 			return "", errAgentNotFound
 		}
@@ -185,13 +185,13 @@ func (h *HostPolicyHandler) resolveTargetAgent(c *fiber.Ctx, write bool) (string
 	// A host id may stand in for an agent id, so the frontend does not need a
 	// separate resolution round-trip. It is scoped the same way.
 	if hostID := c.Query("host_id"); hostID != "" {
-		agents, err := h.Repo.EBPF.ListNonWAFAgentsByHostInProject(c.UserContext(), hostID, projectID)
+		agents, err := h.Repo.EBPF.ListNonWAFAgentsByHostInProject(c.Context(), hostID, projectID)
 		if err == nil && len(agents) > 0 {
 			return agents[0].ID, nil
 		}
 		return "", errAgentNotFound
 	}
-	agents, err := h.Repo.EBPF.ListAgentsByProject(c.UserContext(), projectID)
+	agents, err := h.Repo.EBPF.ListAgentsByProject(c.Context(), projectID)
 	if err != nil {
 		return "", &PublicError{Status: fiber.StatusInternalServerError, Code: "INTERNAL_ERROR", Message: "internal error", Cause: err}
 	}
@@ -599,7 +599,7 @@ func (h *HostPolicyHandler) agentSSHPorts(ctx context.Context, projectID, agentI
 
 // jsonWithWarnings answers v and, when the lockout check produced warnings,
 // adds them as a top-level "warnings" array ([{code, message}]).
-func jsonWithWarnings(c *fiber.Ctx, v any, warnings []hostpolicy.FirewallWarning) error {
+func jsonWithWarnings(c fiber.Ctx, v any, warnings []hostpolicy.FirewallWarning) error {
 	if len(warnings) == 0 {
 		return c.JSON(v)
 	}
@@ -621,12 +621,12 @@ func jsonWithWarnings(c *fiber.Ctx, v any, warnings []hostpolicy.FirewallWarning
 // one shot — required by write handlers that need both for the gRPC push.
 // Every write goes through here, so a write names its host when the project
 // has more than one (HOST_TARGET_REQUIRED).
-func (h *HostPolicyHandler) resolveAgentAndProject(c *fiber.Ctx) (agentID, projectID string, err error) {
+func (h *HostPolicyHandler) resolveAgentAndProject(c fiber.Ctx) (agentID, projectID string, err error) {
 	agentID, err = h.resolveTargetAgent(c, true)
 	if err != nil {
 		return
 	}
-	agent, err := h.Repo.EBPF.GetAgentByID(c.UserContext(), agentID)
+	agent, err := h.Repo.EBPF.GetAgentByID(c.Context(), agentID)
 	if err != nil || agent == nil {
 		err = errAgentNotFound
 		return
@@ -640,12 +640,12 @@ func (h *HostPolicyHandler) resolveAgentAndProject(c *fiber.Ctx) (agentID, proje
 // RegisterAgent creates a new agent and returns the API key (shown only once).
 //
 //	POST /api/projects/:id/ebpf/agents  {"name": "production-1"}
-func (h *HostPolicyHandler) RegisterAgent(c *fiber.Ctx) error {
+func (h *HostPolicyHandler) RegisterAgent(c fiber.Ctx) error {
 	userID, _ := c.Locals("user_id").(string)
 	var req struct {
 		Name string `json:"name"`
 	}
-	err := c.BodyParser(&req)
+	err := c.Bind().Body(&req)
 	req.Name = strings.TrimSpace(req.Name)
 	if err != nil || req.Name == "" {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
@@ -676,7 +676,7 @@ func (h *HostPolicyHandler) RegisterAgent(c *fiber.Ctx) error {
 
 	// Stored as kind "host" (agents.kind CHECK, migration 000031); this used to
 	// insert the pre-000031 "ebpf" and fail on the constraint.
-	agent, err := h.Repo.EBPF.RegisterAgentKind(c.UserContext(), userID, projectID, req.Name, apiKey, "host")
+	agent, err := h.Repo.EBPF.RegisterAgentKind(c.Context(), userID, projectID, req.Name, apiKey, "host")
 	if err != nil {
 		if isUniqueViolation(err) {
 			return c.Status(fiber.StatusConflict).JSON(fiber.Map{
@@ -690,7 +690,7 @@ func (h *HostPolicyHandler) RegisterAgent(c *fiber.Ctx) error {
 			"code":  "INTERNAL_ERROR",
 		})
 	}
-	_ = h.Repo.Audit.Log(c.UserContext(), repository.AuditEvent{
+	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
 		ProjectID: projectID, ActorUserID: userID,
 		Action: repository.AuditAgentRegistered, TargetType: "agent", TargetID: agent.ID, TargetName: req.Name,
 		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
@@ -707,12 +707,12 @@ func (h *HostPolicyHandler) RegisterAgent(c *fiber.Ctx) error {
 // existing callers), "total" the full count.
 //
 //	GET /api/projects/:id/host/agents?limit=&offset=
-func (h *HostPolicyHandler) ListAgents(c *fiber.Ctx) error {
+func (h *HostPolicyHandler) ListAgents(c fiber.Ctx) error {
 	projectID, err := h.resolveProjectID(c)
 	if err != nil {
 		return err
 	}
-	agents, err := h.Repo.EBPF.ListAgentsByProject(c.UserContext(), projectID)
+	agents, err := h.Repo.EBPF.ListAgentsByProject(c.Context(), projectID)
 	if err != nil {
 		slog.Error("host_agents_list_failed", "project_id", projectID, "err", err)
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
@@ -740,7 +740,7 @@ func (h *HostPolicyHandler) ListAgents(c *fiber.Ctx) error {
 // ?force=1.
 //
 //	DELETE /api/projects/:id/host/agents/:agentId[?force=1]
-func (h *HostPolicyHandler) DeleteAgent(c *fiber.Ctx) error {
+func (h *HostPolicyHandler) DeleteAgent(c fiber.Ctx) error {
 	return deleteAgentChecked(c, h.Repo, c.Params("id"), c.Params("agentId"), h.GRPCSrv)
 }
 
@@ -749,7 +749,7 @@ func (h *HostPolicyHandler) DeleteAgent(c *fiber.Ctx) error {
 // GetStatus returns the latest eBPF + trace status for an agent.
 //
 //	GET /api/ebpf/status?agent_id=<uuid>
-func (h *HostPolicyHandler) GetStatus(c *fiber.Ctx) error {
+func (h *HostPolicyHandler) GetStatus(c fiber.Ctx) error {
 	agentID, err := h.resolveAgentID(c)
 	if err != nil {
 		return err
@@ -759,7 +759,7 @@ func (h *HostPolicyHandler) GetStatus(c *fiber.Ctx) error {
 	// Fetch agent metadata (last_seen, name) so the client can distinguish
 	// between "agent registered but never connected", "agent was online but
 	// is now stale", and "agent is actively reporting".
-	agent, agentErr := h.Repo.EBPF.GetAgentByID(c.UserContext(), agentID)
+	agent, agentErr := h.Repo.EBPF.GetAgentByID(c.Context(), agentID)
 
 	// Consider the agent "online" if any telemetry (not just eBPF status)
 	// landed within the last 90 seconds. 90s = 3× the 30s heartbeat interval,
@@ -774,14 +774,14 @@ func (h *HostPolicyHandler) GetStatus(c *fiber.Ctx) error {
 	// the HTTP host-agent heartbeat is still active, consider the agent online.
 	// This prevents a false "Agent Offline" banner during brief gRPC reconnects.
 	if !agentOnline {
-		if hostLastSeen, err := h.Repo.Host.GetAgentHostLastSeen(c.UserContext(), agentID); err == nil && hostLastSeen != nil {
+		if hostLastSeen, err := h.Repo.Host.GetAgentHostLastSeen(c.Context(), agentID); err == nil && hostLastSeen != nil {
 			if time.Since(*hostLastSeen) <= agentLivenessWindow {
 				agentOnline = true
 			}
 		}
 	}
 
-	payload, _, err := h.Repo.EBPF.LatestStatus(c.UserContext(), agentID)
+	payload, _, err := h.Repo.EBPF.LatestStatus(c.Context(), agentID)
 	if err != nil {
 		if err == pgx.ErrNoRows {
 			// No eBPF status row yet. Either the agent was started without
@@ -849,13 +849,13 @@ func (h *HostPolicyHandler) GetStatus(c *fiber.Ctx) error {
 // GetMetrics returns the latest aggregated metrics for an agent.
 //
 //	GET /api/ebpf/metrics?agent_id=<uuid>
-func (h *HostPolicyHandler) GetMetrics(c *fiber.Ctx) error {
+func (h *HostPolicyHandler) GetMetrics(c fiber.Ctx) error {
 	agentID, err := h.resolveAgentID(c)
 	if err != nil {
 		return err
 	}
 	requestLiveStatus(h.GRPCSrv, c.Params("id"), agentID)
-	m, err := h.Repo.EBPF.LatestMetrics(c.UserContext(), agentID)
+	m, err := h.Repo.EBPF.LatestMetrics(c.Context(), agentID)
 	if err != nil {
 		if err == pgx.ErrNoRows {
 			// Return JSON null (not {}) so the frontend can reliably detect "no metrics yet"
@@ -875,13 +875,13 @@ func (h *HostPolicyHandler) GetMetrics(c *fiber.Ctx) error {
 // 100 and is capped at 1000.
 //
 //	GET /api/projects/:id/host/events?agent_id=<uuid>&limit=100
-func (h *HostPolicyHandler) GetEvents(c *fiber.Ctx) error {
+func (h *HostPolicyHandler) GetEvents(c fiber.Ctx) error {
 	agentID, err := h.resolveAgentID(c)
 	if err != nil {
 		return err
 	}
 	limit := boundedLimit(c, 100)
-	events, err := h.Repo.EBPF.RecentEvents(c.UserContext(), agentID, limit)
+	events, err := h.Repo.EBPF.RecentEvents(c.Context(), agentID, limit)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
 	}
@@ -925,14 +925,14 @@ func requestLiveStatus(srv GRPCPolicyPusher, projectID, agentID string) {
 // ?limit= defaults to 100 and is capped at 1000.
 //
 //	GET /api/projects/:id/host/connections?agent_id=<uuid>&limit=100
-func (h *HostPolicyHandler) ListConnections(c *fiber.Ctx) error {
+func (h *HostPolicyHandler) ListConnections(c fiber.Ctx) error {
 	agentID, err := h.resolveAgentID(c)
 	if err != nil {
 		return err
 	}
 	limit := boundedLimit(c, 100)
 	requestLiveTelemetry(h.GRPCSrv, c.Params("id"), agentID)
-	conns, err := h.Repo.EBPF.ListConnections(c.UserContext(), agentID, limit)
+	conns, err := h.Repo.EBPF.ListConnections(c.Context(), agentID, limit)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
 	}
@@ -951,14 +951,14 @@ func (h *HostPolicyHandler) ListConnections(c *fiber.Ctx) error {
 // ?limit= defaults to 100 and is capped at 1000.
 //
 //	GET /api/projects/:id/host/bandwidth?agent_id=<uuid>&limit=100
-func (h *HostPolicyHandler) ListBandwidth(c *fiber.Ctx) error {
+func (h *HostPolicyHandler) ListBandwidth(c fiber.Ctx) error {
 	agentID, err := h.resolveAgentID(c)
 	if err != nil {
 		return err
 	}
 	limit := boundedLimit(c, 100)
 	requestLiveTelemetry(h.GRPCSrv, c.Params("id"), agentID)
-	entries, err := h.Repo.EBPF.ListBandwidth(c.UserContext(), agentID, limit)
+	entries, err := h.Repo.EBPF.ListBandwidth(c.Context(), agentID, limit)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
 	}
@@ -980,12 +980,12 @@ func (h *HostPolicyHandler) ListBandwidth(c *fiber.Ctx) error {
 // GetConfig returns the eBPF firewall configuration from the desired state.
 //
 //	GET /api/ebpf/config?agent_id=<uuid>
-func (h *HostPolicyHandler) GetConfig(c *fiber.Ctx) error {
+func (h *HostPolicyHandler) GetConfig(c fiber.Ctx) error {
 	agentID, err := h.resolveAgentID(c)
 	if err != nil {
 		return err
 	}
-	s, stateErr := h.readState(c.UserContext(), agentID)
+	s, stateErr := h.readState(c.Context(), agentID)
 	if stateErr != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "desired state unavailable", "code": "STATE_UNAVAILABLE"})
 	}
@@ -993,7 +993,7 @@ func (h *HostPolicyHandler) GetConfig(c *fiber.Ctx) error {
 		return c.JSON(s.Config)
 	}
 	// Fall back to status snapshot for backwards compatibility.
-	payload, _, serr := h.Repo.EBPF.LatestStatus(c.UserContext(), agentID)
+	payload, _, serr := h.Repo.EBPF.LatestStatus(c.Context(), agentID)
 	if serr != nil {
 		return c.JSON(fiber.Map{})
 	}
@@ -1026,7 +1026,7 @@ func applyConfigUpdate(s *ebpfDesiredState, cfg hostpolicy.FullConfigAPI) {
 // to the agent via gRPC.
 //
 //	PUT /api/ebpf/config
-func (h *HostPolicyHandler) PutConfig(c *fiber.Ctx) error {
+func (h *HostPolicyHandler) PutConfig(c fiber.Ctx) error {
 	agentID, projectID, err := h.resolveAgentAndProject(c)
 	if err != nil {
 		return err
@@ -1044,18 +1044,18 @@ func (h *HostPolicyHandler) PutConfig(c *fiber.Ctx) error {
 	if err := hostpolicy.ValidatePortScanConfig(cfg.PortScan); err != nil {
 		return invalidInput(c, "INVALID_CONFIG", err)
 	}
-	s, stateErr := h.readState(c.UserContext(), agentID)
+	s, stateErr := h.readState(c.Context(), agentID)
 	if stateErr != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "desired state unavailable", "code": "STATE_UNAVAILABLE"})
 	}
 	wasAllow := s.GeoMode == hostpolicy.GeoModeAllow
 	applyConfigUpdate(s, cfg)
-	warnings, err := h.writeState(c.UserContext(), agentID, projectID, s)
+	warnings, err := h.writeState(c.Context(), agentID, projectID, s)
 	if err != nil {
 		return desiredStateWriteError(c, err)
 	}
 	firewallUserID, _ := c.Locals("user_id").(string)
-	_ = h.Repo.Audit.Log(c.UserContext(), repository.AuditEvent{
+	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
 		ProjectID: projectID, ActorUserID: firewallUserID,
 		Action: repository.AuditFirewallConfigUpdated, TargetType: "agent", TargetID: agentID,
 		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
@@ -1064,7 +1064,7 @@ func (h *HostPolicyHandler) PutConfig(c *fiber.Ctx) error {
 	// Geo switched off while in allow mode: the mode went back to block
 	// (normalizeGeoState), which is a geo change of its own.
 	if wasAllow && s.GeoMode != hostpolicy.GeoModeAllow {
-		_ = h.Repo.Audit.Log(c.UserContext(), repository.AuditEvent{
+		_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
 			ProjectID: projectID, ActorUserID: firewallUserID,
 			Action: repository.AuditFirewallGeoUpdated, TargetType: "agent", TargetID: agentID,
 			IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
@@ -1080,7 +1080,7 @@ func (h *HostPolicyHandler) PutConfig(c *fiber.Ctx) error {
 // desiredListPage answers a desired-state IP list with one page of it:
 // ?limit= (≤ 1000; omitted = up to 1000) and ?offset=. "count" is the number
 // of entries in this response, "total" the number of unexpired entries.
-func desiredListPage[T any](c *fiber.Ctx, items []T) error {
+func desiredListPage[T any](c fiber.Ctx, items []T) error {
 	page := parsePage(c, maxBlocklistLimit)
 	out := pageOf(items, page)
 	return c.JSON(fiber.Map{"entries": out, "count": len(out), "total": len(items), "limit": page.Limit, "offset": page.Offset})
@@ -1091,12 +1091,12 @@ func desiredListPage[T any](c *fiber.Ctx, items []T) error {
 // requests do not mutate desired state.
 //
 //	GET /api/projects/:id/host/blocklist?agent_id=&limit=&offset=
-func (h *HostPolicyHandler) ListBlocklist(c *fiber.Ctx) error {
+func (h *HostPolicyHandler) ListBlocklist(c fiber.Ctx) error {
 	agentID, err := h.resolveAgentID(c)
 	if err != nil {
 		return err
 	}
-	s, stateErr := h.readState(c.UserContext(), agentID)
+	s, stateErr := h.readState(c.Context(), agentID)
 	if stateErr != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "desired state unavailable", "code": "STATE_UNAVAILABLE"})
 	}
@@ -1106,7 +1106,7 @@ func (h *HostPolicyHandler) ListBlocklist(c *fiber.Ctx) error {
 // AddBlocklist adds IP entries to the desired blocklist and pushes to agent.
 //
 //	POST /api/ebpf/blocklist
-func (h *HostPolicyHandler) AddBlocklist(c *fiber.Ctx) error {
+func (h *HostPolicyHandler) AddBlocklist(c fiber.Ctx) error {
 	agentID, projectID, err := h.resolveAgentAndProject(c)
 	if err != nil {
 		return err
@@ -1122,14 +1122,14 @@ func (h *HostPolicyHandler) AddBlocklist(c *fiber.Ctx) error {
 			return invalidInput(c, "INVALID_IP", err)
 		}
 	}
-	s, stateErr := h.readState(c.UserContext(), agentID)
+	s, stateErr := h.readState(c.Context(), agentID)
 	if stateErr != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "desired state unavailable", "code": "STATE_UNAVAILABLE"})
 	}
 	if err := addBlocklist(s, req.Entries, time.Now().UTC()); err != nil {
 		return ipListError(c, "blocklist", err)
 	}
-	warnings, err := h.writeState(c.UserContext(), agentID, projectID, s)
+	warnings, err := h.writeState(c.Context(), agentID, projectID, s)
 	if err != nil {
 		return desiredStateWriteError(c, err)
 	}
@@ -1138,7 +1138,7 @@ func (h *HostPolicyHandler) AddBlocklist(c *fiber.Ctx) error {
 	for _, e := range req.Entries {
 		addedIPs = append(addedIPs, e.IP)
 	}
-	_ = h.Repo.Audit.Log(c.UserContext(), repository.AuditEvent{
+	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
 		ProjectID: projectID, ActorUserID: blAddUserID,
 		Action: repository.AuditFirewallBlocklistAdded, TargetType: "agent", TargetID: agentID,
 		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
@@ -1148,7 +1148,7 @@ func (h *HostPolicyHandler) AddBlocklist(c *fiber.Ctx) error {
 }
 
 // DELETE /api/ebpf/blocklist
-func (h *HostPolicyHandler) DeleteBlocklist(c *fiber.Ctx) error {
+func (h *HostPolicyHandler) DeleteBlocklist(c fiber.Ctx) error {
 	agentID, projectID, err := h.resolveAgentAndProject(c)
 	if err != nil {
 		return err
@@ -1161,12 +1161,12 @@ func (h *HostPolicyHandler) DeleteBlocklist(c *fiber.Ctx) error {
 	if err := json.Unmarshal(c.Body(), &req); err != nil || len(req.Entries) == 0 {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "entries required"})
 	}
-	s, stateErr := h.readState(c.UserContext(), agentID)
+	s, stateErr := h.readState(c.Context(), agentID)
 	if stateErr != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "desired state unavailable", "code": "STATE_UNAVAILABLE"})
 	}
 	removeBlocklist(s, entryIPs(req.Entries))
-	warnings, err := h.writeState(c.UserContext(), agentID, projectID, s)
+	warnings, err := h.writeState(c.Context(), agentID, projectID, s)
 	if err != nil {
 		return desiredStateWriteError(c, err)
 	}
@@ -1175,7 +1175,7 @@ func (h *HostPolicyHandler) DeleteBlocklist(c *fiber.Ctx) error {
 	for _, e := range req.Entries {
 		removedIPs = append(removedIPs, e.IP)
 	}
-	_ = h.Repo.Audit.Log(c.UserContext(), repository.AuditEvent{
+	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
 		ProjectID: projectID, ActorUserID: blDelUserID,
 		Action: repository.AuditFirewallBlocklistRemoved, TargetType: "agent", TargetID: agentID,
 		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
@@ -1190,17 +1190,17 @@ func (h *HostPolicyHandler) DeleteBlocklist(c *fiber.Ctx) error {
 // (expired entries hidden; see desiredListPage).
 //
 //	GET /api/projects/:id/host/allowlist?agent_id=&limit=&offset=
-func (h *HostPolicyHandler) ListAllowlist(c *fiber.Ctx) error {
+func (h *HostPolicyHandler) ListAllowlist(c fiber.Ctx) error {
 	agentID, err := h.resolveAgentID(c)
 	if err != nil {
 		return err
 	}
-	s, stateErr := h.readState(c.UserContext(), agentID)
+	s, stateErr := h.readState(c.Context(), agentID)
 	if stateErr != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "desired state unavailable", "code": "STATE_UNAVAILABLE"})
 	}
 	projectID := c.Params("id")
-	sshPorts := h.agentSSHPorts(c.UserContext(), projectID, agentID)
+	sshPorts := h.agentSSHPorts(c.Context(), projectID, agentID)
 	entries := prunedAllowlist(s.Allowlist)
 	views := make([]allowlistEntryView, 0, len(entries))
 	for _, e := range entries {
@@ -1214,7 +1214,7 @@ func (h *HostPolicyHandler) ListAllowlist(c *fiber.Ctx) error {
 	page := parsePage(c, maxBlocklistLimit)
 	out := pageOf(views, page)
 	return c.JSON(fiber.Map{"entries": out, "count": len(out), "total": len(views), "limit": page.Limit, "offset": page.Offset,
-		"allowlist_ports_supported": h.agentHasFirewallFeature(c.UserContext(), projectID, agentID, hostpolicy.AllowlistFeaturePorts)})
+		"allowlist_ports_supported": h.agentHasFirewallFeature(c.Context(), projectID, agentID, hostpolicy.AllowlistFeaturePorts)})
 }
 
 // allowlistEntryView is an allowlist entry as GET returns it: ports always
@@ -1314,7 +1314,7 @@ func isFamilyWideEntry(ip string) bool {
 // that reported "allowlist_ports" (409 ALLOWLIST_PORTS_UNSUPPORTED).
 //
 //	POST /api/projects/:id/host/allowlist
-func (h *HostPolicyHandler) AddAllowlist(c *fiber.Ctx) error {
+func (h *HostPolicyHandler) AddAllowlist(c fiber.Ctx) error {
 	agentID, projectID, err := h.resolveAgentAndProject(c)
 	if err != nil {
 		return err
@@ -1328,13 +1328,13 @@ func (h *HostPolicyHandler) AddAllowlist(c *fiber.Ctx) error {
 	}
 	// A host whose objects cannot match scopes would leave the entry out
 	// (fail closed); refuse it here so the dashboard says so at once.
-	if scoped && !h.agentHasFirewallFeature(c.UserContext(), projectID, agentID, hostpolicy.AllowlistFeaturePorts) {
+	if scoped && !h.agentHasFirewallFeature(c.Context(), projectID, agentID, hostpolicy.AllowlistFeaturePorts) {
 		return c.Status(fiber.StatusConflict).JSON(fiber.Map{
 			"error": "The host agent has not reported support for port-scoped allowlist entries. Update the host agent together with its eBPF objects, or add the entry for every port.",
 			"code":  "ALLOWLIST_PORTS_UNSUPPORTED",
 		})
 	}
-	s, stateErr := h.readState(c.UserContext(), agentID)
+	s, stateErr := h.readState(c.Context(), agentID)
 	if stateErr != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "desired state unavailable", "code": "STATE_UNAVAILABLE"})
 	}
@@ -1342,7 +1342,7 @@ func (h *HostPolicyHandler) AddAllowlist(c *fiber.Ctx) error {
 	if err != nil {
 		return ipListError(c, "allowlist", err)
 	}
-	warnings, err := h.writeState(c.UserContext(), agentID, projectID, s)
+	warnings, err := h.writeState(c.Context(), agentID, projectID, s)
 	if err != nil {
 		return desiredStateWriteError(c, err)
 	}
@@ -1351,7 +1351,7 @@ func (h *HostPolicyHandler) AddAllowlist(c *fiber.Ctx) error {
 	for _, e := range entries {
 		addedAlIPs = append(addedAlIPs, e.IP)
 	}
-	_ = h.Repo.Audit.Log(c.UserContext(), repository.AuditEvent{
+	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
 		ProjectID: projectID, ActorUserID: alAddUserID,
 		Action: repository.AuditFirewallAllowlistAdded, TargetType: "agent", TargetID: agentID,
 		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
@@ -1438,7 +1438,7 @@ func auditPorts(ports []hostpolicy.PortScope) []string {
 // DeleteAllowlist removes IP entries from the desired allowlist and pushes to agent.
 //
 //	DELETE /api/ebpf/allowlist
-func (h *HostPolicyHandler) DeleteAllowlist(c *fiber.Ctx) error {
+func (h *HostPolicyHandler) DeleteAllowlist(c fiber.Ctx) error {
 	agentID, projectID, err := h.resolveAgentAndProject(c)
 	if err != nil {
 		return err
@@ -1451,12 +1451,12 @@ func (h *HostPolicyHandler) DeleteAllowlist(c *fiber.Ctx) error {
 	if err := json.Unmarshal(c.Body(), &req); err != nil || len(req.Entries) == 0 {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "entries required"})
 	}
-	s, stateErr := h.readState(c.UserContext(), agentID)
+	s, stateErr := h.readState(c.Context(), agentID)
 	if stateErr != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "desired state unavailable", "code": "STATE_UNAVAILABLE"})
 	}
 	removeAllowlist(s, entryIPs(req.Entries))
-	warnings, err := h.writeState(c.UserContext(), agentID, projectID, s)
+	warnings, err := h.writeState(c.Context(), agentID, projectID, s)
 	if err != nil {
 		return desiredStateWriteError(c, err)
 	}
@@ -1470,7 +1470,7 @@ func (h *HostPolicyHandler) DeleteAllowlist(c *fiber.Ctx) error {
 	for _, e := range req.Entries {
 		removedAlIPs = append(removedAlIPs, e.IP)
 	}
-	_ = h.Repo.Audit.Log(c.UserContext(), repository.AuditEvent{
+	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
 		ProjectID: projectID, ActorUserID: alDelUserID,
 		Action: repository.AuditFirewallAllowlistRemoved, TargetType: "agent", TargetID: agentID,
 		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
@@ -1484,12 +1484,12 @@ func (h *HostPolicyHandler) DeleteAllowlist(c *fiber.Ctx) error {
 // ListGeoBlocked returns the geo-blocked countries from the desired state.
 //
 //	GET /api/ebpf/geo/blocked
-func (h *HostPolicyHandler) ListGeoBlocked(c *fiber.Ctx) error {
+func (h *HostPolicyHandler) ListGeoBlocked(c fiber.Ctx) error {
 	agentID, err := h.resolveAgentID(c)
 	if err != nil {
 		return err
 	}
-	s, stateErr := h.readState(c.UserContext(), agentID)
+	s, stateErr := h.readState(c.Context(), agentID)
 	if stateErr != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "desired state unavailable", "code": "STATE_UNAVAILABLE"})
 	}
@@ -1508,7 +1508,7 @@ func (h *HostPolicyHandler) ListGeoBlocked(c *fiber.Ctx) error {
 		"countries": s.GeoBlocked, "count": len(s.GeoBlocked),
 		"mode": mode, "allowed_countries": allowed,
 		"allow_acknowledged": mode == hostpolicy.GeoModeAllow && s.GeoAllowAcknowledged,
-		"allow_supported":    h.agentHasFirewallFeature(c.UserContext(), c.Params("id"), agentID, hostpolicy.GeoFeatureAllow),
+		"allow_supported":    h.agentHasFirewallFeature(c.Context(), c.Params("id"), agentID, hostpolicy.GeoFeatureAllow),
 	})
 }
 
@@ -1731,7 +1731,7 @@ func (h *HostPolicyHandler) agentFirewallFeatures(ctx context.Context, projectID
 // UpdateGeoBlocked changes the geo countries and mode and pushes to agent.
 //
 //	PUT /api/projects/:id/host/geo/blocked
-func (h *HostPolicyHandler) UpdateGeoBlocked(c *fiber.Ctx) error {
+func (h *HostPolicyHandler) UpdateGeoBlocked(c fiber.Ctx) error {
 	agentID, projectID, err := h.resolveAgentAndProject(c)
 	if err != nil {
 		return err
@@ -1740,7 +1740,7 @@ func (h *HostPolicyHandler) UpdateGeoBlocked(c *fiber.Ctx) error {
 	if err := json.Unmarshal(c.Body(), &req); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid body", "code": "BAD_REQUEST"})
 	}
-	s, stateErr := h.readState(c.UserContext(), agentID)
+	s, stateErr := h.readState(c.Context(), agentID)
 	if stateErr != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "desired state unavailable", "code": "STATE_UNAVAILABLE"})
 	}
@@ -1751,7 +1751,7 @@ func (h *HostPolicyHandler) UpdateGeoBlocked(c *fiber.Ctx) error {
 	// A host agent older than allow mode would ignore the allowed countries
 	// (fail open) and report the policy as applied; one without a GeoIP
 	// dataset would refuse it. Only switch hosts that reported support.
-	if change.switchedToAllow && !h.agentHasFirewallFeature(c.UserContext(), projectID, agentID, hostpolicy.GeoFeatureAllow) {
+	if change.switchedToAllow && !h.agentHasFirewallFeature(c.Context(), projectID, agentID, hostpolicy.GeoFeatureAllow) {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"error": "The host agent has not reported geo allow mode support. Update the host agent and its eBPF objects together, and install the GeoIP country database (security data geoip-country).",
 			"code":  "GEO_ALLOW_UNSUPPORTED",
@@ -1763,7 +1763,7 @@ func (h *HostPolicyHandler) UpdateGeoBlocked(c *fiber.Ctx) error {
 		}
 	}
 
-	warnings, err := h.writeState(c.UserContext(), agentID, projectID, s)
+	warnings, err := h.writeState(c.Context(), agentID, projectID, s)
 	if err != nil {
 		return desiredStateWriteError(c, err)
 	}
@@ -1779,7 +1779,7 @@ func (h *HostPolicyHandler) UpdateGeoBlocked(c *fiber.Ctx) error {
 	for _, c2 := range req.AllowedCountries {
 		allowedCodes = append(allowedCodes, c2.Code)
 	}
-	_ = h.Repo.Audit.Log(c.UserContext(), repository.AuditEvent{
+	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
 		ProjectID: projectID, ActorUserID: geoUserID,
 		Action: repository.AuditFirewallGeoUpdated, TargetType: "agent", TargetID: agentID,
 		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
@@ -1827,7 +1827,7 @@ func (h *HostPolicyHandler) geoRequesterOutside(ip string, s *ebpfDesiredState) 
 // GetTraceStatus returns the latest trace status from status snapshot.
 //
 //	GET /api/ebpf/trace/status
-func (h *HostPolicyHandler) GetTraceStatus(c *fiber.Ctx) error {
+func (h *HostPolicyHandler) GetTraceStatus(c fiber.Ctx) error {
 	agentID, err := h.resolveAgentID(c)
 	if err != nil {
 		return err
@@ -1837,19 +1837,19 @@ func (h *HostPolicyHandler) GetTraceStatus(c *fiber.Ctx) error {
 	// Compute agent liveness (same window as GetStatus).
 	const agentLivenessWindow = 90 * time.Second
 	agentOnline := false
-	agent, agentErr := h.Repo.EBPF.GetAgentByID(c.UserContext(), agentID)
+	agent, agentErr := h.Repo.EBPF.GetAgentByID(c.Context(), agentID)
 	if agentErr == nil && agent != nil && agent.LastSeen != nil {
 		agentOnline = time.Since(*agent.LastSeen) <= agentLivenessWindow
 	}
 	if !agentOnline {
-		if hostLastSeen, err := h.Repo.Host.GetAgentHostLastSeen(c.UserContext(), agentID); err == nil && hostLastSeen != nil {
+		if hostLastSeen, err := h.Repo.Host.GetAgentHostLastSeen(c.Context(), agentID); err == nil && hostLastSeen != nil {
 			if time.Since(*hostLastSeen) <= agentLivenessWindow {
 				agentOnline = true
 			}
 		}
 	}
 
-	payload, _, err := h.Repo.EBPF.LatestStatus(c.UserContext(), agentID)
+	payload, _, err := h.Repo.EBPF.LatestStatus(c.Context(), agentID)
 	if err != nil {
 		resp := fiber.Map{"running": false, "agent_online": agentOnline, "never_reported": true}
 		if agentErr == nil && agent != nil {
@@ -1889,7 +1889,7 @@ func (h *HostPolicyHandler) GetTraceStatus(c *fiber.Ctx) error {
 // capped at 1000.
 //
 //	GET /api/projects/:id/host/trace/events?agent_id=<uuid>&limit=500
-func (h *HostPolicyHandler) GetTraceEvents(c *fiber.Ctx) error {
+func (h *HostPolicyHandler) GetTraceEvents(c fiber.Ctx) error {
 	agentID, err := h.resolveAgentID(c)
 	if err != nil {
 		return err
@@ -1903,7 +1903,7 @@ func (h *HostPolicyHandler) GetTraceEvents(c *fiber.Ctx) error {
 	if sinceMinutes > 0 {
 		since := time.Now().Add(-time.Duration(sinceMinutes) * time.Minute)
 		// Pass minSeverity so DB filters in-DB rather than over-fetching.
-		events, err = h.Repo.EBPF.RecentTraceEventsSince(c.UserContext(), agentID, since, limit, minSeverity)
+		events, err = h.Repo.EBPF.RecentTraceEventsSince(c.Context(), agentID, since, limit, minSeverity)
 	} else {
 		// No time window — fetch more rows so in-memory severity filter has candidates.
 		fetchLimit := limit
@@ -1913,7 +1913,7 @@ func (h *HostPolicyHandler) GetTraceEvents(c *fiber.Ctx) error {
 				fetchLimit = 5000
 			}
 		}
-		events, err = h.Repo.EBPF.RecentTraceEvents(c.UserContext(), agentID, fetchLimit)
+		events, err = h.Repo.EBPF.RecentTraceEvents(c.Context(), agentID, fetchLimit)
 	}
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
@@ -1945,14 +1945,14 @@ func (h *HostPolicyHandler) GetTraceEvents(c *fiber.Ctx) error {
 // ?limit= defaults to 500 and is capped at 1000.
 //
 //	GET /api/projects/:id/host/trace/events/:category?agent_id=<uuid>&limit=500
-func (h *HostPolicyHandler) GetTraceEventsByCategory(c *fiber.Ctx) error {
+func (h *HostPolicyHandler) GetTraceEventsByCategory(c fiber.Ctx) error {
 	agentID, err := h.resolveAgentID(c)
 	if err != nil {
 		return err
 	}
 	category := c.Params("category")
 	limit := boundedLimit(c, 500)
-	events, err := h.Repo.EBPF.RecentTraceEventsByCategory(c.UserContext(), agentID, category, limit)
+	events, err := h.Repo.EBPF.RecentTraceEventsByCategory(c.Context(), agentID, category, limit)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
 	}
@@ -1965,13 +1965,13 @@ func (h *HostPolicyHandler) GetTraceEventsByCategory(c *fiber.Ctx) error {
 // GetTraceStats returns latest trace stats.
 //
 //	GET /api/ebpf/trace/stats?agent_id=<uuid>
-func (h *HostPolicyHandler) GetTraceStats(c *fiber.Ctx) error {
+func (h *HostPolicyHandler) GetTraceStats(c fiber.Ctx) error {
 	agentID, err := h.resolveAgentID(c)
 	if err != nil {
 		return err
 	}
 	requestLiveStatus(h.GRPCSrv, c.Params("id"), agentID)
-	payload, _, err := h.Repo.EBPF.LatestTraceStats(c.UserContext(), agentID)
+	payload, _, err := h.Repo.EBPF.LatestTraceStats(c.Context(), agentID)
 	if err != nil {
 		return c.JSON(fiber.Map{})
 	}
@@ -1982,7 +1982,7 @@ func (h *HostPolicyHandler) GetTraceStats(c *fiber.Ctx) error {
 // control plane stored as is. An agent that never reported has no row value
 // (NULL, a nil payload without an error), which used to go out as an empty
 // body with a JSON content type; it and a stored JSON null answer {}.
-func sendStoredJSONObject(c *fiber.Ctx, payload []byte) error {
+func sendStoredJSONObject(c fiber.Ctx, payload []byte) error {
 	trimmed := bytes.TrimSpace(payload)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return c.JSON(fiber.Map{})
@@ -1995,12 +1995,12 @@ func sendStoredJSONObject(c *fiber.Ctx, payload []byte) error {
 // Falls back to sensible defaults if never configured.
 //
 //	GET /api/ebpf/trace/config
-func (h *HostPolicyHandler) GetTraceConfig(c *fiber.Ctx) error {
+func (h *HostPolicyHandler) GetTraceConfig(c fiber.Ctx) error {
 	agentID, err := h.resolveAgentID(c)
 	if err != nil {
 		return err
 	}
-	s, stateErr := h.readState(c.UserContext(), agentID)
+	s, stateErr := h.readState(c.Context(), agentID)
 	if stateErr != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "desired state unavailable", "code": "STATE_UNAVAILABLE"})
 	}
@@ -2018,7 +2018,7 @@ func (h *HostPolicyHandler) GetTraceConfig(c *fiber.Ctx) error {
 // PutTraceConfig updates the trace config in the desired state and pushes to agent.
 //
 //	PUT /api/ebpf/trace/config
-func (h *HostPolicyHandler) PutTraceConfig(c *fiber.Ctx) error {
+func (h *HostPolicyHandler) PutTraceConfig(c fiber.Ctx) error {
 	agentID, projectID, err := h.resolveAgentAndProject(c)
 	if err != nil {
 		return err
@@ -2027,7 +2027,7 @@ func (h *HostPolicyHandler) PutTraceConfig(c *fiber.Ctx) error {
 	if err := json.Unmarshal(c.Body(), &cfg); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid trace config body", "code": "BAD_REQUEST"})
 	}
-	s, stateErr := h.readState(c.UserContext(), agentID)
+	s, stateErr := h.readState(c.Context(), agentID)
 	if stateErr != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "desired state unavailable", "code": "STATE_UNAVAILABLE"})
 	}
@@ -2035,11 +2035,11 @@ func (h *HostPolicyHandler) PutTraceConfig(c *fiber.Ctx) error {
 		return invalidInput(c, "BAD_REQUEST", err)
 	}
 	s.TraceConfig = &cfg
-	if _, err := h.writeState(c.UserContext(), agentID, projectID, s); err != nil {
+	if _, err := h.writeState(c.Context(), agentID, projectID, s); err != nil {
 		return desiredStateWriteError(c, err)
 	}
 	tcUserID, _ := c.Locals("user_id").(string)
-	_ = h.Repo.Audit.Log(c.UserContext(), repository.AuditEvent{
+	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
 		ProjectID: projectID, ActorUserID: tcUserID,
 		Action: repository.AuditTraceConfigUpdated, TargetType: "agent", TargetID: agentID,
 		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
@@ -2054,7 +2054,7 @@ func (h *HostPolicyHandler) PutTraceConfig(c *fiber.Ctx) error {
 // to 500 and is capped at 1000.
 //
 //	GET /api/projects/:id/host/trace/enforcement?agent_id=<uuid>&limit=500
-func (h *HostPolicyHandler) GetEnforcementLog(c *fiber.Ctx) error {
+func (h *HostPolicyHandler) GetEnforcementLog(c fiber.Ctx) error {
 	agentID, err := h.resolveAgentID(c)
 	if err != nil {
 		return err
@@ -2065,9 +2065,9 @@ func (h *HostPolicyHandler) GetEnforcementLog(c *fiber.Ctx) error {
 	var entries []repository.EnforcementLogRow
 	if sinceMinutes > 0 {
 		since := time.Now().Add(-time.Duration(sinceMinutes) * time.Minute)
-		entries, err = h.Repo.EBPF.RecentEnforcementLogSince(c.UserContext(), agentID, since, limit)
+		entries, err = h.Repo.EBPF.RecentEnforcementLogSince(c.Context(), agentID, since, limit)
 	} else {
-		entries, err = h.Repo.EBPF.RecentEnforcementLog(c.UserContext(), agentID, limit)
+		entries, err = h.Repo.EBPF.RecentEnforcementLog(c.Context(), agentID, limit)
 	}
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
@@ -2083,7 +2083,7 @@ func (h *HostPolicyHandler) GetEnforcementLog(c *fiber.Ctx) error {
 // GetTraceTypes returns the static list of all trace event types.
 //
 //	GET /api/ebpf/trace/types
-func (h *HostPolicyHandler) GetTraceTypes(c *fiber.Ctx) error {
+func (h *HostPolicyHandler) GetTraceTypes(c fiber.Ctx) error {
 	type eventTypeInfo struct {
 		ID          uint32 `json:"id"`
 		Name        string `json:"name"`
@@ -2138,7 +2138,7 @@ func (h *HostPolicyHandler) GetTraceTypes(c *fiber.Ctx) error {
 // ListPolicies returns the stored policies of the agent.
 //
 //	GET /api/ebpf/trace/policies
-func (h *HostPolicyHandler) ListPolicies(c *fiber.Ctx) error {
+func (h *HostPolicyHandler) ListPolicies(c fiber.Ctx) error {
 	agentID, err := h.resolveAgentID(c)
 	if err != nil {
 		return err
@@ -2146,7 +2146,7 @@ func (h *HostPolicyHandler) ListPolicies(c *fiber.Ctx) error {
 
 	// The stored copies; agents get changes over gRPC (pushPoliciesAfterChange)
 	// and report hit counts with their telemetry.
-	rows, err := h.Repo.EBPF.ListTracePoliciesByAgent(c.UserContext(), agentID)
+	rows, err := h.Repo.EBPF.ListTracePoliciesByAgent(c.Context(), agentID)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
 	}
@@ -2172,7 +2172,7 @@ func refuseBlockAction(p hostpolicy.EnforcementPolicy) error {
 // the agent's policies over gRPC.
 //
 //	POST /api/ebpf/trace/policies
-func (h *HostPolicyHandler) CreatePolicy(c *fiber.Ctx) error {
+func (h *HostPolicyHandler) CreatePolicy(c fiber.Ctx) error {
 	agentID, projectID, err := h.resolveAgentAndProject(c)
 	if err != nil {
 		return err
@@ -2203,14 +2203,14 @@ func (h *HostPolicyHandler) CreatePolicy(c *fiber.Ctx) error {
 	// same id or overwrites another policy (migration 000101).
 	pol.CreatedAt = time.Now().UTC().Format(time.RFC3339)
 	pol.UpdatedAt = pol.CreatedAt
-	_, nextID, perr := h.Repo.EBPF.CreateTracePolicy(c.UserContext(), policyToRow(agentID, &pol))
+	_, nextID, perr := h.Repo.EBPF.CreateTracePolicy(c.Context(), policyToRow(agentID, &pol))
 	if perr != nil {
 		log.Printf("[trace policy] create failed agent=%s: %v", agentID, perr)
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to save policy"})
 	}
 	pol.ID = clampUint32(nextID)
 	log.Printf("[trace policy] policy %q saved (id=%d)", pol.Name, pol.ID)
-	_ = h.Repo.Audit.Log(c.UserContext(), repository.AuditEvent{
+	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
 		ProjectID: projectID, ActorUserID: createPolicyUserID,
 		Action: repository.AuditTracePolicyCreated, TargetType: "trace_policy", TargetID: agentID, TargetName: pol.Name,
 		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
@@ -2223,7 +2223,7 @@ func (h *HostPolicyHandler) CreatePolicy(c *fiber.Ctx) error {
 // GetPolicy returns one stored policy.
 //
 //	GET /api/ebpf/trace/policies/:id
-func (h *HostPolicyHandler) GetPolicy(c *fiber.Ctx) error {
+func (h *HostPolicyHandler) GetPolicy(c fiber.Ctx) error {
 	policyID := c.Params("policyId")
 	agentID, err := h.resolveAgentID(c)
 	if err != nil {
@@ -2233,7 +2233,7 @@ func (h *HostPolicyHandler) GetPolicy(c *fiber.Ctx) error {
 	if !ok {
 		return invalidPolicyID(c)
 	}
-	rows, rerr := h.Repo.EBPF.ListTracePoliciesByAgent(c.UserContext(), agentID)
+	rows, rerr := h.Repo.EBPF.ListTracePoliciesByAgent(c.Context(), agentID)
 	if rerr != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
 	}
@@ -2249,7 +2249,7 @@ func (h *HostPolicyHandler) GetPolicy(c *fiber.Ctx) error {
 // the agent's policies over gRPC.
 //
 //	PUT /api/projects/:id/ebpf/trace/policies/:policyId
-func (h *HostPolicyHandler) UpdatePolicy(c *fiber.Ctx) error {
+func (h *HostPolicyHandler) UpdatePolicy(c fiber.Ctx) error {
 	policyID := c.Params("policyId")
 	agentID, projectID, err := h.resolveAgentAndProject(c)
 	if err != nil {
@@ -2273,7 +2273,7 @@ func (h *HostPolicyHandler) UpdatePolicy(c *fiber.Ctx) error {
 	pol := requestedPolicy
 	// The upsert below inserts when no row matches, so an update of a
 	// policy the agent never had must stop here rather than create it.
-	rows, lerr := h.Repo.EBPF.ListTracePoliciesByAgent(c.UserContext(), agentID)
+	rows, lerr := h.Repo.EBPF.ListTracePoliciesByAgent(c.Context(), agentID)
 	if lerr != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to update policy"})
 	}
@@ -2288,11 +2288,11 @@ func (h *HostPolicyHandler) UpdatePolicy(c *fiber.Ctx) error {
 		hostpolicy.DefaultCommMatchMode(&pol, existingCommMatchMode(rows, pid))
 	}
 	row := policyToRow(agentID, &pol)
-	if _, perr := h.Repo.EBPF.UpsertTracePolicy(c.UserContext(), row); perr != nil {
+	if _, perr := h.Repo.EBPF.UpsertTracePolicy(c.Context(), row); perr != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to update policy"})
 	}
 	log.Printf("[trace policy] policy %d updated", pid)
-	_ = h.Repo.Audit.Log(c.UserContext(), repository.AuditEvent{
+	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
 		ProjectID: projectID, ActorUserID: updatePolicyUserID,
 		Action: repository.AuditTracePolicyUpdated, TargetType: "trace_policy", TargetID: agentID, TargetName: pol.Name,
 		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
@@ -2301,7 +2301,7 @@ func (h *HostPolicyHandler) UpdatePolicy(c *fiber.Ctx) error {
 	h.pushPoliciesAfterChange(agentID)
 	// Answer the stored row, as GetPolicy does: the request body has no
 	// created_at, hit count or the fields the upsert keeps.
-	if stored, serr := h.Repo.EBPF.ListTracePoliciesByAgent(c.UserContext(), agentID); serr == nil {
+	if stored, serr := h.Repo.EBPF.ListTracePoliciesByAgent(c.Context(), agentID); serr == nil {
 		if row := findStoredPolicy(stored, pid); row != nil {
 			return c.JSON(rowToPolicy(row))
 		}
@@ -2313,7 +2313,7 @@ func (h *HostPolicyHandler) UpdatePolicy(c *fiber.Ctx) error {
 // gRPC.
 //
 //	DELETE /api/projects/:id/ebpf/trace/policies/:policyId
-func (h *HostPolicyHandler) DeletePolicy(c *fiber.Ctx) error {
+func (h *HostPolicyHandler) DeletePolicy(c fiber.Ctx) error {
 	policyID := c.Params("policyId")
 	agentID, projectID, err := h.resolveAgentAndProject(c)
 	if err != nil {
@@ -2324,18 +2324,18 @@ func (h *HostPolicyHandler) DeletePolicy(c *fiber.Ctx) error {
 		return invalidPolicyID(c)
 	}
 	deletePolicyUserID, _ := c.Locals("user_id").(string)
-	rows, lerr := h.Repo.EBPF.ListTracePoliciesByAgent(c.UserContext(), agentID)
+	rows, lerr := h.Repo.EBPF.ListTracePoliciesByAgent(c.Context(), agentID)
 	if lerr != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to delete policy"})
 	}
 	if !hasStoredPolicy(rows, pid) {
 		return policyNotFound(c)
 	}
-	if derr := h.Repo.EBPF.DeleteTracePolicyByPolicyID(c.UserContext(), agentID, pid); derr != nil {
+	if derr := h.Repo.EBPF.DeleteTracePolicyByPolicyID(c.Context(), agentID, pid); derr != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to delete policy"})
 	}
 	log.Printf("[trace policy] policy %d deleted", pid)
-	_ = h.Repo.Audit.Log(c.UserContext(), repository.AuditEvent{
+	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
 		ProjectID: projectID, ActorUserID: deletePolicyUserID,
 		Action: repository.AuditTracePolicyDeleted, TargetType: "trace_policy", TargetID: agentID,
 		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
@@ -2390,11 +2390,11 @@ func parsePolicyID(s string) (int, bool) {
 	return int(n), true
 }
 
-func invalidPolicyID(c *fiber.Ctx) error {
+func invalidPolicyID(c fiber.Ctx) error {
 	return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid policy id", "code": "INVALID_POLICY_ID"})
 }
 
-func policyNotFound(c *fiber.Ctx) error {
+func policyNotFound(c fiber.Ctx) error {
 	return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "policy not found", "code": "NOT_FOUND"})
 }
 
@@ -2439,7 +2439,7 @@ func rowToPolicy(row *repository.TracePolicyRow) *hostpolicy.EnforcementPolicy {
 // cleared_at lets the dashboard hide those.
 //
 //	DELETE /api/ebpf/trace/enforcement-log
-func (h *HostPolicyHandler) ClearEnforcementLog(c *fiber.Ctx) error {
+func (h *HostPolicyHandler) ClearEnforcementLog(c fiber.Ctx) error {
 	agentID, projectID, err := h.resolveAgentAndProject(c)
 	if err != nil {
 		return err
@@ -2450,11 +2450,11 @@ func (h *HostPolicyHandler) ClearEnforcementLog(c *fiber.Ctx) error {
 	clearedAt := time.Now().UTC()
 
 	// Delete + VACUUM the DB rows.
-	if err := h.Repo.EBPF.ClearEnforcementLog(c.UserContext(), agentID); err != nil {
+	if err := h.Repo.EBPF.ClearEnforcementLog(c.Context(), agentID); err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
 	}
 	clearUserID, _ := c.Locals("user_id").(string)
-	_ = h.Repo.Audit.Log(c.UserContext(), repository.AuditEvent{
+	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
 		ProjectID: projectID, ActorUserID: clearUserID,
 		Action: repository.AuditFirewallLogCleared, TargetType: "agent", TargetID: agentID,
 		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
@@ -2468,12 +2468,12 @@ func (h *HostPolicyHandler) ClearEnforcementLog(c *fiber.Ctx) error {
 // ListPortPolicies returns port policies from the desired state.
 //
 //	GET /api/ebpf/port-policies?agent_id=<uuid>
-func (h *HostPolicyHandler) ListPortPolicies(c *fiber.Ctx) error {
+func (h *HostPolicyHandler) ListPortPolicies(c fiber.Ctx) error {
 	agentID, err := h.resolveAgentID(c)
 	if err != nil {
 		return err
 	}
-	s, stateErr := h.readState(c.UserContext(), agentID)
+	s, stateErr := h.readState(c.Context(), agentID)
 	if stateErr != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "desired state unavailable", "code": "STATE_UNAVAILABLE"})
 	}
@@ -2494,7 +2494,7 @@ func (h *HostPolicyHandler) ListPortPolicies(c *fiber.Ctx) error {
 // AddPortPolicy adds a port policy to the desired state and pushes to agent.
 //
 //	POST /api/ebpf/port-policies
-func (h *HostPolicyHandler) AddPortPolicy(c *fiber.Ctx) error {
+func (h *HostPolicyHandler) AddPortPolicy(c fiber.Ctx) error {
 	agentID, projectID, err := h.resolveAgentAndProject(c)
 	if err != nil {
 		return err
@@ -2527,12 +2527,12 @@ func (h *HostPolicyHandler) AddPortPolicy(c *fiber.Ctx) error {
 		}
 		policies[i] = hostpolicy.CanonicalPortPolicy(p)
 	}
-	s, stateErr := h.readState(c.UserContext(), agentID)
+	s, stateErr := h.readState(c.Context(), agentID)
 	if stateErr != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "desired state unavailable", "code": "STATE_UNAVAILABLE"})
 	}
 	addPortPolicies(s, policies)
-	warnings, err := h.writeState(c.UserContext(), agentID, projectID, s)
+	warnings, err := h.writeState(c.Context(), agentID, projectID, s)
 	if err != nil {
 		return desiredStateWriteError(c, err)
 	}
@@ -2541,7 +2541,7 @@ func (h *HostPolicyHandler) AddPortPolicy(c *fiber.Ctx) error {
 	for _, p := range policies {
 		ports = append(ports, map[string]any{"port": p.Port, "proto": p.Proto, "direction": p.Direction})
 	}
-	_ = h.Repo.Audit.Log(c.UserContext(), repository.AuditEvent{
+	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
 		ProjectID: projectID, ActorUserID: ppUserID,
 		Action: repository.AuditFirewallPortPolicyAdded, TargetType: "agent", TargetID: agentID,
 		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
@@ -2553,7 +2553,7 @@ func (h *HostPolicyHandler) AddPortPolicy(c *fiber.Ctx) error {
 // DeletePortPolicy removes a port policy from the desired state and pushes to agent.
 //
 //	DELETE /api/ebpf/port-policies
-func (h *HostPolicyHandler) DeletePortPolicy(c *fiber.Ctx) error {
+func (h *HostPolicyHandler) DeletePortPolicy(c fiber.Ctx) error {
 	agentID, projectID, err := h.resolveAgentAndProject(c)
 	if err != nil {
 		return err
@@ -2575,17 +2575,17 @@ func (h *HostPolicyHandler) DeletePortPolicy(c *fiber.Ctx) error {
 		req.Proto = c.Query("proto")
 		req.Direction = c.Query("direction")
 	}
-	s, stateErr := h.readState(c.UserContext(), agentID)
+	s, stateErr := h.readState(c.Context(), agentID)
 	if stateErr != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "desired state unavailable", "code": "STATE_UNAVAILABLE"})
 	}
 	removePortPolicies(s, []hostpolicy.PortPolicyAPI{{Port: req.Port, Proto: req.Proto, Direction: req.Direction}})
-	warnings, err := h.writeState(c.UserContext(), agentID, projectID, s)
+	warnings, err := h.writeState(c.Context(), agentID, projectID, s)
 	if err != nil {
 		return desiredStateWriteError(c, err)
 	}
 	ppDelUserID, _ := c.Locals("user_id").(string)
-	_ = h.Repo.Audit.Log(c.UserContext(), repository.AuditEvent{
+	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
 		ProjectID: projectID, ActorUserID: ppDelUserID,
 		Action: repository.AuditFirewallPortPolicyRemoved, TargetType: "agent", TargetID: agentID,
 		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
@@ -2597,12 +2597,12 @@ func (h *HostPolicyHandler) DeletePortPolicy(c *fiber.Ctx) error {
 // GetPortPolicyConfig returns port policy config from the desired state.
 //
 //	GET /api/ebpf/port-policies/config
-func (h *HostPolicyHandler) GetPortPolicyConfig(c *fiber.Ctx) error {
+func (h *HostPolicyHandler) GetPortPolicyConfig(c fiber.Ctx) error {
 	agentID, err := h.resolveAgentID(c)
 	if err != nil {
 		return err
 	}
-	s, stateErr := h.readState(c.UserContext(), agentID)
+	s, stateErr := h.readState(c.Context(), agentID)
 	if stateErr != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "desired state unavailable", "code": "STATE_UNAVAILABLE"})
 	}
@@ -2616,7 +2616,7 @@ func (h *HostPolicyHandler) GetPortPolicyConfig(c *fiber.Ctx) error {
 // pushes to agent.
 //
 //	PUT /api/ebpf/port-policies/config
-func (h *HostPolicyHandler) UpdatePortPolicyConfig(c *fiber.Ctx) error {
+func (h *HostPolicyHandler) UpdatePortPolicyConfig(c fiber.Ctx) error {
 	agentID, projectID, err := h.resolveAgentAndProject(c)
 	if err != nil {
 		return err
@@ -2625,17 +2625,17 @@ func (h *HostPolicyHandler) UpdatePortPolicyConfig(c *fiber.Ctx) error {
 	if err := json.Unmarshal(c.Body(), &cfg); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid config body", "code": "BAD_REQUEST"})
 	}
-	s, stateErr := h.readState(c.UserContext(), agentID)
+	s, stateErr := h.readState(c.Context(), agentID)
 	if stateErr != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "desired state unavailable", "code": "STATE_UNAVAILABLE"})
 	}
 	s.PortPolicyConfig = &cfg
-	warnings, err := h.writeState(c.UserContext(), agentID, projectID, s)
+	warnings, err := h.writeState(c.Context(), agentID, projectID, s)
 	if err != nil {
 		return desiredStateWriteError(c, err)
 	}
 	ppCfgUserID, _ := c.Locals("user_id").(string)
-	_ = h.Repo.Audit.Log(c.UserContext(), repository.AuditEvent{
+	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
 		ProjectID: projectID, ActorUserID: ppCfgUserID,
 		Action: repository.AuditFirewallPortCfgUpdated, TargetType: "agent", TargetID: agentID,
 		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
@@ -2650,12 +2650,12 @@ func (h *HostPolicyHandler) UpdatePortPolicyConfig(c *fiber.Ctx) error {
 // desired state (expired entries hidden; see desiredListPage).
 //
 //	GET /api/projects/:id/host/egress-blocklist?agent_id=<uuid>&limit=&offset=
-func (h *HostPolicyHandler) ListEgressBlocklist(c *fiber.Ctx) error {
+func (h *HostPolicyHandler) ListEgressBlocklist(c fiber.Ctx) error {
 	agentID, err := h.resolveAgentID(c)
 	if err != nil {
 		return err
 	}
-	s, stateErr := h.readState(c.UserContext(), agentID)
+	s, stateErr := h.readState(c.Context(), agentID)
 	if stateErr != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "desired state unavailable", "code": "STATE_UNAVAILABLE"})
 	}
@@ -2665,7 +2665,7 @@ func (h *HostPolicyHandler) ListEgressBlocklist(c *fiber.Ctx) error {
 // AddEgressBlocklist adds a single entry to the egress blocklist and pushes to agent.
 //
 //	POST /api/ebpf/egress-blocklist
-func (h *HostPolicyHandler) AddEgressBlocklist(c *fiber.Ctx) error {
+func (h *HostPolicyHandler) AddEgressBlocklist(c fiber.Ctx) error {
 	agentID, projectID, err := h.resolveAgentAndProject(c)
 	if err != nil {
 		return err
@@ -2679,7 +2679,7 @@ func (h *HostPolicyHandler) AddEgressBlocklist(c *fiber.Ctx) error {
 	if err := json.Unmarshal(c.Body(), &req); err != nil || len(req.Entries) == 0 {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "entries required"})
 	}
-	s, stateErr := h.readState(c.UserContext(), agentID)
+	s, stateErr := h.readState(c.Context(), agentID)
 	if stateErr != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "desired state unavailable", "code": "STATE_UNAVAILABLE"})
 	}
@@ -2690,7 +2690,7 @@ func (h *HostPolicyHandler) AddEgressBlocklist(c *fiber.Ctx) error {
 	// IPv6 egress entries need a TC object that filters IPv6: the host
 	// reports it in its status (egress_ipv6_supported); unknown = refused.
 	added, err := addEgressBlocklist(s, entries, time.Now().UTC(), func() bool {
-		return h.agentEgressIPv6Supported(c.UserContext(), agentID)
+		return h.agentEgressIPv6Supported(c.Context(), agentID)
 	})
 	if errors.Is(err, errEgressIPv6Unsupported) {
 		return invalidInput(c, "EGRESS_IPV6_UNSUPPORTED", err)
@@ -2698,12 +2698,12 @@ func (h *HostPolicyHandler) AddEgressBlocklist(c *fiber.Ctx) error {
 	if err != nil {
 		return ipListError(c, "egress blocklist", err)
 	}
-	warnings, err := h.writeState(c.UserContext(), agentID, projectID, s)
+	warnings, err := h.writeState(c.Context(), agentID, projectID, s)
 	if err != nil {
 		return desiredStateWriteError(c, err)
 	}
 	egAddUserID, _ := c.Locals("user_id").(string)
-	_ = h.Repo.Audit.Log(c.UserContext(), repository.AuditEvent{
+	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
 		ProjectID: projectID, ActorUserID: egAddUserID,
 		Action: repository.AuditFirewallEgressAdded, TargetType: "agent", TargetID: agentID,
 		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
@@ -2715,7 +2715,7 @@ func (h *HostPolicyHandler) AddEgressBlocklist(c *fiber.Ctx) error {
 // DeleteEgressBlocklist removes an entry from the egress blocklist and pushes to agent.
 //
 //	DELETE /api/ebpf/egress-blocklist
-func (h *HostPolicyHandler) DeleteEgressBlocklist(c *fiber.Ctx) error {
+func (h *HostPolicyHandler) DeleteEgressBlocklist(c fiber.Ctx) error {
 	agentID, projectID, err := h.resolveAgentAndProject(c)
 	if err != nil {
 		return err
@@ -2728,17 +2728,17 @@ func (h *HostPolicyHandler) DeleteEgressBlocklist(c *fiber.Ctx) error {
 	if err := json.Unmarshal(c.Body(), &req); err != nil || len(req.Entries) == 0 {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "entries required"})
 	}
-	s, stateErr := h.readState(c.UserContext(), agentID)
+	s, stateErr := h.readState(c.Context(), agentID)
 	if stateErr != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "desired state unavailable", "code": "STATE_UNAVAILABLE"})
 	}
 	removed := removeEgressBlocklist(s, entryIPs(req.Entries))
-	warnings, err := h.writeState(c.UserContext(), agentID, projectID, s)
+	warnings, err := h.writeState(c.Context(), agentID, projectID, s)
 	if err != nil {
 		return desiredStateWriteError(c, err)
 	}
 	egDelUserID, _ := c.Locals("user_id").(string)
-	_ = h.Repo.Audit.Log(c.UserContext(), repository.AuditEvent{
+	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
 		ProjectID: projectID, ActorUserID: egDelUserID,
 		Action: repository.AuditFirewallEgressRemoved, TargetType: "agent", TargetID: agentID,
 		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
@@ -2797,14 +2797,14 @@ func hasIPv6Entry(entries []string) bool {
 // Priority: agent_id > host_id > all project agents.
 // agent_id is used when agents are registered via gRPC mTLS (host_id is NULL).
 // host_id  is used when agents are registered via Host Key (host_id is set).
-func (h *HostPolicyHandler) resolveProjectAgentList(c *fiber.Ctx) ([]repository.EBPFAgent, error) {
+func (h *HostPolicyHandler) resolveProjectAgentList(c fiber.Ctx) ([]repository.EBPFAgent, error) {
 	projectID, err := h.resolveProjectID(c)
 	if err != nil {
 		return nil, err
 	}
 
 	if agentID := c.Query("agent_id"); agentID != "" {
-		agent, err := h.Repo.EBPF.GetAgentByID(c.UserContext(), agentID)
+		agent, err := h.Repo.EBPF.GetAgentByID(c.Context(), agentID)
 		if err != nil || agent == nil || agent.ProjectID != projectID {
 			return []repository.EBPFAgent{}, nil
 		}
@@ -2814,7 +2814,7 @@ func (h *HostPolicyHandler) resolveProjectAgentList(c *fiber.Ctx) ([]repository.
 	if hostID := c.Query("host_id"); hostID != "" {
 		// Scoped in SQL rather than filtered afterwards: the predicate belongs
 		// next to the query so a later edit cannot drop it and still look right.
-		agents, err := h.Repo.EBPF.ListNonWAFAgentsByHostInProject(c.UserContext(), hostID, projectID)
+		agents, err := h.Repo.EBPF.ListNonWAFAgentsByHostInProject(c.Context(), hostID, projectID)
 		if err != nil {
 			return nil, err
 		}
@@ -2827,12 +2827,12 @@ func (h *HostPolicyHandler) resolveProjectAgentList(c *fiber.Ctx) ([]repository.
 		return filtered, nil
 	}
 
-	return h.Repo.EBPF.ListAgentsByProject(c.UserContext(), projectID)
+	return h.Repo.EBPF.ListAgentsByProject(c.Context(), projectID)
 }
 
 // resolveProjectAgentIDs returns all non-WAF agent IDs registered for the project,
 // filtered to a specific host when ?host_id= is present.
-func (h *HostPolicyHandler) resolveProjectAgentIDs(c *fiber.Ctx) ([]string, error) {
+func (h *HostPolicyHandler) resolveProjectAgentIDs(c fiber.Ctx) ([]string, error) {
 	agents, err := h.resolveProjectAgentList(c)
 	if err != nil {
 		return nil, err
@@ -2862,7 +2862,7 @@ func severityNameToInt(name string) int {
 // host agents in a project.
 //
 //	GET /api/projects/:id/host/aggregate/status
-func (h *HostPolicyHandler) GetAggregateStatus(c *fiber.Ctx) error {
+func (h *HostPolicyHandler) GetAggregateStatus(c fiber.Ctx) error {
 	agents, err := h.resolveProjectAgentList(c)
 	if err != nil {
 		return err
@@ -2885,7 +2885,7 @@ func (h *HostPolicyHandler) GetAggregateStatus(c *fiber.Ctx) error {
 	for i, a := range agents {
 		agentIDs[i] = a.ID
 	}
-	statusMap, _ := h.Repo.EBPF.BatchLatestStatus(c.UserContext(), agentIDs)
+	statusMap, _ := h.Repo.EBPF.BatchLatestStatus(c.Context(), agentIDs)
 
 	summaries := make([]agentSummary, 0, len(agents))
 	var onlineCount, firewallCount, traceCount, firewallCapCount, traceCapCount int
@@ -2960,12 +2960,12 @@ func (h *HostPolicyHandler) GetAggregateStatus(c *fiber.Ctx) error {
 // GetAggregateMetrics returns metrics summed across all host agents in a project.
 //
 //	GET /api/projects/:id/host/aggregate/metrics
-func (h *HostPolicyHandler) GetAggregateMetrics(c *fiber.Ctx) error {
+func (h *HostPolicyHandler) GetAggregateMetrics(c fiber.Ctx) error {
 	agentIDs, err := h.resolveProjectAgentIDs(c)
 	if err != nil {
 		return err
 	}
-	m, err := h.Repo.EBPF.AggregateMetrics(c.UserContext(), agentIDs)
+	m, err := h.Repo.EBPF.AggregateMetrics(c.Context(), agentIDs)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
 	}
@@ -2979,13 +2979,13 @@ func (h *HostPolicyHandler) GetAggregateMetrics(c *fiber.Ctx) error {
 // GetAggregateFirewallEvents returns merged firewall events from all host agents in a project.
 //
 //	GET /api/projects/:id/host/aggregate/events?limit=N
-func (h *HostPolicyHandler) GetAggregateFirewallEvents(c *fiber.Ctx) error {
+func (h *HostPolicyHandler) GetAggregateFirewallEvents(c fiber.Ctx) error {
 	agentIDs, err := h.resolveProjectAgentIDs(c)
 	if err != nil {
 		return err
 	}
 	limit := boundedLimit(c, 50)
-	events, err := h.Repo.EBPF.RecentEventsMulti(c.UserContext(), agentIDs, limit)
+	events, err := h.Repo.EBPF.RecentEventsMulti(c.Context(), agentIDs, limit)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
 	}
@@ -2998,12 +2998,12 @@ func (h *HostPolicyHandler) GetAggregateFirewallEvents(c *fiber.Ctx) error {
 // GetAggregateTraceStats returns trace stats summed across all host agents in a project.
 //
 //	GET /api/projects/:id/host/aggregate/trace/stats
-func (h *HostPolicyHandler) GetAggregateTraceStats(c *fiber.Ctx) error {
+func (h *HostPolicyHandler) GetAggregateTraceStats(c fiber.Ctx) error {
 	agentIDs, err := h.resolveProjectAgentIDs(c)
 	if err != nil {
 		return err
 	}
-	payload, err := h.Repo.EBPF.AggregateTraceStats(c.UserContext(), agentIDs)
+	payload, err := h.Repo.EBPF.AggregateTraceStats(c.Context(), agentIDs)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
 	}
@@ -3014,14 +3014,14 @@ func (h *HostPolicyHandler) GetAggregateTraceStats(c *fiber.Ctx) error {
 // GetAggregateTraceEvents returns merged trace events from all host agents in a project.
 //
 //	GET /api/projects/:id/host/aggregate/trace/events?limit=N&min_severity=high
-func (h *HostPolicyHandler) GetAggregateTraceEvents(c *fiber.Ctx) error {
+func (h *HostPolicyHandler) GetAggregateTraceEvents(c fiber.Ctx) error {
 	agentIDs, err := h.resolveProjectAgentIDs(c)
 	if err != nil {
 		return err
 	}
 	limit := boundedLimit(c, 50)
 	minSev := severityNameToInt(c.Query("min_severity", "info"))
-	events, err := h.Repo.EBPF.RecentTraceEventsMulti(c.UserContext(), agentIDs, minSev, limit)
+	events, err := h.Repo.EBPF.RecentTraceEventsMulti(c.Context(), agentIDs, minSev, limit)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
 	}
@@ -3035,7 +3035,7 @@ func (h *HostPolicyHandler) GetAggregateTraceEvents(c *fiber.Ctx) error {
 // host agents in the project, with per-reason breakdown and GeoIP enrichment.
 //
 // GET /api/projects/:id/host/firewall/top-ips?limit=20&range=24h
-func (h *HostPolicyHandler) GetFirewallTopIPs(c *fiber.Ctx) error {
+func (h *HostPolicyHandler) GetFirewallTopIPs(c fiber.Ctx) error {
 	agentIDs, err := h.resolveProjectAgentIDs(c)
 	if err != nil {
 		return err
@@ -3049,7 +3049,7 @@ func (h *HostPolicyHandler) GetFirewallTopIPs(c *fiber.Ctx) error {
 
 	analytics := h.firewallAnalytics()
 	analytics.NoteViewed(c.Params("id"))
-	jsonBytes, err := analytics.TopIPs(c.UserContext(), c.Params("id"), agentIDs, window, limit)
+	jsonBytes, err := analytics.TopIPs(c.Context(), c.Params("id"), agentIDs, window, limit)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
 	}
@@ -3060,7 +3060,7 @@ func (h *HostPolicyHandler) GetFirewallTopIPs(c *fiber.Ctx) error {
 // GetFirewallDropsSummary returns total drop counts per reason from the historical event log.
 //
 // GET /api/projects/:id/host/firewall/drops-summary
-func (h *HostPolicyHandler) GetFirewallDropsSummary(c *fiber.Ctx) error {
+func (h *HostPolicyHandler) GetFirewallDropsSummary(c fiber.Ctx) error {
 	agentIDs, err := h.resolveProjectAgentIDs(c)
 	if err != nil {
 		return err
@@ -3068,7 +3068,7 @@ func (h *HostPolicyHandler) GetFirewallDropsSummary(c *fiber.Ctx) error {
 	window := application.ParseFirewallRange(c.Query("range", "all"), time.Now().UTC())
 	var counts map[string]int64
 	if len(agentIDs) > 0 {
-		counts, err = h.Repo.EBPF.FirewallDropsSummaryRange(c.UserContext(), agentIDs, window.SinceTs, 0)
+		counts, err = h.Repo.EBPF.FirewallDropsSummaryRange(c.Context(), agentIDs, window.SinceTs, 0)
 		if err != nil {
 			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to load firewall drop summary"})
 		}
@@ -3081,7 +3081,7 @@ func (h *HostPolicyHandler) GetFirewallDropsSummary(c *fiber.Ctx) error {
 // GetFirewallAnalytics returns executive-level analytics for the firewall dashboard.
 //
 // GET /api/projects/:id/host/firewall/analytics?range=24h&agent_id=xxx&host_id=yyy
-func (h *HostPolicyHandler) GetFirewallAnalytics(c *fiber.Ctx) error {
+func (h *HostPolicyHandler) GetFirewallAnalytics(c fiber.Ctx) error {
 	agents, err := h.resolveProjectAgentList(c)
 	if err != nil {
 		return err
@@ -3091,7 +3091,7 @@ func (h *HostPolicyHandler) GetFirewallAnalytics(c *fiber.Ctx) error {
 	analytics := h.firewallAnalytics()
 	analytics.NoteViewed(c.Params("id"))
 
-	jsonBytes, err := analytics.Analytics(c.UserContext(), c.Params("id"), agents, window)
+	jsonBytes, err := analytics.Analytics(c.Context(), c.Params("id"), agents, window)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to compute analytics"})
 	}
@@ -3100,7 +3100,7 @@ func (h *HostPolicyHandler) GetFirewallAnalytics(c *fiber.Ctx) error {
 	return c.Send(jsonBytes)
 }
 
-func desiredStateWriteError(c *fiber.Ctx, err error) error {
+func desiredStateWriteError(c fiber.Ctx, err error) error {
 	// Lockout guard: 400 with a stable code the Firewall lockout-check
 	// panel keys on, and the guard's own sentence (it names the port or
 	// family to fix) as the message.

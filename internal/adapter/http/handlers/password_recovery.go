@@ -5,7 +5,7 @@ import (
 	"log"
 	"strings"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/auth"
 	"github.com/wafio/wafio-cp-backend/internal/application"
 	"github.com/wafio/wafio-cp-backend/internal/domain"
@@ -37,7 +37,7 @@ type resetPasswordByTokenRequest struct {
 // recoveryActor copies the request's address and user agent: the request
 // part of a forgot-password call is handled after the response, when the
 // fiber context is reused.
-func recoveryActor(c *fiber.Ctx) domain.AuditActor {
+func recoveryActor(c fiber.Ctx) domain.AuditActor {
 	return domain.AuditActor{
 		IP:        strings.Clone(c.IP()),
 		UserAgent: string(c.Request().Header.UserAgent()),
@@ -48,8 +48,8 @@ func recoveryActor(c *fiber.Ctx) domain.AuditActor {
 // (mail server and server.base_url configured). Nothing per account.
 //
 //	GET /api/auth/recovery → {"email_recovery": bool}
-func (h *PasswordRecoveryHandler) RecoveryInfo(c *fiber.Ctx) error {
-	return c.JSON(fiber.Map{"email_recovery": h.Recovery.Available(c.UserContext())})
+func (h *PasswordRecoveryHandler) RecoveryInfo(c fiber.Ctx) error {
+	return c.JSON(fiber.Map{"email_recovery": h.Recovery.Available(c.Context())})
 }
 
 // ForgotPassword queues a reset email for the address and answers the same
@@ -60,10 +60,10 @@ func (h *PasswordRecoveryHandler) RecoveryInfo(c *fiber.Ctx) error {
 // timing).
 //
 //	POST /api/auth/forgot-password {email}
-func (h *PasswordRecoveryHandler) ForgotPassword(c *fiber.Ctx) error {
+func (h *PasswordRecoveryHandler) ForgotPassword(c fiber.Ctx) error {
 	c.Set(fiber.HeaderCacheControl, "no-store")
 	var body forgotPasswordRequest
-	if err := c.BodyParser(&body); err != nil {
+	if err := c.Bind().Body(&body); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid body", "code": "VALIDATION_FAILED"})
 	}
 	// Normalised before the format check: a pasted address with spaces
@@ -81,17 +81,17 @@ func (h *PasswordRecoveryHandler) ForgotPassword(c *fiber.Ctx) error {
 // 2FA stays as it was. No session is returned: the user signs in again.
 //
 //	POST /api/auth/reset-password {token, new_password}
-func (h *PasswordRecoveryHandler) ResetPassword(c *fiber.Ctx) error {
+func (h *PasswordRecoveryHandler) ResetPassword(c fiber.Ctx) error {
 	c.Set(fiber.HeaderCacheControl, "no-store")
 	var body resetPasswordByTokenRequest
-	if err := c.BodyParser(&body); err != nil {
+	if err := c.Bind().Body(&body); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid body", "code": "VALIDATION_FAILED"})
 	}
 	if err := validate.Struct(&body); err != nil {
 		return validationFailed(c, err)
 	}
 	actor := recoveryActor(c)
-	acct, err := h.Recovery.Reset(c.UserContext(), body.Token, body.NewPassword, actor)
+	acct, err := h.Recovery.Reset(c.Context(), body.Token, body.NewPassword, actor)
 	switch {
 	case err == nil:
 	case errors.Is(err, application.ErrPasswordTooShort):
@@ -111,7 +111,7 @@ func (h *PasswordRecoveryHandler) ResetPassword(c *fiber.Ctx) error {
 	}
 	h.UserStates.Invalidate(acct.UserID)
 	if h.LoginAttempts != nil {
-		h.LoginAttempts.Reset(c.UserContext(), acct.Email+"|"+actor.IP)
+		h.LoginAttempts.Reset(c.Context(), acct.Email+"|"+actor.IP)
 	}
 	return c.JSON(fiber.Map{"ok": true})
 }

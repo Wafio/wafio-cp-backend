@@ -5,7 +5,7 @@ import (
 	"net"
 	"net/netip"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/wafio/wafio-cp-backend/internal/config"
 	"github.com/wafio/wafio-cp-backend/internal/domain"
 )
@@ -42,10 +42,10 @@ func clientIPPolicy(cfg *config.Config) *domain.ClientIPPolicy {
 // trusted proxy the handler is a no-op and c.IP() stays the peer.
 func clientIPMiddleware(p *domain.ClientIPPolicy) fiber.Handler {
 	if !p.Enabled() {
-		return func(c *fiber.Ctx) error { return c.Next() }
+		return func(c fiber.Ctx) error { return c.Next() }
 	}
-	return func(c *fiber.Ctx) error {
-		fctx := c.Context()
+	return func(c fiber.Ctx) error {
+		fctx := c.RequestCtx()
 		var peerAddr net.Addr
 		if conn := fctx.Conn(); conn != nil {
 			peerAddr = conn.RemoteAddr()

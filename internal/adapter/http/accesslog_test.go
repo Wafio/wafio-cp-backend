@@ -9,8 +9,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/gofiber/fiber/v2"
-	"github.com/gofiber/fiber/v2/middleware/logger"
+	"github.com/gofiber/fiber/v3"
+	"github.com/gofiber/fiber/v3/middleware/logger"
 )
 
 type syncBuffer struct {
@@ -35,9 +35,9 @@ func (b *syncBuffer) String() string {
 func TestAccessLogMasksInviteTokens(t *testing.T) {
 	const secretToken = "c0ffee1234567890deadbeef"
 	out := &syncBuffer{}
-	app := fiber.New(fiber.Config{DisableStartupMessage: true})
+	app := fiber.New()
 	app.Use(logger.New(accessLogConfig(out)))
-	app.All("/*", func(c *fiber.Ctx) error { return c.SendStatus(fiber.StatusNoContent) })
+	app.All("/*", func(c fiber.Ctx) error { return c.SendStatus(fiber.StatusNoContent) })
 
 	paths := []string{
 		"/api/invite/" + secretToken,
@@ -74,7 +74,7 @@ func TestJWTRejectionLogMasksInviteToken(t *testing.T) {
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 	app := fiber.New()
 	app.Use(RequireJWT(secret, testUsers.states()))
-	app.Post("/api/invite/:token/accept", func(c *fiber.Ctx) error { return c.SendStatus(fiber.StatusOK) })
+	app.Post("/api/invite/:token/accept", func(c fiber.Ctx) error { return c.SendStatus(fiber.StatusOK) })
 	for _, header := range []string{"", "Bearer not-a-jwt"} {
 		req := httptest.NewRequest("POST", "/api/invite/"+secretToken+"/accept", nil)
 		if header != "" {

@@ -5,13 +5,13 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 )
 
 func TestDesiredStateConcurrentWriteReturnsConflict(t *testing.T) {
 	app := fiber.New()
-	app.Put("/state", func(c *fiber.Ctx) error { return desiredStateWriteError(c, repository.ErrDesiredStateConflict) })
+	app.Put("/state", func(c fiber.Ctx) error { return desiredStateWriteError(c, repository.ErrDesiredStateConflict) })
 	response, err := apicontract.TestOperation(t, app, "PUT /api/projects/{id}/host/config", httptest.NewRequest("PUT", "/state", nil))
 	if err != nil {
 		t.Fatal(err)

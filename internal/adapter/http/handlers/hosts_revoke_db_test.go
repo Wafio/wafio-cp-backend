@@ -10,7 +10,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/auth"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 	"github.com/wafio/wafio-cp-backend/internal/testutil/dbfixture"
@@ -69,7 +69,7 @@ func TestHostRevokeAndDeleteDisconnectStreams(t *testing.T) {
 	rec := &hostStreamsRecorder{}
 	h := &HostsHandler{Repo: repo, Streams: rec}
 	app := fiber.New()
-	app.Use(func(c *fiber.Ctx) error { c.Locals(auth.UserIDKey, user); return c.Next() })
+	app.Use(func(c fiber.Ctx) error { c.Locals(auth.UserIDKey, user); return c.Next() })
 	app.Post("/api/projects/:id/hosts/:hostId/revoke", h.Revoke)
 	app.Delete("/api/projects/:id/hosts/:hostId", h.Delete)
 	do := func(method, path string) int {

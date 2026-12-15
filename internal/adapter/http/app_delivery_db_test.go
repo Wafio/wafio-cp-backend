@@ -8,8 +8,9 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/google/uuid"
 
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/handlers"
@@ -603,7 +604,7 @@ func TestDBDeliverySaveIsMeasuredAgainstTheBundleLimit(t *testing.T) {
 	send := func(body string) (int, map[string]any) {
 		req := httptest.NewRequest(http.MethodPut, "/api/projects/"+tf.project+"/apps/"+tf.appID+"/delivery/cache", strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
-		resp, err := app.Test(req, 5000)
+		resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second, FailOnTimeout: true})
 		if err != nil {
 			t.Fatal(err)
 		}

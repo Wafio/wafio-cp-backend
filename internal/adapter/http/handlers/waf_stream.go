@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 )
 
@@ -51,7 +51,7 @@ type wafAgentStatus struct {
 // RequireProjectAccess on the route; the agent query is project-scoped.
 //
 //	GET /api/projects/:id/waf/stream
-func (h *WAFStreamHandler) Stream(c *fiber.Ctx) error {
+func (h *WAFStreamHandler) Stream(c fiber.Ctx) error {
 	userID, _ := c.Locals("user_id").(string)
 	if userID == "" {
 		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "authentication required", "code": "UNAUTHORIZED"})
@@ -61,7 +61,7 @@ func (h *WAFStreamHandler) Stream(c *fiber.Ctx) error {
 		return refuseUnguardedStream(c)
 	}
 	projectID := c.Params("id")
-	ownerID := streamProjectOwner(c.UserContext(), h.Repo, h.ownerOf, projectID)
+	ownerID := streamProjectOwner(c.Context(), h.Repo, h.ownerOf, projectID)
 	if err := h.streams.acquire(projectID, ownerID, userID, wafStreamCaps()); err != nil {
 		return sseStreamLimitResponse(c, err, "WAF agent status", wafStreamsPerOwner)
 	}
@@ -74,7 +74,7 @@ func (h *WAFStreamHandler) Stream(c *fiber.Ctx) error {
 
 	life := newSSELifetime(c)
 
-	c.Context().SetBodyStreamWriter(func(w *bufio.Writer) {
+	c.RequestCtx().SetBodyStreamWriter(func(w *bufio.Writer) {
 		defer h.streams.release(projectID, ownerID, userID)
 		h.streamLoop(w, projectID, watch, life)
 	})

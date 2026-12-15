@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/wafio/wafio-cp-backend/shared/hostpolicy"
 )
 
@@ -18,7 +18,7 @@ import (
 func lockoutResponse(t *testing.T, err error) (int, string, string) {
 	t.Helper()
 	app := fiber.New()
-	app.Put("/state", func(c *fiber.Ctx) error { return desiredStateWriteError(c, err) })
+	app.Put("/state", func(c fiber.Ctx) error { return desiredStateWriteError(c, err) })
 	resp, requestErr := apicontract.TestOperation(t, app, "PUT /api/projects/{id}/host/port-policies/config", httptest.NewRequest("PUT", "/state", nil))
 	if requestErr != nil {
 		t.Fatal(requestErr)
@@ -116,8 +116,8 @@ func TestJSONWithWarnings(t *testing.T) {
 	}
 	app := fiber.New()
 	cfg := hostpolicy.PortPolicyConfigAPI{Enabled: true, DefaultIngress: "allow", DefaultEgress: "deny"}
-	app.Get("/warn", func(c *fiber.Ctx) error { return jsonWithWarnings(c, cfg, warnings) })
-	app.Get("/clean", func(c *fiber.Ctx) error { return jsonWithWarnings(c, cfg, nil) })
+	app.Get("/warn", func(c fiber.Ctx) error { return jsonWithWarnings(c, cfg, warnings) })
+	app.Get("/clean", func(c fiber.Ctx) error { return jsonWithWarnings(c, cfg, nil) })
 	for path, want := range map[string]int{"/warn": 2, "/clean": 0} {
 		resp, err := apicontract.TestOperation(t, app, "PUT /api/projects/{id}/host/port-policies/config", httptest.NewRequest("GET", path, nil))
 		if err != nil {

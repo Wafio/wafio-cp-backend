@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gofiber/fiber/v3"
 	"github.com/wafio/wafio-cp-backend/internal/installertest"
 )
 
@@ -41,7 +42,7 @@ func TestInstallerEnrollsAgainstHandler(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	go func() { _ = app.Listener(ln) }()
+	go func() { _ = app.Listener(ln, fiber.ListenConfig{DisableStartupMessage: true}) }()
 	defer func() { _ = app.Shutdown() }()
 	srvURL := "http://" + ln.Addr().String()
 	block, _ := pem.Decode([]byte(store.caCert))

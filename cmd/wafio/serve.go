@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/gofiber/fiber/v3"
 	httpadapter "github.com/wafio/wafio-cp-backend/internal/adapter/http"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/handlers"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
@@ -504,7 +505,7 @@ func runServe(*cobra.Command, []string) error {
 	go func() {
 		log.Printf("Wafio: WAF engine v0.0.1")
 		log.Printf("HTTP API listening on %s", cfg.Server.HTTPAddr)
-		if err := app.Listen(cfg.Server.HTTPAddr); err != nil {
+		if err := app.Listen(cfg.Server.HTTPAddr, fiber.ListenConfig{DisableStartupMessage: true}); err != nil {
 			select {
 			case httpErrCh <- err:
 			default:

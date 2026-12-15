@@ -5,8 +5,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
-	"github.com/gofiber/fiber/v2/middleware/recover"
+	"github.com/gofiber/fiber/v3"
+	"github.com/gofiber/fiber/v3/middleware/recover"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/handlers"
 	"github.com/wafio/wafio-cp-backend/internal/agentserver"
 	"github.com/wafio/wafio-cp-backend/internal/config"
@@ -26,7 +26,7 @@ func HTTPPanicsRecovered() uint64 { return httpPanics.Load() }
 func recoverMiddleware() fiber.Handler {
 	return recover.New(recover.Config{
 		EnableStackTrace:  true,
-		StackTraceHandler: func(*fiber.Ctx, any) { httpPanics.Add(1) },
+		StackTraceHandler: func(fiber.Ctx, any) { httpPanics.Add(1) },
 	})
 }
 

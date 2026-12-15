@@ -22,7 +22,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/wafio/wafio-cp-backend/internal/application"
 	"github.com/wafio/wafio-cp-backend/internal/certutil"
 	"github.com/wafio/wafio-cp-backend/internal/domain"
@@ -117,7 +117,7 @@ func newEnrollFixture(t *testing.T, endpoint string) (*fiber.App, *fakeEnrollSto
 	h := &HostEnrollHandler{Svc: &application.HostEnrollment{
 		Store: store, Streams: streams, GRPCEndpoint: endpoint, GRPCServerName: "cp.example.com",
 	}}
-	app := fiber.New(fiber.Config{DisableStartupMessage: true})
+	app := fiber.New()
 	app.Post("/api/internal/host-enroll", h.Enroll)
 	return app, store, streams
 }

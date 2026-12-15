@@ -7,7 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/google/uuid"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/auth"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
@@ -52,7 +52,7 @@ type JWTOptions struct {
 // queryTokenWarned rate-limits the ?token= deprecation log line.
 var queryTokenWarned atomic.Int64
 
-func warnQueryToken(c *fiber.Ctx) {
+func warnQueryToken(c fiber.Ctx) {
 	now := time.Now().Unix()
 	last := queryTokenWarned.Load()
 	if now-last < 60 || !queryTokenWarned.CompareAndSwap(last, now) {
@@ -83,7 +83,7 @@ func RequireJWTWith(secret string, opts JWTOptions) fiber.Handler {
 	if opts.Users == nil {
 		panic("httpadapter: RequireJWTWith needs JWTOptions.Users (token revocation)")
 	}
-	return func(c *fiber.Ctx) error {
+	return func(c fiber.Ctx) error {
 		var tokenString string
 
 		// Try Authorization header first.
@@ -161,8 +161,8 @@ func RequireJWTWith(secret string, opts JWTOptions) fiber.Handler {
 // request was answered: 503 when the state cannot be read (fail closed, and
 // not 401, which would end the client's session over an outage), 401
 // TOKEN_REVOKED when the user no longer exists.
-func currentUserState(c *fiber.Ctx, users *auth.UserStates, userID string) (auth.UserState, bool, error) {
-	state, err := users.Get(c.UserContext(), userID)
+func currentUserState(c fiber.Ctx, users *auth.UserStates, userID string) (auth.UserState, bool, error) {
+	state, err := users.Get(c.Context(), userID)
 	if err != nil {
 		log.Printf("[JWT] %s %s: user state unavailable: %v", c.Method(), logPath(c), err)
 		return state, true, c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
@@ -178,7 +178,7 @@ func currentUserState(c *fiber.Ctx, users *auth.UserStates, userID string) (auth
 
 // tokenRevoked answers 401 TOKEN_REVOKED. The reason is logged only; the
 // client is not told whether the account was deleted or the token revoked.
-func tokenRevoked(c *fiber.Ctx, reason string) error {
+func tokenRevoked(c fiber.Ctx, reason string) error {
 	log.Printf("[JWT] %s %s: token rejected: %s", c.Method(), logPath(c), reason)
 	return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{
 		"error": "session is no longer valid",
@@ -191,7 +191,7 @@ func tokenRevoked(c *fiber.Ctx, reason string) error {
 // success. The user must still exist and the role in Locals is the stored
 // one, not the one captured in the ticket. Membership is re-checked by
 // RequireProjectAccess on the route.
-func redeemStreamTicket(c *fiber.Ctx, tickets *auth.StreamTickets, users *auth.UserStates, ticket string) error {
+func redeemStreamTicket(c fiber.Ctx, tickets *auth.StreamTickets, users *auth.UserStates, ticket string) error {
 	reject := func(reason error) error {
 		log.Printf("[JWT] %s %s: stream ticket rejected: %v", c.Method(), logPath(c), reason)
 		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{
@@ -226,7 +226,7 @@ func redeemStreamTicket(c *fiber.Ctx, tickets *auth.StreamTickets, users *auth.U
 
 // RequireAdmin allows only users with role="admin".
 func RequireAdmin() fiber.Handler {
-	return func(c *fiber.Ctx) error {
+	return func(c fiber.Ctx) error {
 		role, _ := c.Locals(auth.UserRoleKey).(string)
 		if role != "admin" {
 			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "admin access required"})
@@ -261,7 +261,7 @@ func isCanonicalUUID(s string) bool {
 // Hierarchy: viewer(1) < member(2) < owner(3). Admins bypass the check.
 func RequireProjectAccess(repo *repository.Repository, minRole string) fiber.Handler {
 	minLevel := roleLevel(minRole)
-	return func(c *fiber.Ctx) error {
+	return func(c fiber.Ctx) error {
 		// Only the canonical spelling of a project id (lower-case, hyphenated
 		// UUID) names a project: per-project state keyed by the URL id (apply
 		// locks, agent streams) must not see two spellings of one project.
@@ -276,7 +276,7 @@ func RequireProjectAccess(repo *repository.Repository, minRole string) fiber.Han
 			return c.Next()
 		}
 		userID, _ := c.Locals(auth.UserIDKey).(string)
-		memberRole, err := repo.ProjectMember.GetRole(c.UserContext(), projectID, userID)
+		memberRole, err := repo.ProjectMember.GetRole(c.Context(), projectID, userID)
 		if err != nil || memberRole == "" {
 			return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "project not found"})
 		}
@@ -300,12 +300,12 @@ func RequireProjectAccess(repo *repository.Repository, minRole string) fiber.Han
 // Cross-tenant lookups return 404, never 403, so the existence of another
 // tenant's app is not disclosed.
 func RequireAppInProject(repo *repository.Repository) fiber.Handler {
-	return func(c *fiber.Ctx) error {
+	return func(c fiber.Ctx) error {
 		appID := c.Params("appId")
 		if appID == "" {
 			return c.Next()
 		}
-		app, err := repo.App.GetByID(c.UserContext(), appID)
+		app, err := repo.App.GetByID(c.Context(), appID)
 		if err != nil || app == nil || app.ProjectID != c.Params("id") {
 			return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "not found"})
 		}

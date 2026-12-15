@@ -10,7 +10,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/google/uuid"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/auth"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
@@ -55,14 +55,14 @@ func TestHostStatusReadsRequestLiveStatus(t *testing.T) {
 	hostH := &HostPolicyHandler{Repo: repo, GRPCSrv: live}
 	// The status mapping of httpadapter.ErrorHandler (that package imports
 	// this one).
-	app := fiber.New(fiber.Config{ErrorHandler: func(c *fiber.Ctx, err error) error {
+	app := fiber.New(fiber.Config{ErrorHandler: func(c fiber.Ctx, err error) error {
 		var pe *PublicError
 		if errors.As(err, &pe) {
 			return c.Status(pe.Status).JSON(fiber.Map{"error": pe.Message, "code": pe.Code})
 		}
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
 	}})
-	app.Use(func(c *fiber.Ctx) error {
+	app.Use(func(c fiber.Ctx) error {
 		c.Locals(auth.UserIDKey, user)
 		c.Locals("user_id", user)
 		return c.Next()
@@ -136,7 +136,7 @@ func TestHostStatusPassesMapSizingThrough(t *testing.T) {
 	}
 	hostH := &HostPolicyHandler{Repo: repo, GRPCSrv: &liveCapablePusher{}}
 	app := fiber.New()
-	app.Use(func(c *fiber.Ctx) error {
+	app.Use(func(c fiber.Ctx) error {
 		c.Locals(auth.UserIDKey, user)
 		c.Locals("user_id", user)
 		return c.Next()

@@ -10,7 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/jackc/pgx/v5"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 )
@@ -51,7 +51,7 @@ type HostStreamHandler struct {
 // Stream handles SSE connections from authenticated frontends.
 //
 //	GET /api/projects/:id/ebpf/stream?channels=metrics,events,...&agent_id=<uuid>
-func (h *HostStreamHandler) Stream(c *fiber.Ctx) error {
+func (h *HostStreamHandler) Stream(c fiber.Ctx) error {
 	userID, _ := c.Locals("user_id").(string)
 	if userID == "" {
 		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{
@@ -72,7 +72,7 @@ func (h *HostStreamHandler) Stream(c *fiber.Ctx) error {
 	// Cap first, before any query, per user too. The
 	// per-owner ceiling needs the project's owner: a cached lookup, one
 	// primary-key read per project per hour at most.
-	ownerID := streamProjectOwner(c.UserContext(), h.Repo, h.ownerOf, projectID)
+	ownerID := streamProjectOwner(c.Context(), h.Repo, h.ownerOf, projectID)
 	if err := h.hub.acquire(projectID, ownerID, userID); err != nil {
 		return sseStreamLimitResponse(c, err, "host", hostStreamsPerOwner)
 	}
@@ -82,7 +82,7 @@ func (h *HostStreamHandler) Stream(c *fiber.Ctx) error {
 			h.hub.release(projectID, ownerID, userID)
 		}
 	}()
-	_, err := h.Repo.Project.GetByID(c.UserContext(), projectID)
+	_, err := h.Repo.Project.GetByID(c.Context(), projectID)
 	if err != nil {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "project not found"})
 	}
@@ -93,14 +93,14 @@ func (h *HostStreamHandler) Stream(c *fiber.Ctx) error {
 	// viewer of any project -- see resolveAgentID in host_policy.go.
 	agentID := c.Query("agent_id")
 	if agentID != "" {
-		agent, err := h.Repo.EBPF.GetAgentByID(c.UserContext(), agentID)
+		agent, err := h.Repo.EBPF.GetAgentByID(c.Context(), agentID)
 		if err != nil || agent == nil || agent.ProjectID != projectID {
 			return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "agent not found"})
 		}
 	}
 	if agentID == "" {
 		if hostID := c.Query("host_id"); hostID != "" {
-			agents, err := h.Repo.EBPF.ListNonWAFAgentsByHostInProject(c.UserContext(), hostID, projectID)
+			agents, err := h.Repo.EBPF.ListNonWAFAgentsByHostInProject(c.Context(), hostID, projectID)
 			if err == nil && len(agents) > 0 {
 				agentID = agents[0].ID
 			} else {
@@ -110,7 +110,7 @@ func (h *HostStreamHandler) Stream(c *fiber.Ctx) error {
 	}
 	if agentID == "" {
 		// If no agent_id specified, pick the project's first agent
-		agents, err := h.Repo.EBPF.ListAgentsByProject(c.UserContext(), projectID)
+		agents, err := h.Repo.EBPF.ListAgentsByProject(c.Context(), projectID)
 		if err != nil || len(agents) == 0 {
 			return c.Status(fiber.StatusNotFound).JSON(fiber.Map{
 				"error": "no agents registered for this project",
@@ -136,7 +136,7 @@ func (h *HostStreamHandler) Stream(c *fiber.Ctx) error {
 	life := newSSELifetime(c)
 
 	handedOff = true // the stream writer releases the slot
-	c.Context().SetBodyStreamWriter(func(w *bufio.Writer) {
+	c.RequestCtx().SetBodyStreamWriter(func(w *bufio.Writer) {
 		defer h.hub.release(projectID, ownerID, userID)
 		defer h.activeConns.Add(-1)
 		h.streamLoop(w, projectID, agentID, channels, statsRange, watch, life)

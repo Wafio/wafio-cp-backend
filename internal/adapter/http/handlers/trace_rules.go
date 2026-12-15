@@ -5,7 +5,7 @@ import (
 	"log/slog"
 	"strings"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 	"github.com/wafio/wafio-cp-backend/internal/domain"
 	"github.com/wafio/wafio-cp-backend/internal/validate"
@@ -25,7 +25,7 @@ type DetectionRulesHandler struct {
 // so a viewer's GET performed inserts.
 //
 // GET /api/projects/:id/host/trace/rules?host_id=<hostId>&limit=&offset=
-func (h *DetectionRulesHandler) List(c *fiber.Ctx) error {
+func (h *DetectionRulesHandler) List(c fiber.Ctx) error {
 	projectID := c.Params("id")
 	hostID := c.Query("host_id")
 	if hostID == "" {
@@ -36,13 +36,13 @@ func (h *DetectionRulesHandler) List(c *fiber.Ctx) error {
 	if !isCanonicalUUID(hostID) {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "host not found", "code": "HOST_NOT_FOUND"})
 	}
-	if host, err := h.Repo.Host.GetByID(c.UserContext(), projectID, hostID); err != nil && !isNotFoundOrInvalidID(err) {
+	if host, err := h.Repo.Host.GetByID(c.Context(), projectID, hostID); err != nil && !isNotFoundOrInvalidID(err) {
 		slog.Error("trace_rules_host_lookup_failed", "project_id", projectID, "err", err)
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to list rules", "code": "INTERNAL_ERROR"})
 	} else if err != nil || host == nil {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "host not found", "code": "HOST_NOT_FOUND"})
 	}
-	rules, err := h.Repo.DetectionRules.ListRulesUncached(c.UserContext(), projectID, hostID)
+	rules, err := h.Repo.DetectionRules.ListRulesUncached(c.Context(), projectID, hostID)
 	if err != nil {
 		slog.Error("trace_rules_list_failed", "project_id", projectID, "err", err)
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to list rules", "code": "INTERNAL_ERROR"})
@@ -56,7 +56,7 @@ func (h *DetectionRulesHandler) List(c *fiber.Ctx) error {
 
 // Create creates a new detection rule for the host.
 // POST /api/projects/:id/host/trace/rules
-func (h *DetectionRulesHandler) Create(c *fiber.Ctx) error {
+func (h *DetectionRulesHandler) Create(c fiber.Ctx) error {
 	projectID := c.Params("id")
 	userID, _ := c.Locals("user_id").(string)
 
@@ -71,7 +71,7 @@ func (h *DetectionRulesHandler) Create(c *fiber.Ctx) error {
 		Priority         *int                   `json:"priority"`
 		Tags             []string               `json:"tags"`
 	}
-	if err := c.BodyParser(&body); err != nil {
+	if err := c.Bind().Body(&body); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid body", "code": "BAD_REQUEST"})
 	}
 	if err := validate.Struct(&body); err != nil {
@@ -90,21 +90,21 @@ func (h *DetectionRulesHandler) Create(c *fiber.Ctx) error {
 	}
 	// The host must belong to this project; a foreign host id is a 404 like
 	// any other cross-tenant id.
-	if host, err := h.Repo.Host.GetByID(c.UserContext(), projectID, body.HostID); err != nil || host == nil {
+	if host, err := h.Repo.Host.GetByID(c.Context(), projectID, body.HostID); err != nil || host == nil {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "host not found", "code": "HOST_NOT_FOUND"})
 	}
 	// First write for a host that predates per-host seeding: seed the
 	// built-ins now so the new rule lands next to them.
-	if err := h.Repo.DetectionRules.EnsureBuiltinRules(c.UserContext(), projectID, body.HostID); err != nil {
+	if err := h.Repo.DetectionRules.EnsureBuiltinRules(c.Context(), projectID, body.HostID); err != nil {
 		slog.Warn("trace_rules_seed_failed", "project_id", projectID, "host_id", body.HostID, "err", err)
 	}
-	rule, err := h.Repo.DetectionRules.CreateRule(c.UserContext(), candidate)
+	rule, err := h.Repo.DetectionRules.CreateRule(c.Context(), candidate)
 	if err != nil {
 		slog.Error("trace_rule_create_failed", "project_id", projectID, "err", err)
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to create rule", "code": "INTERNAL_ERROR"})
 	}
 
-	_ = h.Repo.Audit.Log(c.UserContext(), repository.AuditEvent{
+	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
 		ProjectID:   projectID,
 		ActorUserID: userID,
 		Action:      repository.AuditTraceRuleCreated,
@@ -190,7 +190,7 @@ func validateDetectionRuleInput(in detectionRuleInput, projectID, hostID string)
 
 // Update updates a detection rule. Built-in rules only allow toggling enabled.
 // PUT /api/projects/:id/host/trace/rules/:ruleId?host_id=<hostId>
-func (h *DetectionRulesHandler) Update(c *fiber.Ctx) error {
+func (h *DetectionRulesHandler) Update(c fiber.Ctx) error {
 	projectID := c.Params("id")
 	ruleID := c.Params("ruleId")
 	hostID := c.Query("host_id")
@@ -200,7 +200,7 @@ func (h *DetectionRulesHandler) Update(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "host_id query param required"})
 	}
 
-	existing, err := h.Repo.DetectionRules.GetRule(c.UserContext(), ruleID, projectID, hostID)
+	existing, err := h.Repo.DetectionRules.GetRule(c.Context(), ruleID, projectID, hostID)
 	if err != nil {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "rule not found"})
 	}
@@ -215,7 +215,7 @@ func (h *DetectionRulesHandler) Update(c *fiber.Ctx) error {
 		Priority         *int                   `json:"priority"`
 		Tags             []string               `json:"tags"`
 	}
-	if err := c.BodyParser(&body); err != nil {
+	if err := c.Bind().Body(&body); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid body"})
 	}
 
@@ -252,12 +252,12 @@ func (h *DetectionRulesHandler) Update(c *fiber.Ctx) error {
 			return invalidInput(c, "INVALID_RULE", err)
 		}
 	}
-	updated, err := h.Repo.DetectionRules.UpdateRule(c.UserContext(), update)
+	updated, err := h.Repo.DetectionRules.UpdateRule(c.Context(), update)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to update rule"})
 	}
 
-	_ = h.Repo.Audit.Log(c.UserContext(), repository.AuditEvent{
+	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
 		ProjectID:   projectID,
 		ActorUserID: userID,
 		Action:      repository.AuditTraceRuleUpdated,
@@ -273,7 +273,7 @@ func (h *DetectionRulesHandler) Update(c *fiber.Ctx) error {
 
 // Toggle enables or disables a rule.
 // POST /api/projects/:id/host/trace/rules/:ruleId/toggle?host_id=<hostId>
-func (h *DetectionRulesHandler) Toggle(c *fiber.Ctx) error {
+func (h *DetectionRulesHandler) Toggle(c fiber.Ctx) error {
 	projectID := c.Params("id")
 	ruleID := c.Params("ruleId")
 	hostID := c.Query("host_id")
@@ -283,18 +283,18 @@ func (h *DetectionRulesHandler) Toggle(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "host_id query param required"})
 	}
 
-	existing, err := h.Repo.DetectionRules.GetRule(c.UserContext(), ruleID, projectID, hostID)
+	existing, err := h.Repo.DetectionRules.GetRule(c.Context(), ruleID, projectID, hostID)
 	if err != nil {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "rule not found"})
 	}
 
 	existing.Enabled = !existing.Enabled
-	updated, err := h.Repo.DetectionRules.UpdateRule(c.UserContext(), existing)
+	updated, err := h.Repo.DetectionRules.UpdateRule(c.Context(), existing)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to toggle rule"})
 	}
 
-	_ = h.Repo.Audit.Log(c.UserContext(), repository.AuditEvent{
+	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
 		ProjectID:   projectID,
 		ActorUserID: userID,
 		Action:      repository.AuditTraceRuleToggled,
@@ -310,7 +310,7 @@ func (h *DetectionRulesHandler) Toggle(c *fiber.Ctx) error {
 
 // Delete removes a user-created detection rule. Built-in rules cannot be deleted.
 // DELETE /api/projects/:id/host/trace/rules/:ruleId?host_id=<hostId>
-func (h *DetectionRulesHandler) Delete(c *fiber.Ctx) error {
+func (h *DetectionRulesHandler) Delete(c fiber.Ctx) error {
 	projectID := c.Params("id")
 	ruleID := c.Params("ruleId")
 	hostID := c.Query("host_id")
@@ -320,7 +320,7 @@ func (h *DetectionRulesHandler) Delete(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "host_id query param required"})
 	}
 
-	existing, err := h.Repo.DetectionRules.GetRule(c.UserContext(), ruleID, projectID, hostID)
+	existing, err := h.Repo.DetectionRules.GetRule(c.Context(), ruleID, projectID, hostID)
 	if err != nil {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "rule not found"})
 	}
@@ -333,11 +333,11 @@ func (h *DetectionRulesHandler) Delete(c *fiber.Ctx) error {
 		})
 	}
 
-	if err := h.Repo.DetectionRules.DeleteRule(c.UserContext(), ruleID, projectID, hostID); err != nil {
+	if err := h.Repo.DetectionRules.DeleteRule(c.Context(), ruleID, projectID, hostID); err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to delete rule"})
 	}
 
-	_ = h.Repo.Audit.Log(c.UserContext(), repository.AuditEvent{
+	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
 		ProjectID:   projectID,
 		ActorUserID: userID,
 		Action:      repository.AuditTraceRuleDeleted,

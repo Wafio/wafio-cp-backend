@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/google/uuid"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/auth"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
@@ -142,7 +142,7 @@ func mailTestAppWith(t *testing.T, server application.MailServerConfig, repo *re
 	store := &mailSettingsMemory{}
 	h := &MailSettingsHandler{Repo: repo, Settings: &application.MailSettings{Store: store, Crypto: enc, Server: server, Timeout: 5 * time.Second}}
 	app := fiber.New()
-	app.Use(func(c *fiber.Ctx) error {
+	app.Use(func(c fiber.Ctx) error {
 		c.Locals(auth.UserIDKey, actorID)
 		c.Locals(auth.UserEmailKey, "Admin@Example.test")
 		return c.Next()

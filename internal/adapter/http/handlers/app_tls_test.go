@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 	"github.com/wafio/wafio-cp-backend/internal/domain"
@@ -329,7 +329,7 @@ func TestTLSRefusedAnswers(t *testing.T) {
 	} {
 		failure := c.err
 		app := fiber.New()
-		app.Get("/", func(c *fiber.Ctx) error {
+		app.Get("/", func(c fiber.Ctx) error {
 			handled, answered := tlsRefused(c, failure)
 			if !handled {
 				return c.SendStatus(599)
@@ -361,7 +361,7 @@ func TestTLSRefusedAnswers(t *testing.T) {
 
 	// What is not a TLS refusal is left to the caller.
 	app := fiber.New()
-	app.Get("/", func(c *fiber.Ctx) error {
+	app.Get("/", func(c fiber.Ctx) error {
 		if handled, _ := tlsRefused(c, errors.New("connection reset")); handled {
 			return c.SendStatus(500)
 		}
@@ -376,10 +376,10 @@ func TestTLSRefusedAnswers(t *testing.T) {
 // check, never a part of the input.
 func TestCertRefusalBody(t *testing.T) {
 	app := fiber.New()
-	app.Get("/", func(c *fiber.Ctx) error {
+	app.Get("/", func(c fiber.Ctx) error {
 		return certRefusal(c, domain.CertFieldChain, domain.CertReasonNamesDoNotCover, "the leaf certificate does not cover a.example.com", "a.example.com")
 	})
-	app.Get("/plain", func(c *fiber.Ctx) error {
+	app.Get("/plain", func(c fiber.Ctx) error {
 		return certRefusal(c, domain.CertFieldBody, domain.CertReasonTooLarge, "too large", "")
 	})
 	for path, want := range map[string]map[string]any{

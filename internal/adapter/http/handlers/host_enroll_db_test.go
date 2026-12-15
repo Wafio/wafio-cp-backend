@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/auth"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 	"github.com/wafio/wafio-cp-backend/internal/application"
@@ -324,7 +324,7 @@ func TestDBHostRevokeAndDeleteRevokeEnrolledCredentials(t *testing.T) {
 	rec := &hostStreamsRecorder{}
 	h := &HostsHandler{Repo: repo, Streams: rec}
 	hostsApp := fiber.New()
-	hostsApp.Use(func(c *fiber.Ctx) error { c.Locals(auth.UserIDKey, user); return c.Next() })
+	hostsApp.Use(func(c fiber.Ctx) error { c.Locals(auth.UserIDKey, user); return c.Next() })
 	hostsApp.Post("/api/projects/:id/hosts/:hostId/revoke", h.Revoke)
 	hostsApp.Delete("/api/projects/:id/hosts/:hostId", h.Delete)
 	do := func(method, path string) int {

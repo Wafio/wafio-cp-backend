@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/auth"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 	"github.com/wafio/wafio-cp-backend/internal/agentserver"
@@ -99,7 +99,7 @@ var fetchSecurityComponentOrder = []string{
 	"malware",
 }
 
-func (h *SecurityDataHandler) Status(c *fiber.Ctx) error {
+func (h *SecurityDataHandler) Status(c fiber.Ctx) error {
 	components := h.componentSpecs()
 	statuses := make([]securityComponentStatus, 0, len(components))
 	var lastUpdated time.Time
@@ -246,7 +246,7 @@ type securityDataUpdateRequest struct {
 // triggered by a prefetch, a crawler or an <img> tag.
 //
 //	GET /api/admin/security-data/update → 405
-func (h *SecurityDataHandler) UpdateMethodNotAllowed(c *fiber.Ctx) error {
+func (h *SecurityDataHandler) UpdateMethodNotAllowed(c fiber.Ctx) error {
 	c.Set("Allow", fiber.MethodPost)
 	return c.Status(fiber.StatusMethodNotAllowed).JSON(fiber.Map{
 		"error": "security-data update is a POST request",
@@ -258,10 +258,10 @@ func (h *SecurityDataHandler) UpdateMethodNotAllowed(c *fiber.Ctx) error {
 // progress as server-sent events.
 //
 //	POST /api/admin/security-data/update  {"components": [...], "force": bool, "profile": ""}
-func (h *SecurityDataHandler) Update(c *fiber.Ctx) error {
+func (h *SecurityDataHandler) Update(c fiber.Ctx) error {
 	var req securityDataUpdateRequest
 	if len(c.Body()) > 0 {
-		if err := c.BodyParser(&req); err != nil {
+		if err := c.Bind().Body(&req); err != nil {
 			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid body", "code": "BAD_REQUEST"})
 		}
 	}
@@ -286,7 +286,7 @@ func (h *SecurityDataHandler) Update(c *fiber.Ctx) error {
 	}
 	var malwareKey string
 	if slices.Contains(components, "malware") && h.MalwareCredentials != nil {
-		malwareKey, err = h.MalwareCredentials.Resolve(c.UserContext())
+		malwareKey, err = h.MalwareCredentials.Resolve(c.Context())
 		if err != nil {
 			return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"error": "Unable to read MalwareBazaar credentials.", "code": "SERVICE_UNAVAILABLE"})
 		}
@@ -308,7 +308,7 @@ func (h *SecurityDataHandler) Update(c *fiber.Ctx) error {
 	c.Status(fiber.StatusOK)
 	life := newSSELifetime(c)
 
-	c.Context().SetBodyStreamWriter(func(w *bufio.Writer) {
+	c.RequestCtx().SetBodyStreamWriter(func(w *bufio.Writer) {
 		send := func(eventType string, data any) {
 			b, err := json.Marshal(data)
 			if err != nil {

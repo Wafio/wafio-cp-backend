@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
-	fiberlog "github.com/gofiber/fiber/v2/log"
+	"github.com/gofiber/fiber/v3"
+	fiberlog "github.com/gofiber/fiber/v3/log"
 	"github.com/google/uuid"
 
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/auth"
@@ -498,7 +498,7 @@ func TestDBAppTLSUploadClearsTheRequestBody(t *testing.T) {
 	h := &handlers.AppTLSHandler{Repo: tf.repo, Roots: tf.roots}
 	var after []byte
 	app := fiber.New()
-	app.Post("/:id/:appId", func(c *fiber.Ctx) error {
+	app.Post("/:id/:appId", func(c fiber.Ctx) error {
 		c.Locals(auth.UserIDKey, tf.userIDs["owner"])
 		err := h.UploadCertificate(c)
 		after = append(after[:0], c.Request().Body()...)

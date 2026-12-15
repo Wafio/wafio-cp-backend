@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 )
 
 // The real app has read, write and idle timeouts.
@@ -22,8 +22,8 @@ func TestRequestContextHasDeadlineAndEnds(t *testing.T) {
 	app := fiber.New()
 	app.Use(requestContext(2 * time.Second))
 	var seen context.Context
-	app.Get("/", func(c *fiber.Ctx) error {
-		seen = c.UserContext()
+	app.Get("/", func(c fiber.Ctx) error {
+		seen = c.Context()
 		dl, ok := seen.Deadline()
 		if !ok || time.Until(dl) > 2*time.Second {
 			t.Errorf("deadline = %v, %v; want one within 2s", dl, ok)

@@ -5,7 +5,7 @@ import (
 	"net"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 )
 
 // sseWriteTimeout bounds one SSE write to the client. The server's
@@ -26,8 +26,8 @@ type sseLifetime struct {
 	conn net.Conn
 }
 
-func newSSELifetime(c *fiber.Ctx) sseLifetime {
-	return sseLifetime{done: c.Context().Done(), conn: c.Context().Conn()}
+func newSSELifetime(c fiber.Ctx) sseLifetime {
+	return sseLifetime{done: c.RequestCtx().Done(), conn: c.RequestCtx().Conn()}
 }
 
 // flush extends the connection's write deadline and flushes w.

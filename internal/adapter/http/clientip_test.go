@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/wafio/wafio-cp-backend/internal/config"
 )
 
@@ -20,7 +20,7 @@ func proxyRig(t *testing.T, app *fiber.App) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	go func() { _ = app.Listener(ln) }()
+	go func() { _ = app.Listener(ln, fiber.ListenConfig{DisableStartupMessage: true}) }()
 	t.Cleanup(func() { _ = app.Shutdown() })
 	return "http://" + ln.Addr().String()
 }
@@ -50,9 +50,9 @@ func enrollRig(t *testing.T, trusted []string) string {
 	cfg.Server.RateLimitEnrollMax = 3
 	cfg.Server.RateLimitEnrollExpirationSec = 600
 	cfg.Server.TrustedProxies = trusted
-	app := fiber.New(fiber.Config{DisableStartupMessage: true})
+	app := fiber.New()
 	app.Use(clientIPMiddleware(clientIPPolicy(cfg)))
-	app.Post("/enroll", RateLimitEnrollByIP(cfg), func(c *fiber.Ctx) error {
+	app.Post("/enroll", RateLimitEnrollByIP(cfg), func(c fiber.Ctx) error {
 		return c.Status(fiber.StatusUnauthorized).SendString(c.IP())
 	})
 	return proxyRig(t, app)
@@ -100,9 +100,9 @@ func TestTrustedProxySeparatesClients(t *testing.T) {
 func TestTrustedProxyKeepAliveDoesNotLeakClient(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Server.TrustedProxies = []string{"127.0.0.1"}
-	app := fiber.New(fiber.Config{DisableStartupMessage: true})
+	app := fiber.New()
 	app.Use(clientIPMiddleware(clientIPPolicy(cfg)))
-	app.Get("/ip", func(c *fiber.Ctx) error { return c.SendString(c.IP()) })
+	app.Get("/ip", func(c fiber.Ctx) error { return c.SendString(c.IP()) })
 	url := proxyRig(t, app) + "/ip"
 	tr := &http.Transport{MaxConnsPerHost: 1, MaxIdleConnsPerHost: 1}
 	t.Cleanup(tr.CloseIdleConnections)
@@ -137,9 +137,9 @@ func TestClientIPHeaderChoiceAndUntrustedPeer(t *testing.T) {
 	} {
 		cfg := &config.Config{}
 		cfg.Server.TrustedProxies, cfg.Server.ProxyHeader = tc.trusted, tc.header
-		app := fiber.New(fiber.Config{DisableStartupMessage: true})
+		app := fiber.New()
 		app.Use(clientIPMiddleware(clientIPPolicy(cfg)))
-		app.Get("/ip", func(c *fiber.Ctx) error { return c.SendString(c.IP()) })
+		app.Get("/ip", func(c fiber.Ctx) error { return c.SendString(c.IP()) })
 		if _, got := proxied(t, &http.Client{}, http.MethodGet, proxyRig(t, app)+"/ip", tc.hdr); got != tc.want {
 			t.Errorf("%v %q: c.IP() = %q, want %q", tc.trusted, tc.header, got, tc.want)
 		}

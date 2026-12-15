@@ -2,7 +2,7 @@ package handlers
 
 import (
 	"encoding/json"
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/auth"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 	"log"
@@ -11,7 +11,7 @@ import (
 
 // AuditUserMutation records outcome only. Request bodies may contain passwords
 // and must never be persisted or included in audit failure logs.
-func (h *AuditHandler) AuditUserMutation(c *fiber.Ctx) error {
+func (h *AuditHandler) AuditUserMutation(c fiber.Ctx) error {
 	if c.Method() == fiber.MethodGet {
 		return c.Next()
 	}
@@ -43,18 +43,18 @@ func (h *AuditHandler) AuditUserMutation(c *fiber.Ctx) error {
 	if status >= 400 {
 		outcome = "failure"
 	}
-	if auditErr := h.Repo.Audit.LogSystem(c.UserContext(), repository.SystemAuditEvent{ActorUserID: actor, Action: action, TargetType: "user", TargetID: target, Outcome: outcome, HTTPStatus: status, IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent())}); auditErr != nil {
+	if auditErr := h.Repo.Audit.LogSystem(c.Context(), repository.SystemAuditEvent{ActorUserID: actor, Action: action, TargetType: "user", TargetID: target, Outcome: outcome, HTTPStatus: status, IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent())}); auditErr != nil {
 		log.Printf("system audit write failed: %v", auditErr)
 	}
 	return err
 }
 
-func (h *AuditHandler) ListSystem(c *fiber.Ctx) error {
-	limit, offset := c.QueryInt("limit", 20), c.QueryInt("offset", 0)
+func (h *AuditHandler) ListSystem(c fiber.Ctx) error {
+	limit, offset := fiber.Query[int](c, "limit", 20), fiber.Query[int](c, "offset", 0)
 	if limit < 1 || limit > 100 || offset < 0 {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid pagination"})
 	}
-	events, total, err := h.Repo.Audit.ListSystem(c.UserContext(), limit, offset)
+	events, total, err := h.Repo.Audit.ListSystem(c.Context(), limit, offset)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to list system audit"})
 	}

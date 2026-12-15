@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/jackc/pgx/v5"
 	"github.com/pquerna/otp/totp"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/auth"
@@ -56,9 +56,9 @@ type LoginRequest struct {
 	Password string `json:"password" validate:"required"`
 }
 
-func (h *AuthHandler) Login(c *fiber.Ctx) error {
+func (h *AuthHandler) Login(c fiber.Ctx) error {
 	var body LoginRequest
-	if err := c.BodyParser(&body); err != nil {
+	if err := c.Bind().Body(&body); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid body"})
 	}
 	if err := validate.Struct(&body); err != nil {
@@ -67,7 +67,7 @@ func (h *AuthHandler) Login(c *fiber.Ctx) error {
 	emailNorm := email.NormalizeEmail(body.Email)
 	attemptKey := emailNorm + "|" + c.IP()
 	if h.LoginAttempts != nil {
-		if locked, retryAfterSec := h.LoginAttempts.IsLocked(c.UserContext(), attemptKey); locked {
+		if locked, retryAfterSec := h.LoginAttempts.IsLocked(c.Context(), attemptKey); locked {
 			return c.Status(fiber.StatusTooManyRequests).JSON(fiber.Map{
 				"error":               "Too many failed login attempts. Please try again later.",
 				"code":                "LOGIN_ATTEMPT_LOCKED",
@@ -75,13 +75,13 @@ func (h *AuthHandler) Login(c *fiber.Ctx) error {
 			})
 		}
 	}
-	user, err := h.Repo.User.GetByEmail(c.UserContext(), emailNorm)
+	user, err := h.Repo.User.GetByEmail(c.Context(), emailNorm)
 	if err != nil {
 		// Spend the time a real password check takes, so the response time
 		// does not tell a registered email from an unknown one.
 		_ = bcrypt.CompareHashAndPassword(dummyPasswordHash(), []byte(body.Password))
 		if h.LoginAttempts != nil {
-			locked, retryAfterSec := h.LoginAttempts.RecordFailure(c.UserContext(), attemptKey)
+			locked, retryAfterSec := h.LoginAttempts.RecordFailure(c.Context(), attemptKey)
 			if locked {
 				return c.Status(fiber.StatusTooManyRequests).JSON(fiber.Map{
 					"error":               "Too many failed login attempts. Please try again later.",
@@ -96,7 +96,7 @@ func (h *AuthHandler) Login(c *fiber.Ctx) error {
 	if err != nil {
 		h.auditAccount(c, user, "login", "failure", fiber.StatusUnauthorized)
 		if h.LoginAttempts != nil {
-			locked, retryAfterSec := h.LoginAttempts.RecordFailure(c.UserContext(), attemptKey)
+			locked, retryAfterSec := h.LoginAttempts.RecordFailure(c.Context(), attemptKey)
 			if locked {
 				return c.Status(fiber.StatusTooManyRequests).JSON(fiber.Map{
 					"error":               "Too many failed login attempts. Please try again later.",
@@ -108,7 +108,7 @@ func (h *AuthHandler) Login(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "invalid email or password"})
 	}
 	if h.LoginAttempts != nil {
-		h.LoginAttempts.Reset(c.UserContext(), attemptKey)
+		h.LoginAttempts.Reset(c.Context(), attemptKey)
 	}
 	// The correct password resets only the password lockout above. The
 	// second-factor failure counter (TOTPAttempts, per user) is reset only
@@ -142,15 +142,15 @@ func (h *AuthHandler) Login(c *fiber.Ctx) error {
 }
 
 // GetMe returns the current user (requires JWT). Used for profile page.
-func (h *AuthHandler) GetMe(c *fiber.Ctx) error {
+func (h *AuthHandler) GetMe(c fiber.Ctx) error {
 	userID := c.Locals(auth.UserIDKey).(string)
-	user, err := h.Repo.User.GetByID(c.UserContext(), userID)
+	user, err := h.Repo.User.GetByID(c.Context(), userID)
 	if err != nil {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "user not found"})
 	}
 	remaining := 0
 	if user.TOTPEnabled {
-		remaining, _ = h.Repo.BackupCodes.CountUnusedBackupCodes(c.UserContext(), userID)
+		remaining, _ = h.Repo.BackupCodes.CountUnusedBackupCodes(c.Context(), userID)
 	}
 	return c.JSON(fiber.Map{
 		"id":                     user.ID,
@@ -169,7 +169,7 @@ type UpdateProfileRequest struct {
 }
 
 // UpdateProfile updates the current user's name (requires JWT).
-func (h *AuthHandler) UpdateProfile(c *fiber.Ctx) error {
+func (h *AuthHandler) UpdateProfile(c fiber.Ctx) error {
 	userID := c.Locals(auth.UserIDKey).(string)
 	var body UpdateProfileRequest
 	if ok, err := BindJSON(c, &body); !ok {
@@ -181,11 +181,11 @@ func (h *AuthHandler) UpdateProfile(c *fiber.Ctx) error {
 			"error": "name is required", "code": "VALIDATION_FAILED",
 		})
 	}
-	if err := h.Repo.User.UpdateName(c.UserContext(), userID, body.Name); err != nil {
+	if err := h.Repo.User.UpdateName(c.Context(), userID, body.Name); err != nil {
 		apiErr := ResolveDBError(err, "profile")
 		return c.Status(apiErr.HTTPStatus).JSON(fiber.Map{"error": apiErr.Message, "code": apiErr.Code})
 	}
-	user, err := h.Repo.User.GetByID(c.UserContext(), userID)
+	user, err := h.Repo.User.GetByID(c.Context(), userID)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Profile updated, but failed to load user data. Please refresh the page.", "code": "INTERNAL_ERROR"})
 	}
@@ -202,10 +202,10 @@ type ChangePasswordRequest struct {
 }
 
 // ChangePassword updates the current user's password (requires JWT).
-func (h *AuthHandler) ChangePassword(c *fiber.Ctx) error {
+func (h *AuthHandler) ChangePassword(c fiber.Ctx) error {
 	userID := c.Locals(auth.UserIDKey).(string)
 	var body ChangePasswordRequest
-	if err := c.BodyParser(&body); err != nil {
+	if err := c.Bind().Body(&body); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid body"})
 	}
 	if err := validate.Struct(&body); err != nil {
@@ -214,7 +214,7 @@ func (h *AuthHandler) ChangePassword(c *fiber.Ctx) error {
 	if newPasswordTooLong(body.NewPassword) {
 		return passwordTooLong(c)
 	}
-	user, err := h.Repo.User.GetByID(c.UserContext(), userID)
+	user, err := h.Repo.User.GetByID(c.Context(), userID)
 	if err != nil {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "user not found"})
 	}
@@ -229,7 +229,7 @@ func (h *AuthHandler) ChangePassword(c *fiber.Ctx) error {
 	// The update bumps token_version: every token issued so far, on every
 	// device, stops working. This session continues with the token
 	// returned below.
-	version, err := h.Repo.User.UpdatePassword(c.UserContext(), userID, string(hash))
+	version, err := h.Repo.User.UpdatePassword(c.Context(), userID, string(hash))
 	if err != nil {
 		apiErr := ResolveDBError(err, "profile")
 		return c.Status(apiErr.HTTPStatus).JSON(fiber.Map{"error": apiErr.Message, "code": apiErr.Code})
@@ -258,7 +258,7 @@ var (
 	errInviteEmailMismatch = errors.New("email does not match the invite")
 )
 
-func inviteEmailError(c *fiber.Ctx, err error) error {
+func inviteEmailError(c fiber.Ctx, err error) error {
 	msg := "email is required"
 	if errors.Is(err, errInviteEmailMismatch) {
 		msg = "email does not match the invite"
@@ -267,9 +267,9 @@ func inviteEmailError(c *fiber.Ctx, err error) error {
 }
 
 // RegisterInvite completes registration using an invite token.
-func (h *AuthHandler) RegisterInvite(c *fiber.Ctx) error {
+func (h *AuthHandler) RegisterInvite(c fiber.Ctx) error {
 	var body RegisterInviteRequest
-	if err := c.BodyParser(&body); err != nil {
+	if err := c.Bind().Body(&body); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid body"})
 	}
 	if err := validate.Struct(&body); err != nil {
@@ -278,7 +278,7 @@ func (h *AuthHandler) RegisterInvite(c *fiber.Ctx) error {
 	if newPasswordTooLong(body.Password) {
 		return passwordTooLong(c)
 	}
-	invite, err := h.Repo.InviteToken.GetByToken(c.UserContext(), body.Token)
+	invite, err := h.Repo.InviteToken.GetByToken(c.Context(), body.Token)
 	if err != nil {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "invite token not found"})
 	}
@@ -310,7 +310,7 @@ func (h *AuthHandler) RegisterInvite(c *fiber.Ctx) error {
 	// One transaction: claim the invite (only if still unused), create the
 	// account, seat it in the invite's project and audit the join.
 	// A parallel registration with the same token loses the claim.
-	user, _, err := h.Repo.InviteToken.RegisterWithInvite(c.UserContext(), repository.InviteRegistration{
+	user, _, err := h.Repo.InviteToken.RegisterWithInvite(c.Context(), repository.InviteRegistration{
 		Token:        body.Token,
 		PasswordHash: string(hash),
 		Name:         body.Name,
@@ -366,9 +366,9 @@ type Login2FARequest struct {
 	Code      string `json:"code" validate:"required"`
 }
 
-func (h *AuthHandler) Login2FA(c *fiber.Ctx) error {
+func (h *AuthHandler) Login2FA(c fiber.Ctx) error {
 	var body Login2FARequest
-	if err := c.BodyParser(&body); err != nil {
+	if err := c.Bind().Body(&body); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid body"})
 	}
 	if err := validate.Struct(&body); err != nil {
@@ -383,7 +383,7 @@ func (h *AuthHandler) Login2FA(c *fiber.Ctx) error {
 		return preAuthInvalid(c)
 	}
 
-	user, err := h.Repo.User.GetByID(c.UserContext(), claims.UserID)
+	user, err := h.Repo.User.GetByID(c.Context(), claims.UserID)
 	if err != nil || !user.TOTPEnabled {
 		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "2FA is not enabled for this user."})
 	}
@@ -398,7 +398,7 @@ func (h *AuthHandler) Login2FA(c *fiber.Ctx) error {
 	if handled, rerr := h.totpAttempt(c, user, action); handled {
 		return rerr
 	}
-	switch res, verr := h.verifyTOTP(c.UserContext(), user, body.Code); {
+	switch res, verr := h.verifyTOTP(c.Context(), user, body.Code); {
 	case verr != nil:
 		log.Printf("2fa login for %s: %v", user.ID, verr)
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Unable to complete sign in. Please try again.", "code": "INTERNAL_ERROR"})
@@ -406,7 +406,7 @@ func (h *AuthHandler) Login2FA(c *fiber.Ctx) error {
 		return h.totpFailure(c, user, action, fiber.StatusUnauthorized, totpReusedMsg, "TOTP_CODE_REUSED")
 	case res == totpInvalid:
 		// Fall back to a single-use backup code.
-		used, berr := h.Repo.BackupCodes.ConsumeBackupCode(c.UserContext(), user.ID, otp.HashBackupCode(body.Code))
+		used, berr := h.Repo.BackupCodes.ConsumeBackupCode(c.Context(), user.ID, otp.HashBackupCode(body.Code))
 		if berr != nil || !used {
 			return h.totpFailure(c, user, action, fiber.StatusUnauthorized, "Invalid 2FA code.", "INVALID_TOTP_CODE")
 		}
@@ -442,7 +442,7 @@ func (h *AuthHandler) Login2FA(c *fiber.Ctx) error {
 // system audit log. Administrators keep their "admin.<event>" action
 // names; every other account is "user.<event>". Best effort: a failed write
 // is logged and counted by the repository, never fails the request.
-func (h *AuthHandler) auditAccount(c *fiber.Ctx, user *repository.User, event, outcome string, status int) {
+func (h *AuthHandler) auditAccount(c fiber.Ctx, user *repository.User, event, outcome string, status int) {
 	prefix := "user."
 	if user.Role == "admin" {
 		prefix = "admin."
@@ -450,11 +450,11 @@ func (h *AuthHandler) auditAccount(c *fiber.Ctx, user *repository.User, event, o
 	h.audit2FA(c, user.ID, user.Email, prefix+event, outcome, status)
 }
 
-func (h *AuthHandler) audit2FA(c *fiber.Ctx, userID, email, action, outcome string, status int) {
+func (h *AuthHandler) audit2FA(c fiber.Ctx, userID, email, action, outcome string, status int) {
 	if h.Repo.Audit == nil {
 		return
 	}
-	if err := h.Repo.Audit.LogSystem(c.UserContext(), repository.SystemAuditEvent{
+	if err := h.Repo.Audit.LogSystem(c.Context(), repository.SystemAuditEvent{
 		ActorUserID: userID,
 		Action:      action,
 		TargetType:  "user",
@@ -493,7 +493,7 @@ func (h *AuthHandler) totpLimiter() *otp.FailureLimiter {
 // answers 429 TOTP_TOO_MANY_ATTEMPTS (audited); handled=true means it
 // responded. The caller resets the limiter on success; any other outcome
 // stays counted.
-func (h *AuthHandler) totpAttempt(c *fiber.Ctx, user *repository.User, action string) (bool, error) {
+func (h *AuthHandler) totpAttempt(c fiber.Ctx, user *repository.User, action string) (bool, error) {
 	allowed, retry := h.totpLimiter().Attempt(user.ID)
 	if allowed {
 		return false, nil
@@ -505,7 +505,7 @@ func (h *AuthHandler) totpAttempt(c *fiber.Ctx, user *repository.User, action st
 
 // totpFailure audits a failed attempt (already counted by totpAttempt) and
 // answers with the given client error.
-func (h *AuthHandler) totpFailure(c *fiber.Ctx, user *repository.User, action string, status int, msg, code string) error {
+func (h *AuthHandler) totpFailure(c fiber.Ctx, user *repository.User, action string, status int, msg, code string) error {
 	h.audit2FA(c, user.ID, user.Email, action, "failure", status)
 	return c.Status(status).JSON(fiber.Map{"error": msg, "code": code})
 }
@@ -527,7 +527,7 @@ func (h *AuthHandler) preAuthIDs() *auth.OneTimeIDs {
 
 // preAuthInvalid answers a pre-auth token that is malformed, expired,
 // already exchanged or revoked: the client restarts at the password step.
-func preAuthInvalid(c *fiber.Ctx) error {
+func preAuthInvalid(c fiber.Ctx) error {
 	return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{
 		"error": "Invalid or expired session. Please log in again.",
 		"code":  "PREAUTH_INVALID",
@@ -567,8 +567,8 @@ func (h *AuthHandler) verifyTOTP(ctx context.Context, user *repository.User, cod
 
 // checkTOTP runs verifyTOTP for a 2FA management action (disable,
 // regenerate) and answers a failure. handled=true means it responded.
-func (h *AuthHandler) checkTOTP(c *fiber.Ctx, user *repository.User, code, action string) (bool, error) {
-	res, err := h.verifyTOTP(c.UserContext(), user, code)
+func (h *AuthHandler) checkTOTP(c fiber.Ctx, user *repository.User, code, action string) (bool, error) {
+	res, err := h.verifyTOTP(c.Context(), user, code)
 	switch {
 	case err != nil:
 		log.Printf("%s for %s: %v", action, user.ID, err)
@@ -581,7 +581,7 @@ func (h *AuthHandler) checkTOTP(c *fiber.Ctx, user *repository.User, code, actio
 	return false, nil
 }
 
-func totpAlreadyEnabled(c *fiber.Ctx) error {
+func totpAlreadyEnabled(c fiber.Ctx) error {
 	return c.Status(fiber.StatusConflict).JSON(fiber.Map{"error": "2FA is already enabled", "code": "TOTP_ALREADY_ENABLED"})
 }
 
@@ -590,10 +590,10 @@ func totpAlreadyEnabled(c *fiber.Ctx) error {
 // pending secret; only the latest one can be confirmed by Enable2FA.
 //
 //	POST /api/profile/2fa/setup
-func (h *AuthHandler) Setup2FA(c *fiber.Ctx) error {
+func (h *AuthHandler) Setup2FA(c fiber.Ctx) error {
 	c.Set(fiber.HeaderCacheControl, "no-store")
 	userID := c.Locals(auth.UserIDKey).(string)
-	user, err := h.Repo.User.GetByID(c.UserContext(), userID)
+	user, err := h.Repo.User.GetByID(c.Context(), userID)
 	if err != nil {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "user not found"})
 	}
@@ -608,7 +608,7 @@ func (h *AuthHandler) Setup2FA(c *fiber.Ctx) error {
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to generate TOTP secret"})
 	}
-	if err := h.Repo.User.SetPendingTOTP(c.UserContext(), userID, key.Secret()); err != nil {
+	if err := h.Repo.User.SetPendingTOTP(c.Context(), userID, key.Secret()); err != nil {
 		if errors.Is(err, repository.ErrTOTPAlreadyEnabled) {
 			return totpAlreadyEnabled(c)
 		}
@@ -626,7 +626,7 @@ func (h *AuthHandler) Setup2FA(c *fiber.Ctx) error {
 // stores a new pending secret, so it is a POST.
 //
 //	GET /api/profile/2fa/setup → 405
-func (h *AuthHandler) Setup2FAMethodNotAllowed(c *fiber.Ctx) error {
+func (h *AuthHandler) Setup2FAMethodNotAllowed(c fiber.Ctx) error {
 	c.Set(fiber.HeaderAllow, fiber.MethodPost)
 	return c.Status(fiber.StatusMethodNotAllowed).JSON(fiber.Map{
 		"error": "2FA setup is a POST request",
@@ -642,17 +642,17 @@ type Enable2FARequest struct {
 	Password string `json:"password" validate:"required"`
 }
 
-func (h *AuthHandler) Enable2FA(c *fiber.Ctx) error {
+func (h *AuthHandler) Enable2FA(c fiber.Ctx) error {
 	c.Set(fiber.HeaderCacheControl, "no-store")
 	userID := c.Locals(auth.UserIDKey).(string)
 	var body Enable2FARequest
-	if err := c.BodyParser(&body); err != nil {
+	if err := c.Bind().Body(&body); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid body"})
 	}
 	if err := validate.Struct(&body); err != nil {
 		return validationFailed(c, err)
 	}
-	user, err := h.Repo.User.GetByID(c.UserContext(), userID)
+	user, err := h.Repo.User.GetByID(c.Context(), userID)
 	if err != nil {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "user not found"})
 	}
@@ -671,7 +671,7 @@ func (h *AuthHandler) Enable2FA(c *fiber.Ctx) error {
 	// Enabling bumps token_version: sessions opened with the password alone
 	// (possibly by whoever made the user turn 2FA on) end; this session
 	// continues with the token returned below.
-	version, err := h.Repo.User.ConfirmPendingTOTP(c.UserContext(), userID, func(secret string) (int64, bool) {
+	version, err := h.Repo.User.ConfirmPendingTOTP(c.Context(), userID, func(secret string) (int64, bool) {
 		return otp.MatchTOTP(body.Code, secret, time.Now())
 	})
 	switch {
@@ -707,7 +707,7 @@ func (h *AuthHandler) Enable2FA(c *fiber.Ctx) error {
 		resp["backup_codes"], resp["backup_codes_warning"] = []string{}, "could not generate backup codes; use Regenerate"
 		return c.JSON(resp)
 	}
-	if rerr := h.Repo.BackupCodes.ReplaceBackupCodes(c.UserContext(), userID, hashes); rerr != nil {
+	if rerr := h.Repo.BackupCodes.ReplaceBackupCodes(c.Context(), userID, hashes); rerr != nil {
 		log.Printf("backup codes store for %s: %v", userID, rerr)
 		resp["backup_codes"], resp["backup_codes_warning"] = []string{}, "could not store backup codes; use Regenerate"
 		return c.JSON(resp)
@@ -720,15 +720,15 @@ type Disable2FARequest struct {
 	Code string `json:"code" validate:"required"`
 }
 
-func (h *AuthHandler) Disable2FA(c *fiber.Ctx) error {
+func (h *AuthHandler) Disable2FA(c fiber.Ctx) error {
 	userID := c.Locals(auth.UserIDKey).(string)
-	user, err := h.Repo.User.GetByID(c.UserContext(), userID)
+	user, err := h.Repo.User.GetByID(c.Context(), userID)
 	if err != nil || !user.TOTPEnabled {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "2FA is not enabled"})
 	}
 
 	var body Disable2FARequest
-	if err := c.BodyParser(&body); err != nil {
+	if err := c.Bind().Body(&body); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid body"})
 	}
 	const action = "user.2fa_disable"
@@ -742,14 +742,14 @@ func (h *AuthHandler) Disable2FA(c *fiber.Ctx) error {
 	// Disabling bumps token_version: every other session, possibly the one
 	// that prompted the user to remove the second factor, ends. This
 	// session continues with the token returned below.
-	version, err := h.Repo.User.DisableTOTP(c.UserContext(), userID)
+	version, err := h.Repo.User.DisableTOTP(c.Context(), userID)
 	if err != nil {
 		log.Printf("2fa disable for %s: %v", userID, err)
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to disable 2FA"})
 	}
 	h.UserStates.Invalidate(userID)
 	h.totpLimiter().Reset(user.ID)
-	if derr := h.Repo.BackupCodes.DeleteBackupCodes(c.UserContext(), userID); derr != nil {
+	if derr := h.Repo.BackupCodes.DeleteBackupCodes(c.Context(), userID); derr != nil {
 		log.Printf("backup codes delete for %s: %v", userID, derr)
 	}
 	h.audit2FA(c, user.ID, user.Email, "user.2fa_disabled", "success", fiber.StatusOK)
@@ -767,10 +767,10 @@ func (h *AuthHandler) Disable2FA(c *fiber.Ctx) error {
 // users.token_version. The client discards its token afterwards.
 //
 //	POST /api/account/logout-all
-func (h *AuthHandler) LogoutAll(c *fiber.Ctx) error {
+func (h *AuthHandler) LogoutAll(c fiber.Ctx) error {
 	userID, _ := c.Locals(auth.UserIDKey).(string)
 	email, _ := c.Locals(auth.UserEmailKey).(string)
-	if _, err := h.Repo.User.BumpTokenVersion(c.UserContext(), userID); err != nil {
+	if _, err := h.Repo.User.BumpTokenVersion(c.Context(), userID); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "user not found", "code": "NOT_FOUND"})
 		}
@@ -788,15 +788,15 @@ type RegenerateBackupCodesRequest struct {
 
 // RegenerateBackupCodes replaces the user's backup codes with 10 fresh ones,
 // returned once. Requires a valid current TOTP code.
-func (h *AuthHandler) RegenerateBackupCodes(c *fiber.Ctx) error {
+func (h *AuthHandler) RegenerateBackupCodes(c fiber.Ctx) error {
 	c.Set(fiber.HeaderCacheControl, "no-store")
 	userID := c.Locals(auth.UserIDKey).(string)
-	user, err := h.Repo.User.GetByID(c.UserContext(), userID)
+	user, err := h.Repo.User.GetByID(c.Context(), userID)
 	if err != nil || !user.TOTPEnabled {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "2FA is not enabled"})
 	}
 	var body RegenerateBackupCodesRequest
-	if err := c.BodyParser(&body); err != nil {
+	if err := c.Bind().Body(&body); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid body"})
 	}
 	const action = "user.2fa_backup_codes_regenerate"
@@ -811,7 +811,7 @@ func (h *AuthHandler) RegenerateBackupCodes(c *fiber.Ctx) error {
 	if gerr != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to generate backup codes"})
 	}
-	if rerr := h.Repo.BackupCodes.ReplaceBackupCodes(c.UserContext(), userID, hashes); rerr != nil {
+	if rerr := h.Repo.BackupCodes.ReplaceBackupCodes(c.Context(), userID, hashes); rerr != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to store backup codes"})
 	}
 	h.audit2FA(c, user.ID, user.Email, "user.2fa_backup_codes_regenerated", "success", fiber.StatusOK)

@@ -9,8 +9,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/auth"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/handlers"
@@ -107,7 +108,7 @@ func TestAppTLSPutBundleCheck(t *testing.T) {
 	handler := func(sizer handlers.BundleSizer) *fiber.App {
 		h := &handlers.AppTLSHandler{Repo: tf.repo, Bundles: sizer}
 		app := fiber.New(fiber.Config{ErrorHandler: ErrorHandler})
-		app.Put("/api/projects/:id/apps/:appId/tls", func(c *fiber.Ctx) error {
+		app.Put("/api/projects/:id/apps/:appId/tls", func(c fiber.Ctx) error {
 			c.Locals(auth.UserIDKey, tf.userIDs["owner"])
 			return h.Put(c)
 		})
@@ -153,7 +154,7 @@ func TestAppTLSPutBundleCheck(t *testing.T) {
 	raw, _ := json.Marshal(gateway("acme", hosts...))
 	req := httptest.NewRequest(http.MethodPut, tf.url, strings.NewReader(string(raw)))
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := handler(broken).Test(req, 5000)
+	resp, err := handler(broken).Test(req, fiber.TestConfig{Timeout: 5 * time.Second, FailOnTimeout: true})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
-	"github.com/gofiber/fiber/v2/middleware/logger"
+	"github.com/gofiber/fiber/v3"
+	"github.com/gofiber/fiber/v3/middleware/logger"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/auth"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/handlers"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
@@ -38,7 +38,7 @@ type OnConfigUpdated func(projectID string)
 // fiber.NewError by ~36 /host/* handlers — including cross-tenant lookups —
 // reached the dashboard as a server failure. INTERNAL_ERROR is now
 // reserved for 5xx.
-func ErrorHandler(c *fiber.Ctx, err error) error {
+func ErrorHandler(c fiber.Ctx, err error) error {
 	status, body := errorResponse(err)
 	if status >= fiber.StatusInternalServerError {
 		log.Printf("[fiber ErrorHandler] %s %s: %d: %v", c.Method(), c.Path(), status, err)
@@ -174,11 +174,10 @@ func seedBuiltinRules(ctx context.Context, repo *repository.Repository, delay ti
 // (TestDBAgentSecurityDataWithoutGRPCServer).
 func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repository, onConfigUpdated OnConfigUpdated, geoEnricher handlers.GeoEnricher, decisionBroker *agentserver.DecisionBroker, agentServer *agentserver.Server, secDataH *handlers.SecurityDataHandler, currentVersion string, opts ...AppOption) *fiber.App {
 	app := fiber.New(fiber.Config{
-		DisableStartupMessage: true,
-		ErrorHandler:          ErrorHandler,
-		ReadTimeout:           httpReadTimeout,
-		WriteTimeout:          httpWriteTimeout,
-		IdleTimeout:           httpIdleTimeout,
+		ErrorHandler: ErrorHandler,
+		ReadTimeout:  httpReadTimeout,
+		WriteTimeout: httpWriteTimeout,
+		IdleTimeout:  httpIdleTimeout,
 		// No handler reads a form or a file; they all read JSON. Without the pre-parse a multipart
 		// body is not copied into form values before a handler looks at it, which an upload of a
 		// private key would otherwise leave behind.
@@ -274,10 +273,8 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	// rows); its own limiter counts failed requests per IP and stops them
 	// before the argon2id key check.
 	//
-	// Registered BEFORE the /api/internal/host group below: Fiber v2 matches
-	// group middleware by plain path prefix, so "/api/internal/host" would
-	// otherwise run rateAgentByIP and RequireAgentKey on
-	// "/api/internal/host-enroll" first (TestEnrollRouteNotBehindIngestGroup).
+	// Must not run rateAgentByIP and RequireAgentKey of the /api/internal/host
+	// group below (TestEnrollRouteNotBehindIngestGroup).
 	rateEnrollByIP := RateLimitEnrollByIP(cfg)
 	enrollment := &application.HostEnrollment{
 		Store:          repo.HostEnroll,
@@ -315,7 +312,7 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	// Public and unauthenticated, and it validates a secret: without a limiter
 	// an invite token can be guessed at network speed.
 	app.Get("/api/invite/:token", rateAuthByIP, inviteH.GetInviteInfo)
-	app.Get("/api/version", rateAuthByIP, func(c *fiber.Ctx) error {
+	app.Get("/api/version", rateAuthByIP, func(c fiber.Ctx) error {
 		return c.JSON(fiber.Map{"version": currentVersion})
 	})
 
@@ -731,7 +728,7 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	pViewer.Get("/agents/:agentId/block-window", rateReadByUser, blockWindowH.List)
 	pViewer.Delete("/agents/:agentId/block-window/:entryId", RequireProjectAccess(repo, "member"), rateWriteByUser, blockWindowH.Delete)
 
-	app.Get("/health", func(c *fiber.Ctx) error {
+	app.Get("/health", func(c fiber.Ctx) error {
 		return c.JSON(fiber.Map{"status": "ok"})
 	})
 	app.Get("/ready", rateReadByUser, handlers.Readiness(newReadiness(ctx, cfg, repo.DB.Ping, agentServer)))
@@ -740,7 +737,7 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	// with 200 — a removed endpoint (e.g. /api/users/search) must look
 	// removed. Unauthenticated requests never get here: the /api group's JWT
 	// middleware answers them with 401 first.
-	app.All("/api/*", func(c *fiber.Ctx) error {
+	app.All("/api/*", func(c fiber.Ctx) error {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "Not found.", "code": "NOT_FOUND"})
 	})
 

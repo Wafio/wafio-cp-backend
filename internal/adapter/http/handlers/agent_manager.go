@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/auth"
@@ -50,7 +50,7 @@ type AgentManagerHandler struct {
 // existing callers).
 //
 //	GET /api/fleet/agents?kind=waf&project=<uuid>&limit=&offset=
-func (h *AgentManagerHandler) ListAgents(c *fiber.Ctx) error {
+func (h *AgentManagerHandler) ListAgents(c fiber.Ctx) error {
 	userID, _ := c.Locals(auth.UserIDKey).(string)
 	userRole, _ := c.Locals(auth.UserRoleKey).(string)
 	kind := c.Query("kind")
@@ -67,7 +67,7 @@ func (h *AgentManagerHandler) ListAgents(c *fiber.Ctx) error {
 	if projectID != "" {
 		hasAccess := userRole == "admin"
 		if !hasAccess {
-			role, _ := h.Repo.ProjectMember.GetRole(c.UserContext(), projectID, userID)
+			role, _ := h.Repo.ProjectMember.GetRole(c.Context(), projectID, userID)
 			hasAccess = role != ""
 		}
 		if !hasAccess {
@@ -75,7 +75,7 @@ func (h *AgentManagerHandler) ListAgents(c *fiber.Ctx) error {
 		}
 		listUser = ""
 	}
-	rows, err := h.Repo.EBPF.ListAgentsForUser(c.UserContext(), listUser, projectID, kind)
+	rows, err := h.Repo.EBPF.ListAgentsForUser(c.Context(), listUser, projectID, kind)
 	if err != nil {
 		slog.Error("fleet_list_failed", "err", err)
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
@@ -103,7 +103,7 @@ func (h *AgentManagerHandler) ListAgents(c *fiber.Ctx) error {
 // registrant removed from the project gets 404 like any outsider.
 //
 //	GET /api/fleet/agents/:agentId
-func (h *AgentManagerHandler) GetAgent(c *fiber.Ctx) error {
+func (h *AgentManagerHandler) GetAgent(c fiber.Ctx) error {
 	userID, _ := c.Locals(auth.UserIDKey).(string)
 	userRole, _ := c.Locals(auth.UserRoleKey).(string)
 	agentID := c.Params("agentId")
@@ -113,7 +113,7 @@ func (h *AgentManagerHandler) GetAgent(c *fiber.Ctx) error {
 	if _, err := uuid.Parse(agentID); err != nil {
 		return notFound()
 	}
-	agentInfo, err := h.Repo.EBPF.GetAgentByID(c.UserContext(), agentID)
+	agentInfo, err := h.Repo.EBPF.GetAgentByID(c.Context(), agentID)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && (agentInfo == nil || agentInfo.ProjectID == "")) {
 		return notFound()
 	}
@@ -122,11 +122,11 @@ func (h *AgentManagerHandler) GetAgent(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "internal error", "code": "INTERNAL_ERROR"})
 	}
 	if userRole != "admin" {
-		if role, _ := h.Repo.ProjectMember.GetRole(c.UserContext(), agentInfo.ProjectID, userID); role == "" {
+		if role, _ := h.Repo.ProjectMember.GetRole(c.Context(), agentInfo.ProjectID, userID); role == "" {
 			return notFound()
 		}
 	}
-	rows, err := h.Repo.EBPF.ListAgentsForUser(c.UserContext(), "", agentInfo.ProjectID, "")
+	rows, err := h.Repo.EBPF.ListAgentsForUser(c.Context(), "", agentInfo.ProjectID, "")
 	if err != nil {
 		slog.Error("fleet_agent_load_failed", "err", err)
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "internal error", "code": "INTERNAL_ERROR"})
@@ -144,14 +144,14 @@ func (h *AgentManagerHandler) GetAgent(c *fiber.Ctx) error {
 // agent's database record.
 //
 //	GET /api/projects/:id/fleet/agents/:agentId/security-data
-func (h *AgentManagerHandler) GetAgentSecurityData(c *fiber.Ctx) error {
+func (h *AgentManagerHandler) GetAgentSecurityData(c fiber.Ctx) error {
 	projectID := c.Params("id")
 	agentID := c.Params("agentId")
 	userID, _ := c.Locals(auth.UserIDKey).(string)
 
 	// Verify caller has access to this project (already done by middleware, but
 	// double-check agent belongs to the project to prevent cross-tenant leaks).
-	agentInfo, err := h.Repo.EBPF.GetAgentByID(c.UserContext(), agentID)
+	agentInfo, err := h.Repo.EBPF.GetAgentByID(c.Context(), agentID)
 	if err != nil || agentInfo == nil || agentInfo.ProjectID != projectID {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "agent not found"})
 	}
@@ -186,7 +186,7 @@ func (h *AgentManagerHandler) GetAgentSecurityData(c *fiber.Ctx) error {
 // stored as "host"; the response reports the stored kind.
 //
 //	POST /api/projects/:id/agents  { name, kind }
-func (h *AgentManagerHandler) RegisterAgent(c *fiber.Ctx) error {
+func (h *AgentManagerHandler) RegisterAgent(c fiber.Ctx) error {
 	userID, _ := c.Locals("user_id").(string)
 	projectID := c.Params("id")
 	if projectID == "" {
@@ -197,7 +197,7 @@ func (h *AgentManagerHandler) RegisterAgent(c *fiber.Ctx) error {
 		Name string `json:"name"`
 		Kind string `json:"kind"`
 	}
-	err := c.BodyParser(&req)
+	err := c.Bind().Body(&req)
 	req.Name = strings.TrimSpace(req.Name)
 	if err != nil || req.Name == "" {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "name is required", "code": "VALIDATION_FAILED"})
@@ -215,7 +215,7 @@ func (h *AgentManagerHandler) RegisterAgent(c *fiber.Ctx) error {
 			"code":  "INVALID_KIND",
 		})
 	}
-	if _, err := h.Repo.Project.GetByID(c.UserContext(), projectID); err != nil {
+	if _, err := h.Repo.Project.GetByID(c.Context(), projectID); err != nil {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "project not found", "code": "PROJECT_NOT_FOUND"})
 	}
 
@@ -226,7 +226,7 @@ func (h *AgentManagerHandler) RegisterAgent(c *fiber.Ctx) error {
 	}
 	apiKey := hex.EncodeToString(kb)
 
-	agent, err := h.Repo.EBPF.RegisterAgentKind(c.UserContext(), userID, projectID, req.Name, apiKey, kind)
+	agent, err := h.Repo.EBPF.RegisterAgentKind(c.Context(), userID, projectID, req.Name, apiKey, kind)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return c.Status(fiber.StatusConflict).JSON(fiber.Map{
@@ -247,7 +247,7 @@ func (h *AgentManagerHandler) RegisterAgent(c *fiber.Ctx) error {
 		})
 	}
 	req.Kind = kind
-	_ = h.Repo.Audit.Log(c.UserContext(), repository.AuditEvent{
+	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
 		ProjectID: projectID, ActorUserID: userID,
 		Action: repository.AuditAgentRegistered, TargetType: "agent", TargetID: agent.ID,
 		TargetName: agent.Name,
@@ -266,7 +266,7 @@ func (h *AgentManagerHandler) RegisterAgent(c *fiber.Ctx) error {
 // CASCADE declared on those tables.
 //
 //	DELETE /api/fleet/agents/:agentId[?force=1]
-func (h *AgentManagerHandler) DeleteAgent(c *fiber.Ctx) error {
+func (h *AgentManagerHandler) DeleteAgent(c fiber.Ctx) error {
 	// No project in the path: deleteAgentChecked authorises the caller
 	// against the agent's own project (membership with member or owner role).
 	const anyProjectID = ""
@@ -277,7 +277,7 @@ func (h *AgentManagerHandler) DeleteAgent(c *fiber.Ctx) error {
 // RequireProjectAccess("member"). An agent of another project is a 404.
 //
 //	DELETE /api/projects/:id/agents/:agentId[?force=1]
-func (h *AgentManagerHandler) DeleteProjectAgent(c *fiber.Ctx) error {
+func (h *AgentManagerHandler) DeleteProjectAgent(c fiber.Ctx) error {
 	return deleteAgentChecked(c, h.Repo, c.Params("id"), c.Params("agentId"), h.AgentServer)
 }
 
@@ -299,12 +299,12 @@ func (h *AgentManagerHandler) DeleteProjectAgent(c *fiber.Ctx) error {
 // The delete is a soft delete (repository.EBPFRepo.DeleteAgent); agentSrv,
 // when it is the gRPC server, is told to forget the agent's cached ID so a
 // still-connected stream stops attributing decisions to it.
-func deleteAgentChecked(c *fiber.Ctx, repo *repository.Repository, routeProjectID, agentID string, agentSrv any) error {
+func deleteAgentChecked(c fiber.Ctx, repo *repository.Repository, routeProjectID, agentID string, agentSrv any) error {
 	userID, _ := c.Locals(auth.UserIDKey).(string)
 	systemRole, _ := c.Locals(auth.UserRoleKey).(string)
 	force := parseForceFlag(c.Query("force"))
 
-	agent, err := repo.EBPF.GetAgentByID(c.UserContext(), agentID)
+	agent, err := repo.EBPF.GetAgentByID(c.Context(), agentID)
 	if err != nil {
 		if isNotFoundOrInvalidID(err) {
 			return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "agent not found", "code": "AGENT_NOT_FOUND"})
@@ -316,7 +316,7 @@ func deleteAgentChecked(c *fiber.Ctx, repo *repository.Repository, routeProjectI
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "agent not found", "code": "AGENT_NOT_FOUND"})
 	}
 	if systemRole != "admin" {
-		memberRole, _ := repo.ProjectMember.GetRole(c.UserContext(), agent.ProjectID, userID)
+		memberRole, _ := repo.ProjectMember.GetRole(c.Context(), agent.ProjectID, userID)
 		if memberRole == "" {
 			// Not a member: do not disclose that the agent exists.
 			return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "agent not found", "code": "AGENT_NOT_FOUND"})
@@ -329,7 +329,7 @@ func deleteAgentChecked(c *fiber.Ctx, repo *repository.Repository, routeProjectI
 		return c.Status(fiber.StatusConflict).JSON(agentOnlineConflict(agent))
 	}
 
-	if err := repo.EBPF.DeleteAgent(c.UserContext(), agent.ProjectID, agentID); err != nil {
+	if err := repo.EBPF.DeleteAgent(c.Context(), agent.ProjectID, agentID); err != nil {
 		if isNotFoundOrInvalidID(err) {
 			return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "agent not found", "code": "AGENT_NOT_FOUND"})
 		}
@@ -339,7 +339,7 @@ func deleteAgentChecked(c *fiber.Ctx, repo *repository.Repository, routeProjectI
 	if f, ok := agentSrv.(interface{ ForgetAgent(agentID string) }); ok {
 		f.ForgetAgent(agentID)
 	}
-	_ = repo.Audit.Log(c.UserContext(), repository.AuditEvent{
+	_ = repo.Audit.Log(c.Context(), repository.AuditEvent{
 		ProjectID: agent.ProjectID, ActorUserID: userID,
 		Action: repository.AuditAgentDeleted, TargetType: "agent", TargetID: agentID,
 		TargetName: agent.Name,
@@ -393,29 +393,29 @@ func agentOnlineConflict(agent *repository.EBPFAgent) fiber.Map {
 // ──────────────────────────────────────────────────────────────────────────────
 
 // ── Per-app WAF config ───────────────────────────────────────────────────────
-func (h *AgentManagerHandler) GetAppConfig(c *fiber.Ctx) error {
+func (h *AgentManagerHandler) GetAppConfig(c fiber.Ctx) error {
 	projectID := c.Params("id")
 	agentID := c.Params("agentId")
 	appID := c.Params("appId")
 
-	_, err := h.Repo.Project.GetByID(c.UserContext(), projectID)
+	_, err := h.Repo.Project.GetByID(c.Context(), projectID)
 	if err != nil {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "project not found"})
 	}
-	agent, err := h.Repo.EBPF.GetAgentByID(c.UserContext(), agentID)
+	agent, err := h.Repo.EBPF.GetAgentByID(c.Context(), agentID)
 	if err != nil || agent == nil || agent.ProjectID != projectID {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "agent not found"})
 	}
-	app, err := h.Repo.App.GetByID(c.UserContext(), appID)
+	app, err := h.Repo.App.GetByID(c.Context(), appID)
 	if err != nil || app == nil || app.ProjectID != projectID {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "app not found"})
 	}
 
-	revision, revisionErr := h.Repo.WAF.AppConfigRevision(c.UserContext(), projectID, appID)
+	revision, revisionErr := h.Repo.WAF.AppConfigRevision(c.Context(), projectID, appID)
 	if revisionErr != nil {
 		return c.Status(500).JSON(fiber.Map{"error": "failed to load configuration revision"})
 	}
-	cfg, err := h.Repo.WAF.GetAppConfig(c.UserContext(), appID)
+	cfg, err := h.Repo.WAF.GetAppConfig(c.Context(), appID)
 	if err == nil && cfg != nil {
 		// Merge project-level challenge config into per-app rules_json if
 		// the app config doesn't define its own challenge settings.
@@ -432,7 +432,7 @@ func (h *AgentManagerHandler) GetAppConfig(c *fiber.Ctx) error {
 		}, flags))
 	}
 	// Fallback to project config.
-	pc, perr := h.Repo.Project.GetConfig(c.UserContext(), projectID)
+	pc, perr := h.Repo.Project.GetConfig(c.Context(), projectID)
 	if perr == nil && pc != nil {
 		rules, flags := configForReader(c, injectChallengeDefaults(pc.RulesJSON))
 		return c.JSON(withFlags(fiber.Map{
@@ -571,7 +571,7 @@ func stampChallengeTemplateVersion(rulesJSON []byte) []byte {
 
 // when the app config doesn't define its own challenge settings.
 // This ensures the UI shows the project-level challenge state for per-app forms.
-func mergeProjectChallenge(c *fiber.Ctx, h *AgentManagerHandler, projectID string, appJSON []byte) []byte {
+func mergeProjectChallenge(c fiber.Ctx, h *AgentManagerHandler, projectID string, appJSON []byte) []byte {
 	var appMap map[string]interface{}
 	if err := json.Unmarshal(appJSON, &appMap); err != nil {
 		return appJSON
@@ -583,7 +583,7 @@ func mergeProjectChallenge(c *fiber.Ctx, h *AgentManagerHandler, projectID strin
 		}
 	}
 	// Load project-level config and copy the challenge block.
-	pc, err := h.Repo.Project.GetConfig(c.UserContext(), projectID)
+	pc, err := h.Repo.Project.GetConfig(c.Context(), projectID)
 	if err != nil || pc == nil {
 		return appJSON
 	}
@@ -610,29 +610,29 @@ type putAppConfigBody struct {
 // PutAppConfig writes per-app WAF config (rules_json + sensitivity).
 //
 //	PUT /api/projects/:id/agents/:agentId/routes/:appId/config
-func (h *AgentManagerHandler) PutAppConfig(c *fiber.Ctx) error {
+func (h *AgentManagerHandler) PutAppConfig(c fiber.Ctx) error {
 	userID, _ := c.Locals("user_id").(string)
 	projectID := c.Params("id")
 	agentID := c.Params("agentId")
 	appID := c.Params("appId")
 
 	var body putAppConfigBody
-	if err := c.BodyParser(&body); err != nil {
+	if err := c.Bind().Body(&body); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid body"})
 	}
 	if bad, err := rejectInvalidRulesJSON(c, body.RulesJSON); bad {
 		return err
 	}
 
-	_, err := h.Repo.Project.GetByID(c.UserContext(), projectID)
+	_, err := h.Repo.Project.GetByID(c.Context(), projectID)
 	if err != nil {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "project not found"})
 	}
-	agent, err := h.Repo.EBPF.GetAgentByID(c.UserContext(), agentID)
+	agent, err := h.Repo.EBPF.GetAgentByID(c.Context(), agentID)
 	if err != nil || agent == nil || agent.ProjectID != projectID {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "agent not found"})
 	}
-	app, err := h.Repo.App.GetByID(c.UserContext(), appID)
+	app, err := h.Repo.App.GetByID(c.Context(), appID)
 	if err != nil || app == nil || app.ProjectID != projectID {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "app not found"})
 	}
@@ -652,7 +652,7 @@ func (h *AgentManagerHandler) PutAppConfig(c *fiber.Ctx) error {
 
 	rulesBytes = stampChallengeTemplateVersion(rulesBytes)
 
-	revision, err := h.Repo.WAF.SaveAppConfigRevision(c.UserContext(), projectID, appID, userID, *body.ExpectedRevision, rulesBytes, storedDetectionLevel, nil)
+	revision, err := h.Repo.WAF.SaveAppConfigRevision(c.Context(), projectID, appID, userID, *body.ExpectedRevision, rulesBytes, storedDetectionLevel, nil)
 	if errors.Is(err, repository.ErrConfigRevisionConflict) {
 		return c.Status(409).JSON(fiber.Map{"error": "configuration changed; reload before saving", "code": "CONFIG_CONFLICT"})
 	}
@@ -663,7 +663,7 @@ func (h *AgentManagerHandler) PutAppConfig(c *fiber.Ctx) error {
 	if h.AgentServer != nil {
 		go h.AgentServer.PushBundleToProject(projectID)
 	}
-	if auditErr := h.Repo.Audit.Log(c.UserContext(), repository.AuditEvent{
+	if auditErr := h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
 		ProjectID: projectID, ActorUserID: userID,
 		Action: repository.AuditWafAppConfigUpdated, TargetType: "app", TargetID: appID,
 		TargetName: app.Name,
@@ -687,7 +687,7 @@ func (h *AgentManagerHandler) PutAppConfig(c *fiber.Ctx) error {
 //
 // PutAgentProxyPort retires the unused agent-wide port setting. Current bundles
 // carry independent route listen_port fields; the old stored override has no reader.
-func (h *AgentManagerHandler) PutAgentProxyPort(c *fiber.Ctx) error {
+func (h *AgentManagerHandler) PutAgentProxyPort(c fiber.Ctx) error {
 	return c.Status(fiber.StatusGone).JSON(fiber.Map{"error": "agent-wide proxy port is retired; configure listen_port on each application route", "code": "USE_ROUTE_LISTEN_PORT"})
 }
 
@@ -717,9 +717,9 @@ func buildConfigMeta(parsed *engine.LoadResult, rulesBytes []byte, extra map[str
 	return m
 }
 
-func (h *AgentManagerHandler) ResetAppConfig(c *fiber.Ctx) error {
+func (h *AgentManagerHandler) ResetAppConfig(c fiber.Ctx) error {
 	projectID, appID := c.Params("id"), c.Params("appId")
-	agent, err := h.Repo.EBPF.GetAgentByID(c.UserContext(), c.Params("agentId"))
+	agent, err := h.Repo.EBPF.GetAgentByID(c.Context(), c.Params("agentId"))
 	if err != nil || agent == nil || agent.ProjectID != projectID {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "agent not found"})
 	}
@@ -728,7 +728,7 @@ func (h *AgentManagerHandler) ResetAppConfig(c *fiber.Ctx) error {
 		return c.Status(428).JSON(fiber.Map{"error": "expected_revision is required"})
 	}
 	userID, _ := c.Locals(auth.UserIDKey).(string)
-	revision, saveErr := h.Repo.WAF.SaveAppConfigRevision(c.UserContext(), projectID, appID, userID, expected, nil, storedDetectionLevel, nil)
+	revision, saveErr := h.Repo.WAF.SaveAppConfigRevision(c.Context(), projectID, appID, userID, expected, nil, storedDetectionLevel, nil)
 	if errors.Is(saveErr, repository.ErrConfigRevisionConflict) {
 		return c.Status(409).JSON(fiber.Map{"error": "configuration changed; reload before resetting", "code": "CONFIG_CONFLICT"})
 	}
@@ -741,7 +741,7 @@ func (h *AgentManagerHandler) ResetAppConfig(c *fiber.Ctx) error {
 	if h.AgentServer != nil {
 		go h.AgentServer.PushBundleToProject(projectID)
 	}
-	_ = h.Repo.Audit.Log(c.UserContext(), repository.AuditEvent{ProjectID: projectID, ActorUserID: userID, Action: "waf.app_config_inherited", TargetType: "app", TargetID: appID, IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent())})
+	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{ProjectID: projectID, ActorUserID: userID, Action: "waf.app_config_inherited", TargetType: "app", TargetID: appID, IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent())})
 	return c.JSON(fiber.Map{"ok": true, "source": "project", "config_revision": revision})
 }
 

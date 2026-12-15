@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"sync"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 )
 
@@ -125,7 +125,7 @@ func decrementOrDelete[K comparable](m map[K]int, k K) {
 // sseStreamLimitResponse answers a refused stream with 429 STREAM_LIMIT,
 // naming the ceiling that refused it: the account's, the project owner's
 // (with its size, perOwner) or the project's.
-func sseStreamLimitResponse(c *fiber.Ctx, err error, what string, perOwner int) error {
+func sseStreamLimitResponse(c fiber.Ctx, err error, what string, perOwner int) error {
 	msg := "too many open " + what + " streams for this project; close an existing one and retry"
 	switch {
 	case errors.Is(err, errStreamLimitUser):

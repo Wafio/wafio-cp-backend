@@ -8,7 +8,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/auth"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 	"github.com/wafio/wafio-cp-backend/internal/testutil/dbfixture"
@@ -48,7 +48,7 @@ func deleteStreamsRepo(t *testing.T) *repository.Repository {
 }
 
 func asUser(uid string) fiber.Handler {
-	return func(c *fiber.Ctx) error {
+	return func(c fiber.Ctx) error {
 		c.Locals(auth.UserIDKey, uid)
 		return c.Next()
 	}
