@@ -71,6 +71,10 @@ type CorrelationEvent struct {
 	ProcessStartNS uint64
 	CgroupID       uint64
 	Timestamp      time.Time
+	// Host is the agent the event came from. Ingest runs every host of a
+	// project through one engine, and PIDs and cgroup ids are per host, so
+	// the entity includes it. Empty on the agent, which sees its own events.
+	Host string
 }
 
 // MatchConditions ANDs all stage conditions. Ops: eq, neq, in, starts_with,

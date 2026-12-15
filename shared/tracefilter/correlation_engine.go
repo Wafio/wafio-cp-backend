@@ -214,12 +214,12 @@ func stageMatches(rule *CorrelationRule, idx int, ev CorrelationEvent, prevAt, n
 	return MatchConditions(ev, rule.Stages[idx].Conditions)
 }
 
-// entityKey identifies the correlation scope for an event.
+// entityKey identifies the correlation scope for an event, on its host.
 func entityKey(rule *CorrelationRule, ev CorrelationEvent) string {
 	if rule.Entity == CorrelateByCgroup {
-		return fmt.Sprintf("cg:%d", ev.CgroupID)
+		return fmt.Sprintf("%s|cg:%d", ev.Host, ev.CgroupID)
 	}
-	return fmt.Sprintf("p:%d:%d", ev.PID, ev.ProcessStartNS)
+	return fmt.Sprintf("%s|p:%d:%d", ev.Host, ev.PID, ev.ProcessStartNS)
 }
 
 // sweepLocked drops chains whose last progress is outside any plausible

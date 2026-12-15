@@ -40,6 +40,31 @@ func TestCorrelationStepsReportEachStage(t *testing.T) {
 	}
 }
 
+// Ingest runs every host of a project through one engine: steps on two hosts
+// with the same cgroup id (or PID and start) are two entities, not one chain.
+func TestCorrelationEntityIsPerHost(t *testing.T) {
+	for _, entity := range []string{CorrelateByCgroup, CorrelateByProcess} {
+		rule := dropChmodExec(CorrelationActionEscalate)
+		rule.Entity = entity
+		e := NewCorrelationEngine(rule)
+		base := time.Now()
+		step := func(host, name string, i int) []string {
+			ev := engineEvent(name, "/tmp/x", base.Add(time.Duration(i)*time.Second))
+			ev.Host, ev.CgroupID = host, 4242
+			return e.Evaluate(ev)
+		}
+		step("agent-a", "openat", 0)
+		step("agent-b", "chmod", 1)
+		if got := step("agent-b", "execve", 2); len(got) != 0 {
+			t.Fatalf("%s: chain completed across hosts: %v", entity, got)
+		}
+		step("agent-a", "chmod", 3)
+		if got := step("agent-a", "execve", 4); len(got) != 1 {
+			t.Fatalf("%s: chain on one host did not complete: %v", entity, got)
+		}
+	}
+}
+
 func TestCorrelationBoundedState(t *testing.T) {
 	rule := &CorrelationRule{
 		ID: "one-stage", Entity: CorrelateByProcess, MaxSpan: time.Hour,
