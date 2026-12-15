@@ -747,6 +747,7 @@ func builtinRules(projectID, hostID string) []domain.DetectionRule {
 	rules = append(rules, alreadyRootRules(projectID)...)
 	rules = append(rules, runtimeNoiseRules(projectID)...)
 	rules = append(rules, expectedReaderRules(projectID)...)
+	rules = append(rules, systemdCredentialRules(projectID)...)
 	for i := range rules {
 		rules[i].HostID = hostID
 		rule := &rules[i]
@@ -1021,6 +1022,68 @@ func systemServiceRules(projectID string) []domain.DetectionRule {
 			},
 			Priority: 44,
 			Tags:     []string{"systemd", "unverified-identity", "expected"},
+		},
+	}
+}
+
+// systemdCredentialRules calibrate the credential setup systemd does for a
+// unit with LoadCredential or ImportCredential (migration 000129). The
+// unit's forked child, "(<binary>)", forks once more; that grandchild of PID 1,
+// "(sd-mkdcreds)", mounts a tmpfs (ramfs where tmpfs is missing) on a
+// descriptor, so the target shows as /proc/self/fd/N, changes its
+// propagation, and moves the store it prepared on /dev/shm (MS_MOVE) into
+// place. systemd-tmpfiles-clean does it every day on Ubuntu 24.04, and each
+// run opened a HIGH "Privilege Escalation" incident.
+//
+// Name-and-lineage matches like the unit sandbox rule: kept at MEDIUM and
+// tagged unverified-identity, never lower, only for root on the host (not in a
+// container), and only for those file systems, no source at all, or a move
+// from /dev/shm.
+func systemdCredentialRules(projectID string) []domain.DetectionRule {
+	sev := func(n int) *int { return &n }
+	return []domain.DetectionRule{
+		{
+			ProjectID:         projectID,
+			Name:              "Downgrade systemd unit credential mounts",
+			Description:       "systemd sets up a unit's credentials (LoadCredential, ImportCredential) in a grandchild it names \"(sd-mkdcreds)\": a tmpfs or ramfs mounted on a descriptor (/proc/self/fd/N) and a propagation change on it. systemd-tmpfiles-clean does this every day. Kept at MEDIUM and tagged, only for root on the host, that name, a parenthesised parent and a systemd grandparent.",
+			Enabled:           true,
+			Action:            domain.RuleActionDowngrade,
+			SeverityOverride:  sev(2),
+			SkipSeverityGuard: true,
+			SkipWriteGuard:    true,
+			Conditions: []domain.RuleCondition{
+				{Field: "event_name", Op: "eq", Value: "mount"},
+				{Field: "comm", Op: "eq", Value: "(sd-mkdcreds)"},
+				{Field: "parent_comm", Op: "glob", Value: "(*)"},
+				{Field: "grandparent_comm", Op: "eq", Value: "systemd"},
+				{Field: "filename", Op: "in", Value: []string{"", "tmpfs", "ramfs"}},
+				{Field: "uid", Op: "eq", Value: 0},
+				{Field: "is_container", Op: "eq", Value: false},
+			},
+			Priority: 78,
+			Tags:     []string{"systemd", "credentials", "unverified-identity", "expected"},
+		},
+		{
+			ProjectID:         projectID,
+			Name:              "Downgrade systemd unit credential moves",
+			Description:       "systemd prepares a unit's credentials on /dev/shm in a mount namespace of their own, then a grandchild it names \"(sd-mkdcreds)\" moves that mount into place (MS_MOVE onto /proc/self/fd/N). Kept at MEDIUM and tagged, only for root on the host, that name, a parenthesised parent, a systemd grandparent, a move and the source /dev/shm.",
+			Enabled:           true,
+			Action:            domain.RuleActionDowngrade,
+			SeverityOverride:  sev(2),
+			SkipSeverityGuard: true,
+			SkipWriteGuard:    true,
+			Conditions: []domain.RuleCondition{
+				{Field: "event_name", Op: "eq", Value: "mount"},
+				{Field: "comm", Op: "eq", Value: "(sd-mkdcreds)"},
+				{Field: "parent_comm", Op: "glob", Value: "(*)"},
+				{Field: "grandparent_comm", Op: "eq", Value: "systemd"},
+				{Field: "filename", Op: "eq", Value: "/dev/shm"},
+				{Field: "flags", Op: "bit_and", Value: 8192}, // MS_MOVE
+				{Field: "uid", Op: "eq", Value: 0},
+				{Field: "is_container", Op: "eq", Value: false},
+			},
+			Priority: 79,
+			Tags:     []string{"systemd", "credentials", "unverified-identity", "expected"},
 		},
 	}
 }

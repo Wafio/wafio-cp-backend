@@ -82,7 +82,8 @@ func TestIdentityMigrationMatchesBuiltins(t *testing.T) {
 	// TestAlreadyRootMigrationMatchesBuiltins; 000118:
 	// TestRuntimeNoiseMigrationMatchesBuiltins; 000121:
 	// TestWAFAgentTLSKeyMigrationMatchesBuiltins; 000125:
-	// TestWAFAgentTLSKeyDirMigrationMatchesBuiltins).
+	// TestWAFAgentTLSKeyDirMigrationMatchesBuiltins; 000129:
+	// TestSystemdCredentialMigrationMatchesBuiltins).
 	later := map[string]bool{tlsKeyRuleName: true}
 	for _, name := range tlsKeyDirRuleNames() {
 		later[name] = true
@@ -103,6 +104,9 @@ func TestIdentityMigrationMatchesBuiltins(t *testing.T) {
 		later[r.Name] = true
 	}
 	for _, r := range expectedReaderRules("p") {
+		later[r.Name] = true
+	}
+	for _, r := range systemdCredentialRules("p") {
 		later[r.Name] = true
 	}
 	for _, r := range builtinRules("p", "h") {
