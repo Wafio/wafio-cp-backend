@@ -20,7 +20,7 @@ The Wafio control plane: the HTTP API and gRPC server that agents connect to, th
 
 ## Requirements
 
-- Go 1.26.0 (`go` line of `go.mod`) with the `go1.26.11` toolchain (`toolchain` line), which the `go` command fetches on first use.
+- Go 1.26.0 (`go` line of `go.mod`) with the `go1.26.12` toolchain (`toolchain` line), which the `go` command fetches on first use.
 - PostgreSQL with TimescaleDB for anything that touches the database. `docker-compose.yml` starts `timescale/timescaledb:2.17.2-pg17`.
 - For the gates: `golangci-lint`, `gitleaks` 8.30.1, `python3` and `openssl`. A release needs nothing more here; `syft`, `gh` and the release signing key are needs of wafio-release. To regenerate the protocol code: `protoc` 36.2, `protoc-gen-go` 1.36.11, `protoc-gen-go-grpc` 1.6.1.
 - Linux for the test suite.
