@@ -33,6 +33,9 @@ func TestDBBundleCarriesFCGIKeepConnOnlyWhenOn(t *testing.T) {
 		}
 		for _, a := range bundle.Apps {
 			if a["app_id"] == appID {
+				if a["upstream"] != "fcgi://127.0.0.1:9000" {
+					t.Fatalf("upstream = %v, want the form every agent reads", a["upstream"])
+				}
 				value, present = a["fcgi_keep_conn"]
 				return value, present
 			}
