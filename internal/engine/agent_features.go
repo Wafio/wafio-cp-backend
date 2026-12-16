@@ -70,9 +70,16 @@ const (
 	FeatureEdgeCache       = "edge_cache"
 )
 
-// EdgeFeatures says which parts of the edge settings a WAF agent reported in Hello.
+// FeaturePathUpstreams is the Hello.features entry of a WAF agent that sends the requests under some
+// paths to another backend (proxy_config.path_upstreams). An agent without it ignores the list and
+// sends those requests to the main backend. It is stored like the edge names but is not an edge part:
+// it has no EdgeStatus entry and no part of its own in Any.
+const FeaturePathUpstreams = "path_upstreams"
+
+// EdgeFeatures says which parts of the edge settings a WAF agent reported in Hello, and whether it
+// sends paths to their own backends.
 type EdgeFeatures struct {
-	Redirects, Compression, StaticFiles, Cache bool
+	Redirects, Compression, StaticFiles, Cache, PathUpstreams bool
 }
 
 // AgentEdgeFeatures reads the edge features of an agent that said Hello. As for TLS, an agent that
@@ -80,12 +87,13 @@ type EdgeFeatures struct {
 // never connected stays unknown, and that is the stored NULL.
 func AgentEdgeFeatures(features []string) EdgeFeatures {
 	return EdgeFeatures{
-		Redirects:   slices.Contains(features, FeatureEdgeRedirects),
-		Compression: slices.Contains(features, FeatureEdgeCompression),
-		StaticFiles: slices.Contains(features, FeatureEdgeStaticFiles),
-		Cache:       slices.Contains(features, FeatureEdgeCache),
+		Redirects:     slices.Contains(features, FeatureEdgeRedirects),
+		Compression:   slices.Contains(features, FeatureEdgeCompression),
+		StaticFiles:   slices.Contains(features, FeatureEdgeStaticFiles),
+		Cache:         slices.Contains(features, FeatureEdgeCache),
+		PathUpstreams: slices.Contains(features, FeaturePathUpstreams),
 	}
 }
 
-// Any says whether the agent sends EdgeStatus: it has at least one edge feature.
+// Any says whether the agent sends EdgeStatus: it has at least one of the four edge features.
 func (e EdgeFeatures) Any() bool { return e.Redirects || e.Compression || e.StaticFiles || e.Cache }

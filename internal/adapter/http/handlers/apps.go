@@ -190,9 +190,9 @@ func (h *AppsHandler) Update(c fiber.Ctx) error {
 			err = pc.Validate()
 		}
 		if err != nil {
-			return invalidInput(c, "INVALID_PROXY_CONFIG", err)
+			return invalidProxyConfig(c, err)
 		}
-		if err := requireRedirectsForPrefix(c.Context(), h.Repo, app.ProjectID, app.ID, app.ProxyConfig, body.ProxyConfig); err != nil {
+		if err := requireAgentParts(c.Context(), h.Repo, app.ProjectID, app.ID, app.ProxyConfig, body.ProxyConfig); err != nil {
 			if handled, answered := edgeRefused(c, err); handled {
 				return answered
 			}
@@ -237,7 +237,7 @@ func (h *AppsHandler) Update(c fiber.Ctx) error {
 		ProjectID: app.ProjectID, ActorUserID: userID,
 		Action: repository.AuditAppUpdated, TargetType: "app", TargetID: app.ID, TargetName: app.Name,
 		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
-		MetadataJSON: withFCGIKeepConn(withProxyTrust(map[string]any{"name": body.Name, "listen_host": body.ListenHost, "listen_port": body.ListenPort, "upstream_url": domain.StripURLUserinfo(body.UpstreamURL)}, body.ProxyConfig), body.FCGIKeepConn),
+		MetadataJSON: withFCGIKeepConn(withProxyAudit(map[string]any{"name": body.Name, "listen_host": body.ListenHost, "listen_port": body.ListenPort, "upstream_url": domain.StripURLUserinfo(body.UpstreamURL)}, body.ProxyConfig), body.FCGIKeepConn),
 	})
 	return c.JSON(fiber.Map{"app": fresh})
 }

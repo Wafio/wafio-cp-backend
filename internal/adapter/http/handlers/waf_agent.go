@@ -676,7 +676,7 @@ func (h *WAFAgentHandler) CreateAgentRoute(c fiber.Ctx) error {
 		}
 		if perr != nil {
 			_ = h.Repo.App.Delete(c.Context(), created.ID)
-			return invalidInput(c, "INVALID_PROXY_CONFIG", perr)
+			return invalidProxyConfig(c, perr)
 		}
 		if err := h.Repo.App.SetProxyConfig(c.Context(), created.ID, body.ProxyConfig); err != nil {
 			_ = h.Repo.App.Delete(c.Context(), created.ID)
@@ -708,7 +708,7 @@ func (h *WAFAgentHandler) CreateAgentRoute(c fiber.Ctx) error {
 		ProjectID: projectID, ActorUserID: userID,
 		Action: repository.AuditAppRouteCreated, TargetType: "app", TargetID: created.ID, TargetName: created.Name,
 		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
-		MetadataJSON: withFCGIKeepConn(withProxyTrust(map[string]any{"listen_host": body.ListenHost, "listen_port": body.ListenPort, "upstream": domain.StripURLUserinfo(body.Upstream), "mode": mode, "agent_id": agentID}, body.ProxyConfig), body.FCGIKeepConn),
+		MetadataJSON: withFCGIKeepConn(withProxyAudit(map[string]any{"listen_host": body.ListenHost, "listen_port": body.ListenPort, "upstream": domain.StripURLUserinfo(body.Upstream), "mode": mode, "agent_id": agentID}, body.ProxyConfig), body.FCGIKeepConn),
 	})
 	return c.Status(fiber.StatusCreated).JSON(fiber.Map{
 		"route": repository.AgentRouteRow{
@@ -777,9 +777,9 @@ func (h *WAFAgentHandler) UpdateAgentRoute(c fiber.Ctx) error {
 			err = pc.Validate()
 		}
 		if err != nil {
-			return invalidInput(c, "INVALID_PROXY_CONFIG", err)
+			return invalidProxyConfig(c, err)
 		}
-		if err := requireRedirectsForPrefix(c.Context(), h.Repo, projectID, appID, app.ProxyConfig, body.ProxyConfig); err != nil {
+		if err := requireAgentParts(c.Context(), h.Repo, projectID, appID, app.ProxyConfig, body.ProxyConfig); err != nil {
 			if handled, answered := edgeRefused(c, err); handled {
 				return answered
 			}
@@ -829,7 +829,7 @@ func (h *WAFAgentHandler) UpdateAgentRoute(c fiber.Ctx) error {
 		ProjectID: projectID, ActorUserID: userID,
 		Action: repository.AuditAppRouteUpdated, TargetType: "app", TargetID: appID, TargetName: app.Name,
 		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
-		MetadataJSON: withFCGIKeepConn(withProxyTrust(map[string]any{"listen_host": body.ListenHost, "listen_port": body.ListenPort, "upstream": domain.StripURLUserinfo(body.Upstream), "mode": body.Mode, "agent_id": agentID}, body.ProxyConfig), body.FCGIKeepConn),
+		MetadataJSON: withFCGIKeepConn(withProxyAudit(map[string]any{"listen_host": body.ListenHost, "listen_port": body.ListenPort, "upstream": domain.StripURLUserinfo(body.Upstream), "mode": body.Mode, "agent_id": agentID}, body.ProxyConfig), body.FCGIKeepConn),
 	})
 	return c.JSON(fiber.Map{"ok": true})
 }

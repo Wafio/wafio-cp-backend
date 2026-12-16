@@ -55,6 +55,24 @@ type ProxyConfig struct {
 	// WebSocket handshake included. "" removes nothing. Inspection, rules, events and the cache keep
 	// the full path. CheckStripPathPrefix lists what is valid.
 	StripPathPrefix string `json:"strip_path_prefix,omitempty"`
+
+	// PathUpstreams sends the requests under some paths to another backend: a WebSocket server, a
+	// Node or Python service, a PHP socket. At most PathUpstreamsMax entries; CheckPathUpstreams
+	// lists what is valid. The list is passed to the agent as it is stored.
+	PathUpstreams []PathUpstream `json:"path_upstreams,omitempty"`
+}
+
+// PathUpstream is one entry of ProxyConfig.PathUpstreams. The longest Path that covers a request
+// wins, whatever the order. The WAF inspects the request under its public path first. The backend
+// gets that path, unless StripPath removes Path from it. The FastCGI keys are read for a fcgi:
+// backend only.
+type PathUpstream struct {
+	Path         string `json:"path"`
+	UpstreamURL  string `json:"upstream_url"`
+	StripPath    bool   `json:"strip_path,omitempty"`
+	FCGIDocRoot  string `json:"fcgi_doc_root,omitempty"`
+	FCGIIndex    string `json:"fcgi_index,omitempty"`
+	FCGIKeepConn bool   `json:"fcgi_keep_conn,omitempty"`
 }
 
 // ProxyTimeouts holds the per-app deadlines, in milliseconds.
@@ -281,6 +299,9 @@ func (pc ProxyConfig) Validate() error {
 	}
 	if msg := CheckStripPathPrefix(pc.StripPathPrefix); msg != "" {
 		return fmt.Errorf("strip_path_prefix: %s", msg)
+	}
+	if fe := CheckPathUpstreams(pc.PathUpstreams); fe != nil {
+		return fe
 	}
 	return validateTrustedProxies(pc.TrustedProxies)
 }
