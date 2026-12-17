@@ -39,7 +39,7 @@ func tracked() *hostpolicy.FullConfigAPI {
 }
 
 // Every unsafe state is refused before it is stored (h.Repo is nil
-// here — reaching the store would panic), with a 400, a stable code and a
+// here: reaching the store would panic), with a 400, a stable code and a
 // sentence that names what to fix.
 func TestDesiredStateLockoutGuardRejectsBeforeStore(t *testing.T) {
 	ingressDeny := &hostpolicy.PortPolicyConfigAPI{Enabled: true, DefaultIngress: "deny", DefaultEgress: "allow"}

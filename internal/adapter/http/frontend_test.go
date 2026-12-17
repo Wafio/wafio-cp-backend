@@ -114,7 +114,7 @@ func TestFrontendCaching(t *testing.T) {
 	}
 }
 
-// An unmatched /api path stays a JSON 404 — the frontend catch-all never
+// An unmatched /api path stays a JSON 404: the frontend catch-all never
 // answers it. Unauthenticated, the JWT group answers first with 401.
 func TestFrontendDoesNotShadowAPI(t *testing.T) {
 	app := newFrontendTestApp(t)

@@ -12,8 +12,8 @@ func flagged(source, value string) MatchEvidence {
 }
 
 // With the flagged value known, a same-named field holding
-// another value is redacted — nested duplicate, escaped or percent-encoded
-// key, a duplicate past the stored copy's cut — and the flagged one is kept.
+// another value is redacted (nested duplicate, escaped or percent-encoded
+// key, a duplicate past the stored copy's cut) and the flagged one is kept.
 func TestRedactBodyKeepsOnlyFlaggedValue(t *testing.T) {
 	m := flagged("body.json:token", flaggedPayload)
 	cases := []struct{ in, want string }{
@@ -62,7 +62,7 @@ func TestRedactBodyKeepsOnlyFlaggedValue(t *testing.T) {
 }
 
 // Without the flagged value, several values of the
-// target — names decoded as the engine decodes them — or a copy that may be
+// target (names decoded as the engine decodes them) or a copy that may be
 // cut keep only payload-like values; a current agent's output is unchanged.
 func TestRedactBodyFlaggedUnknownIsConservative(t *testing.T) {
 	m := MatchEvidence{Source: "body.json:token", Exact: true}

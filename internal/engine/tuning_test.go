@@ -159,7 +159,7 @@ func TestValidateTuningRule(t *testing.T) {
 
 	bad := []engine.TuningRule{
 		func() engine.TuningRule {
-			r := good // good's slices/pointers are shared — replace, never mutate
+			r := good // good's slices/pointers are shared: replace, never mutate
 			r.Scope = engine.TuningScope{Logic: "and", Conditions: []engine.RuleCondition{
 				{Field: "?", Operator: "equals", Value: "x"},
 			}}

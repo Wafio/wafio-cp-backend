@@ -3,7 +3,7 @@ package repository
 import "testing"
 
 // secShouldPersist is the sampling decision for the PG write path. High-severity
-// events are the historical record of real incidents — they must NEVER be
+// events are the historical record of real incidents: they must NEVER be
 // sampled away. Position-based 1-in-5 previously discarded 80% of criticals.
 func TestSecShouldPersist(t *testing.T) {
 	// Critical and high: always persisted, any counter position.

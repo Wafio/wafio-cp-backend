@@ -22,9 +22,9 @@ import (
 
 // End to end: a control plane fed only what the agent's
 // forwarding filter sends (plus the rule hits it reports) ends with exactly
-// what a control plane fed every event ends with — the same stored rows in
+// what a control plane fed every event ends with: the same stored rows in
 // the same order with the same severities and descriptions, the same rule
-// hit counts, the same incidents — on the built-in rule library (as stored:
+// hit counts, the same incidents, on the built-in rule library (as stored:
 // conditions through JSON, in ListRules order), with custom rules, with the
 // built-in and custom correlation chains and with none. The filter reaches
 // the agent the way it does in production: the agent's first batch reports

@@ -31,8 +31,8 @@ import (
 const tzChildEnv = "WAFIO_TZ_CHILD"
 
 // TestUTCPinTakesEffect re-execs the test binary with TZ=Asia/Jakarta so a
-// regression — e.g. someone deleting the shared/utctime blank import from
-// main.go — shows up here even on a host whose own zone is already UTC.
+// regression (e.g. someone deleting the shared/utctime blank import from
+// main.go) shows up here even on a host whose own zone is already UTC.
 func TestUTCPinTakesEffect(t *testing.T) {
 	if os.Getenv(tzChildEnv) != "1" {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestUTCPinTakesEffect$", "-test.count=1", "-test.v")

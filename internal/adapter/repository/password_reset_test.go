@@ -336,7 +336,7 @@ func TestPasswordResetRepoUserDeleteCascades(t *testing.T) {
 }
 
 // A user agent past its column (or with a NUL) and a long email target used
-// to fail the audit insert — and with it any change audited in the same
+// to fail the audit insert, and with it any change audited in the same
 // transaction. They are cut and made storable instead.
 func TestSystemAuditCapsClientText(t *testing.T) {
 	ctx := context.Background()

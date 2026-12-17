@@ -241,7 +241,7 @@ func TestSMTPSettingsHTTP(t *testing.T) {
 	}
 }
 
-// A refused login: 502 with a summary — stage and SMTP code — never the
+// A refused login: 502 with a summary (stage and SMTP code), never the
 // server's reply (it echoes the account) nor the password.
 func TestSMTPSettingsTestFailureIsSanitized(t *testing.T) {
 	app, _ := mailTestApp(t, application.MailServerConfig{})

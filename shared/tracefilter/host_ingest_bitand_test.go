@@ -6,7 +6,7 @@ import (
 
 // bit_and exists because `flags` is a numeric open(2) flag set: string
 // `contains "O_WRONLY"` never matched and the crontab-persistence builtin was
-// dead. bit_and matches when (field & value) != 0 — O_WRONLY is bit 0, so
+// dead. bit_and matches when (field & value) != 0: O_WRONLY is bit 0, so
 // value 1 catches O_WRONLY and O_WRONLY|O_APPEND (0x401). Use mask 3
 // for both write access modes, including O_RDWR|O_CREAT.
 func TestMatchesConditionBitAnd(t *testing.T) {
@@ -28,7 +28,7 @@ func TestMatchesConditionBitAnd(t *testing.T) {
 		}
 	}
 
-	// Non-numeric field must not panic — it simply does not match.
+	// Non-numeric field must not panic: it simply does not match.
 	if got := matchesCondition(&TraceEventPayload{Comm: "x"},
 		RuleCondition{Field: "comm", Op: "bit_and", Value: 1}); got {
 		t.Errorf("bit_and on non-numeric field must be false")

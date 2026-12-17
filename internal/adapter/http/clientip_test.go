@@ -13,7 +13,7 @@ import (
 )
 
 // proxyRig serves app on a loopback listener, so every request reaches it
-// from 127.0.0.1 — the control plane behind nginx on the same host.
+// from 127.0.0.1: the control plane behind nginx on the same host.
 func proxyRig(t *testing.T, app *fiber.App) string {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")

@@ -15,7 +15,7 @@
 // database rows and leave the time.Now()-stamped fields local; per-handler
 // .UTC() calls would regress with the next handler that forgets one.
 //
-// Scope: control-plane and portal binaries only — the WAF and host agents
+// Scope: control-plane and portal binaries only: the WAF and host agents
 // keep their own process zone. It runs in init, before main starts any
 // goroutine, because time.Local must not be written concurrently with readers.
 // Side effect: server log lines (log.Printf) are UTC too, matching the Fiber

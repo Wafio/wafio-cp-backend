@@ -177,7 +177,7 @@ func TestPublicErrorUnwrapsToFiberError(t *testing.T) {
 }
 
 // Every WAF agent of the project is on the stream: not only the ones
-// the viewer registered — with is_online by the shared liveness rule.
+// the viewer registered, with is_online by the shared liveness rule.
 func TestWAFStreamListsProjectAgentsWithOnlineState(t *testing.T) {
 	now := time.Now()
 	recent := now.Add(-10 * time.Second)

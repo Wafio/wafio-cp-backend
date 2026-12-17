@@ -10,7 +10,7 @@ import (
 
 // IP lists are stored as prefixes in LPM tries: an entry is an address,
 // a CIDR or an IPv4 range "a-b", and occupies the prefixes that cover it
-// exactly — one for an address or a CIDR, the minimal CIDR cover for a range.
+// exactly: one for an address or a CIDR, the minimal CIDR cover for a range.
 // Nothing is expanded into single addresses any more, so an IPv6 /64 or an
 // IPv4 /15 is one map entry.
 

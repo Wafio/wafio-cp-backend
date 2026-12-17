@@ -11,7 +11,7 @@ import (
 
 // Port-scoped allowlist entries.
 // An allowlist entry without ports passes every packet of its
-// source, every port and protocol (ICMP included) — the behaviour of every
+// source, every port and protocol (ICMP included): the behaviour of every
 // earlier version. An entry with ports passes only TCP/UDP packets whose
 // destination port lies in one of its scopes; the rest of the source's
 // traffic meets the normal path (blocklist, jail, geo, port rules, rate

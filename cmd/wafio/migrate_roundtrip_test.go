@@ -12,7 +12,7 @@ import (
 )
 
 // TestMigrationsRoundTrip applies every up migration, rolls all of them back,
-// and applies them again — the `wafio migrate fresh` path. It guards the down
+// and applies them again: the `wafio migrate fresh` path. It guards the down
 // chain, which had rotted (000081 down recreated a view that blocked 000052
 // down; 000033 down never recreated the tables later downs alter; 000017
 // down used invalid SQL; 000022 down indexed a renamed column).

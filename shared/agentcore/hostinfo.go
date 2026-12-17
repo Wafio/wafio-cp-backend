@@ -17,7 +17,7 @@ import (
 // Host information reported by the agent.
 //
 // Every eBPF/WAF agent attaches a small HostInfo block to its push payload so
-// the control plane can show operators what's actually running where —
+// the control plane can show operators what's actually running where:
 // hostname, OS, kernel, CPU count, total memory, uptime, and the agent
 // version. Collected once at startup (values that don't change) plus a
 // refresh on each push (uptime, memory, load).
