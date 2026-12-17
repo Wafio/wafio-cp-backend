@@ -28,7 +28,7 @@ type Encryptor struct {
 }
 
 // NewEncryptor builds an Encryptor from a 32-byte key given as 64 hex chars or
-// standard base64. An empty key returns (nil, nil); the plaintext fallback.
+// standard base64. An empty key returns (nil, nil): the plaintext fallback.
 func NewEncryptor(key string) (*Encryptor, error) {
 	key = strings.TrimSpace(key)
 	if key == "" {

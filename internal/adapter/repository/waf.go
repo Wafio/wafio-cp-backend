@@ -775,7 +775,6 @@ func (r *WAFRepo) GetAppConfigForProject(ctx context.Context, projectID, appID s
 	return &c, nil
 }
 
-//
 // All queries below attribute decisions to a project by joining
 // `waf_decisions.agent_id` → `agents.project_id` (agents includes both eBPF
 // and WAF rows keyed by `kind`). This covers both
@@ -1069,7 +1068,6 @@ func recentActionFilter(action string) []string {
 	return []string{action}
 }
 
-//
 // The /projects/:id/dashboard/* endpoints aggregate directly from `waf_decisions`.
 // These methods provide those aggregates in the shapes the dashboard package consumes.
 

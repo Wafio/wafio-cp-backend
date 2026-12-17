@@ -179,13 +179,9 @@ func allSSEChannels() map[string]bool {
 	return out
 }
 
-//
-// Every tab used to run its own copy of the channel queries (about four
-// a second, plus a 7-day severity aggregate every three seconds), with no cap
-// on streams. Now each connection gets its own initial burst, then joins one
-// shared poller per agent that runs the queries once and fans the frames out
-// to every tab watching that agent. Streams are capped per project and in
-// total.
+// Each connection gets its own initial burst, then joins one shared poller per agent that runs
+// the channel queries once and fans the frames out to every tab watching that agent. Streams are
+// capped per project and in total.
 
 // Host SSE stream caps. Variables only so tests can shorten them. The
 // per-user ceilings match the live-decision stream's: one

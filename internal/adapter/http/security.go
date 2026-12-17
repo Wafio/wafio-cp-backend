@@ -66,6 +66,7 @@ func ApplySecurityMiddleware(app *fiber.App, cfg *config.Config) {
 			// Scripts and connections are same-origin only. 'unsafe-inline' is required for
 			// SvelteKit's hydration script/styles and the bootstraps in app.html; external
 			// script origins stay locked down, so an injected third-party <script src> is blocked.
+			// Switch to nonces once SvelteKit CSP nonce support is wired.
 			ContentSecurityPolicy: "default-src 'self'; " +
 				"script-src 'self' 'unsafe-inline'; " +
 				"style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://unpkg.com; " +

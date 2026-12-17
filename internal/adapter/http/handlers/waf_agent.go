@@ -532,7 +532,6 @@ func normalizeMode(m string) string {
 	return m
 }
 
-//
 // These endpoints let the UI manage WAF routes (apps) directly from the
 // WAF Agent page, without requiring the operator to navigate to a separate
 // Applications section.

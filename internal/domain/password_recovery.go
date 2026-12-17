@@ -52,7 +52,7 @@ type PasswordResetStore interface {
 	PasswordResetTokenValid(ctx context.Context, tokenHash []byte) (bool, error)
 	// CompletePasswordReset consumes tokenHash (only if outstanding and
 	// unexpired), sets passwordHash, bumps users.token_version, deletes every
-	// reset token of the account and writes auth.password_reset_completed;
+	// reset token of the account and writes auth.password_reset_completed, all in
 	// one transaction. ErrPasswordResetTokenInvalid when the token is not
 	// outstanding (also for the loser of two concurrent uses).
 	CompletePasswordReset(ctx context.Context, tokenHash []byte, passwordHash string, actor AuditActor) (PasswordResetAccount, error)

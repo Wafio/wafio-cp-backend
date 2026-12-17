@@ -204,8 +204,8 @@ func (s *Server) newStreamHandle(ctx context.Context, stream agentv1.AgentContro
 func (s *Server) sendInitialBundle(ctx context.Context, live *liveStream, handle *streamHandle, welcomedAt int64) {
 	bundleJSON, gen, berr := s.BundleLoader.LoadBundle(ctx, handle.projectID, handle.agentName)
 	if live.isRevoked() {
-		// Revoked between Welcome and here: send no bundle; the receive
-		// loop below returns Unauthenticated.
+		// Revoked between Welcome and here: send no bundle; streamSession.receive
+		// returns Unauthenticated.
 		bundleJSON = nil
 	}
 	if berr == nil && len(bundleJSON) > 0 {
@@ -217,7 +217,7 @@ func (s *Server) sendInitialBundle(ctx context.Context, live *liveStream, handle
 			}},
 		}
 		// Bounded like every push: a stuck initial Send marks the stream
-		// stuck and the receive loop below ends it.
+		// stuck and streamSession.receive ends it.
 		_ = s.sendBounded(handle, func() error { return handle.sendHostBundle("waf_config", initMsg) })
 		// Removals that waited for this agent go out after its first bundle, on their own goroutine so
 		// that the receive loop is not held up by the database.
@@ -404,16 +404,9 @@ func (ss *streamSession) ingestTelemetryAck(ack *agentv1.CommandAck) error {
 	v2 := ack.GetCommandId() == "ebpf:telemetry:v2"
 	payload := []byte(ack.GetError()) // Error field carries the JSON payload
 	if gz := ack.GetPayload(); len(gz) > 0 && v2 {
-		// gzip of the JSON: charged at its
-		// inflated size before it is inflated. Accepted only on
-		// a host-agent stream whose Hello claimed the
-		// telemetry_demand feature; the streams
-		// announceTelemetryDemand offers gzip to. This checks
-		// the agent's own claim, not that an announcement was
-		// sent or received: an agent claiming the feature may
-		// send gzip at once, and it is charged like any other.
-		// A batch on any other stream is dropped uninflated and
-		// uncharged.
+		// gzip JSON is charged at its inflated size before inflating, and is accepted only on a
+		// stream whose Hello claimed telemetry_demand (the agent's claim, not an acknowledged
+		// announcement). Any other stream drops it uninflated and uncharged.
 		var ierr error
 		if !h.supportsTelemetryDemand() {
 			payload, ierr = nil, errBadTelemetryPayload

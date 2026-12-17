@@ -217,7 +217,7 @@ func (r *EBPFRepo) UpsertUnattachedAgent(ctx context.Context, projectID, name, k
 	if errors.Is(e, pgx.ErrNoRows) {
 		err = ErrAgentLimit
 	}
-	// Race: another goroutine inserted concurrently: re-read.
+	// Race: another goroutine inserted it first; re-read.
 	if e := r.pool.QueryRow(ctx,
 		`SELECT id FROM agents
 		  WHERE deleted_at IS NULL AND project_id = $1 AND name = $2 AND kind = $3 AND host_id IS NULL

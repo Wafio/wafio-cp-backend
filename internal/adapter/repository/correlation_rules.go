@@ -1,5 +1,5 @@
 // Correlation rule persistence: multi-stage attack chains.
-// Built-ins are seeded per project and cannot be deleted, disable only,
+// Built-ins are seeded per project and cannot be deleted, only disabled,
 // mirroring trace_detection_rules.
 package repository
 

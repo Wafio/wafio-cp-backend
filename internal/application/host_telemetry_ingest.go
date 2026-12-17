@@ -18,8 +18,8 @@ import (
 var resyncInFlight sync.Map // map[string]struct{}
 
 // HostTelemetryIngest writes one agent telemetry batch, pushed over the agent gRPC stream or the
-// legacy HTTP ingest route, through the domain ports. Every store field is required. Policies is the live agent gRPC
-// server; nil makes the trace-policy resync log a warning instead.
+// legacy HTTP ingest route, through the domain ports. Every store field is required. Policies is
+// the live agent gRPC server; nil makes the trace-policy resync log a warning instead.
 type HostTelemetryIngest struct {
 	Telemetry    domain.HostTelemetryStore
 	Hosts        domain.HostHeartbeatStore
@@ -28,12 +28,10 @@ type HostTelemetryIngest struct {
 	FirewallHits domain.FirewallRuleHitMerger
 	Policies     domain.TracePolicyPusher
 	// ForwardFilters delivers trace forwarding filters to host agents: the live agent gRPC
-	// server; nil (HTTP ingest) sends
-	// none, so those agents send every event.
+	// server; nil (HTTP ingest) sends none, so those agents send every event.
 	ForwardFilters domain.TraceForwardFilterPusher
 
-	// forward tracks which filter each agent should hold
-	// (trace_forward_filter.go).
+	// forward tracks which filter each agent should hold (trace_forward_filter.go).
 	forward traceForwardSync
 
 	// hostTouch: host id → unix nanos of the last TouchHeartbeat from a
@@ -286,7 +284,7 @@ func (s *HostTelemetryIngest) storeHostInfo(ctx context.Context, projectID, agen
 		log.Printf("[ingest] host info update error: %v", err)
 	}
 	// Propagate to parent host row whenever host_id is known (covers both
-	// HTTP host-key path and gRPC mTLS path resolved above).
+	// HTTP host-key path and the gRPC mTLS path ingestWithBody resolves).
 	if hostID != "" {
 		if err := s.Hosts.UpdateHostInfo(ctx, projectID, hostID, row); err != nil {
 			log.Printf("[ingest] host row host_info update error: %v", err)
