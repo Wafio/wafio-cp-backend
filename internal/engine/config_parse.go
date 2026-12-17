@@ -344,7 +344,7 @@ func parsePathExceptions(v json.RawMessage) ([]PathExceptionConfig, error) {
 		if mj == "exact" && mi != "exact" {
 			return false
 		}
-		// both prefix or both regex — longer path is more specific
+		// both prefix or both regex: longer path is more specific
 		return len(arr[i].Path) > len(arr[j].Path)
 	})
 	return arr, nil

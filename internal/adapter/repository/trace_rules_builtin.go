@@ -24,7 +24,7 @@ const (
 //
 // Identity: comm, parent_comm and grandparent_comm are set by the
 // process itself (prctl(PR_SET_NAME)). A rule that drops an event (suppress)
-// must also require exe_verified — the kernel saw the process in the
+// must also require exe_verified; the kernel saw the process in the
 // agent-verified protected set. A rule that can only name the process is a
 // downgrade that keeps the event and tags it unverified-identity, never a
 // suppress. A verified process is not always root: the WAF agent runs as an
@@ -90,7 +90,7 @@ func builtinRules(projectID, hostID string) []domain.DetectionRule {
 			Tags:     []string{"container", "false-positive", "unverified-identity"},
 		},
 		// NOTE: "Suppress runc pivot_root" and "Suppress containerd setns" were
-		// removed — the trace program hooks neither pivot_root nor setns, so
+		// removed; the trace program hooks neither pivot_root nor setns, so
 		// those rules matched events that never arrive (dead rules). Re-add them
 		// if/when the syscalls gain hooks.
 		{
@@ -407,7 +407,7 @@ func builtinRules(projectID, hostID string) []domain.DetectionRule {
 					"runc", "runc:[2:INIT]", "containerd-shim", "containerd", "dockerd", "kubelet",
 					"cron", "crond", "at", "systemd",
 					// daemons dropping privileges to an unprivileged user as part
-					// of normal startup — setuid(down) is the expected pattern.
+					// of normal startup, setuid(down) is the expected pattern.
 					"nginx", "mysqld", "mariadbd", "postgres", "redis-server", "dovecot",
 					"haproxy", "varnishd", "openvpn", "memcached", "zabbix_agentd",
 					"unattended-upgr", "apt.systemd.dai", "ansible", "osqueryi",
@@ -974,7 +974,7 @@ func authSessionRules(projectID string) []domain.DetectionRule {
 // test host over a week (migration 000111):
 //   - systemd builds every unit's sandbox (ProtectSystem, PrivateTmp,
 //     InaccessiblePaths …) in a child it forks and names "(<unit binary>)"
-//     before exec — "(fwupdmgr)", "(systemd-netwo)", "(mandb)",
+//     before exec - "(fwupdmgr)", "(systemd-netwo)", "(mandb)",
 //     "(logrotate)" …: thousands of HIGH mount events a week, all bind mounts
 //     under /run/systemd, the root and /proc/self/fd.
 //   - systemctl, the systemd environment generator, needrestart and cloud-id
@@ -1155,7 +1155,7 @@ func jitRuntimeRules(projectID string) []domain.DetectionRule {
 // and a real UID of 0 can always take back effective UID 0 and with it the
 // capabilities it holds: the request gains nothing the process does not
 // already have. The match is on kernel-written fields only (event type, the
-// requested ID, the real UID) — no process name — so it needs no
+// requested ID, the real UID), no process name, so it needs no
 // exe_verified and no unverified-identity tag (those concern names a process
 // chooses). A user running a set-user-ID root binary has a non-zero real UID
 // and keeps its severity; root inside a user namespace maps to a non-zero

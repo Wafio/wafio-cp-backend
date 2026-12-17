@@ -42,8 +42,8 @@ type ProxyConfig struct {
 	// ever narrows trust.
 	trusted []netip.Prefix
 
-	// RejectInvalidPathEncoding answers 400 — before the WAF runs, recorded as
-	// a block with reason invalid_path_encoding — for a request whose path has
+	// RejectInvalidPathEncoding answers 400 (before the WAF runs, recorded as
+	// a block with reason invalid_path_encoding) for a request whose path has
 	// a '%' not followed by two hex digits. An ABSENT (or
 	// null) key means true; only an explicit false forwards such requests,
 	// which are then matched on the forwarded path like any other.
@@ -90,8 +90,8 @@ type PathUpstream struct {
 // Unlimited is a real operational choice: on hosts where PHP
 // max_execution_time and PHP-FPM request_terminate_timeout are both 0, a
 // WAFio-side deadline is the only thing cutting a long request short. It is
-// also a foot-gun — an unlimited upstream deadline lets a hung backend pin a
-// proxy goroutine and a PHP-FPM worker indefinitely — so the UI marks it as
+// also a foot-gun (an unlimited upstream deadline lets a hung backend pin a
+// proxy goroutine and a PHP-FPM worker indefinitely) so the UI marks it as
 // such rather than offering it as an ordinary value.
 type ProxyTimeouts struct {
 	ConnectMs  int `json:"connect_ms"`

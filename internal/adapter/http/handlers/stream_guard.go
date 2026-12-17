@@ -12,8 +12,8 @@ import (
 
 // SSE streams outlive the request that opened them. RequireJWT and
 // RequireProjectAccess authorize the opening request only, so without a
-// re-check a stream opened before a revocation — demotion, removal from the
-// project, deletion, password change, logout-all — kept delivering the
+// re-check a stream opened before a revocation (demotion, removal from the
+// project, deletion, password change, logout-all) kept delivering the
 // project's live data for as long as the browser tab stayed open.
 // Every stream therefore re-checks its subject at least every
 // streamRecheckEvery (plus the stream's own tick) and ends after

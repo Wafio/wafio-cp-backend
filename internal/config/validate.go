@@ -44,7 +44,7 @@ func isPlaceholderSecret(s string) bool {
 }
 
 // Validate reports the first configuration error that makes an instance unsafe
-// or unable to serve. Callers MUST halt startup when it returns non-nil —
+// or unable to serve. Callers MUST halt startup when it returns non-nil,
 // continuing means running with a known-broken security control.
 //
 // Kept deliberately small: only invariants whose violation is unambiguous, so

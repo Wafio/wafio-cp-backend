@@ -456,7 +456,7 @@ func ForeignAppDecisionsRejected() int64 { return foreignAppDecisions.Load() }
 
 // dropForeignAppDecisions removes every decision whose app_id names an app
 // outside the decision's project (the reporting agent's, set by the ingest
-// path from the authenticated credential — never by the agent), including an
+// path from the authenticated credential; never by the agent), including an
 // app that does not exist. An agent or host key of project A that knows an
 // app UUID of project B could otherwise write rows into B's app widgets,
 // which filter on app_id. A non-UUID app_id is stored as NULL by
@@ -564,7 +564,7 @@ func dropGoneAgentDecisions(ctx context.Context, q dbtx, rows []WAFDecision) ([]
 	return kept, nil
 }
 
-// looksLikeUUID is a cheap syntactic check — good enough to keep bad payloads
+// looksLikeUUID is a cheap syntactic check: good enough to keep bad payloads
 // from the agent from breaking a COPY batch. The full pgx UUID parser will
 // still run and reject anything that sneaks past this.
 func looksLikeUUID(s string) bool {
@@ -674,7 +674,7 @@ type AppWAFSummary struct {
 	SemanticTriggers int64   `json:"semantic_triggers"`
 	OtherTriggers    int64   `json:"other_triggers"`
 	// WebSocket breakdown (derived from waf_decisions
-	// SQL — method = 'WEBSOCKET' OR match_source LIKE 'ws:%'; no new
+	// SQL, method = 'WEBSOCKET' OR match_source LIKE 'ws:%'; no new
 	// telemetry streams). Active connections are NOT derivable from
 	// waf_decisions and are intentionally omitted.
 	WSMessagesBlocked   int64 `json:"ws_messages_blocked"`
@@ -1060,7 +1060,7 @@ func (r *WAFRepo) ListDecisionsForProject(ctx context.Context, projectID, action
 
 // recentActionFilter maps the ?action filter of the recent-decisions list
 // (agent vocabulary) onto the stored actions it selects. "log" also selects
-// "monitor" (a block downgraded by monitor mode) — both are LOG verdicts —
+// "monitor" (a block downgraded by monitor mode), both are LOG verdicts,
 // while "monitor" stays exact so a caller can still single those rows out.
 func recentActionFilter(action string) []string {
 	if action == "log" {
@@ -1187,7 +1187,7 @@ type dashboardSummaryExp struct {
 
 // DecisionsByCategory returns top attack categories (UNNEST'd) in the window.
 // Every verdict other than allow counts: block, log, monitor (a block
-// downgraded by monitor mode) and challenge — a challenged request carrying
+// downgraded by monitor mode) and challenge; a challenged request carrying
 // categories was a detection the client was asked to clear, not a pass.
 func (r *WAFRepo) DecisionsByCategory(
 	ctx context.Context, projectID string, fromTS, toTS int64, limit int,

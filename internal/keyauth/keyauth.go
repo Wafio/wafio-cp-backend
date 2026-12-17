@@ -11,7 +11,7 @@
 //
 // Key format:
 //
-//	wafh_<24 chars base32 no-padding>   — Host Key
+//	wafh_<24 chars base32 no-padding>   - Host Key
 //
 // Raw entropy is 120 bits (24 × 5 = 120), which is more than enough for a
 // bearer credential protected by argon2id at rest and TLS in transit.
@@ -231,7 +231,7 @@ func Mask(raw string) string {
 	}
 	if !ValidateFormat(raw) {
 		// Don't leak non-conforming tokens (could be legacy agent keys, basic
-		// auth, etc.) — redact everything.
+		// auth, etc.), redact everything.
 		return "***"
 	}
 	return raw[:ShortPrefixLen] + "***"

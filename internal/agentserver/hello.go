@@ -20,17 +20,17 @@ import (
 //     is held to its one agent on its one host instead
 //     (validateBoundHello); the rules below are for project-wide
 //     credentials.
-//  1. agent_name (mandatory) — an agent already registered in this project
+//  1. agent_name (mandatory) - an agent already registered in this project
 //     reconnects under its row; an unknown name is registered automatically
 //     (both kinds; the install scripts rely on it), at most
 //     repository.MaxAgentsPerProject agents per project (ResourceExhausted
 //     past it).
-//  2. host_key (optional for both kinds) — when non-empty, must verify
+//  2. host_key (optional for both kinds) - when non-empty, must verify
 //     against the hosts table (a revoked host's key does not) and the host's
 //     project_id must match, for a known agent too (it used to be
 //     ignored for a known host agent). Providing it binds the agent to that
 //     host row; omitting it registers an unattached agent instead.
-//  3. host — an agent bound to a revoked host, or (bound to none) reporting
+//  3. host - an agent bound to a revoked host, or (bound to none) reporting
 //     the hostname of a revoked host, is refused with PermissionDenied
 //     "host revoked".
 //

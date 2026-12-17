@@ -4,7 +4,7 @@
 //
 // Authentication: mTLS only. The client cert's SHA-256 fingerprint is
 // looked up in mtls_credentials (purpose='agent_grpc') to resolve the
-// project_id. There is no second auth layer — owning a valid client cert
+// project_id. There is no second auth layer: owning a valid client cert
 // (signed by the wafio agent CA) is sufficient.
 //
 // Lifecycle:
@@ -49,7 +49,7 @@ const (
 
 // BundleLoader returns the WAF bundle JSON + generation for a given project.
 // We deliberately accept []byte (raw JSON) so the gRPC layer doesn't have
-// to know the schema — keeps the existing bundle code path untouched.
+// to know the schema, keeps the existing bundle code path untouched.
 type BundleLoader interface {
 	LoadBundle(ctx context.Context, projectID, agentName string) (json []byte, generation int64, err error)
 }

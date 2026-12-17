@@ -7,8 +7,8 @@ import (
 )
 
 // Client IP trust. On the inline proxy path every IP-keyed
-// control — rate limits, L7 flood, block policy bans, geoblocking, IP
-// reputation, per-path IP rules, login protection — keys on the address
+// control (rate limits, L7 flood, block policy bans, geoblocking, IP
+// reputation, per-path IP rules, login protection) keys on the address
 // ClientIP returns. The socket is the client unless the TCP peer is a
 // trusted proxy.
 
@@ -40,8 +40,8 @@ var defaultTrustedPeers = []netip.Prefix{
 // trusted: inside TrustedProxies or, when that list is empty, a loopback,
 // RFC 1918 or RFC 4193 address. From a trusted peer:
 //
-//   - X-Forwarded-For — every header line, in arrival order, read as one
-//     list — is walked from the right. Trusted hops are skipped; the first
+//   - X-Forwarded-For - every header line, in arrival order, read as one
+//     list - is walked from the right. Trusted hops are skipped; the first
 //     untrusted hop is the client. When every hop is trusted, the peer is:
 //     a trusted (loopback or private, with the empty-list default) address
 //     is never taken from a header. Behind Docker or Kubernetes NAT every

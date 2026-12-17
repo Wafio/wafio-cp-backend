@@ -64,7 +64,7 @@ func (r *DetectionRulesRepo) ListRules(ctx context.Context, projectID, hostID st
 	return rules, nil
 }
 
-// ListRulesUncached bypasses the cache — used in the REST API to always show
+// ListRulesUncached bypasses the cache: used in the REST API to always show
 // current data. It does not fill the cache: the REST caller names the host,
 // and the ingest path (ListRules) caches what it needs.
 func (r *DetectionRulesRepo) ListRulesUncached(ctx context.Context, projectID, hostID string) ([]domain.DetectionRule, error) {

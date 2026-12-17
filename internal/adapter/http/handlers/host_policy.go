@@ -176,7 +176,7 @@ func jsonWithWarnings(c fiber.Ctx, v any, warnings []hostpolicy.FirewallWarning)
 }
 
 // resolveAgentAndProject resolves the agent ID and fetches the project ID in
-// one shot — required by write handlers that need both for the gRPC push.
+// one shot, required by write handlers that need both for the gRPC push.
 // Every write goes through here, so a write names its host when the project
 // has more than one (HOST_TARGET_REQUIRED).
 func (h *HostPolicyHandler) resolveAgentAndProject(c fiber.Ctx) (agentID, projectID string, err error) {

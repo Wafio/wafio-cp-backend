@@ -14,7 +14,7 @@ const (
 )
 
 // ErrPasswordResetTokenInvalid: no reset token with that digest is
-// outstanding — it never existed, expired, was used, or was replaced by a
+// outstanding; it never existed, expired, was used, or was replaced by a
 // newer request. Callers answer all four the same way.
 var ErrPasswordResetTokenInvalid = errors.New("password reset token invalid")
 
@@ -44,7 +44,7 @@ type PasswordResetStore interface {
 	// IssuePasswordReset looks the email up and, for an existing account
 	// with no token issued within throttle, deletes the account's older
 	// tokens, stores tokenHash valid for ttl and writes the
-	// auth.password_reset_requested audit row — one transaction. A throttled
+	// auth.password_reset_requested audit row; one transaction. A throttled
 	// request is audited as a failure and stores nothing.
 	IssuePasswordReset(ctx context.Context, email string, tokenHash []byte, ttl, throttle time.Duration, actor AuditActor) (PasswordResetIssue, error)
 	// PasswordResetTokenValid reports whether tokenHash names an outstanding,
@@ -52,7 +52,7 @@ type PasswordResetStore interface {
 	PasswordResetTokenValid(ctx context.Context, tokenHash []byte) (bool, error)
 	// CompletePasswordReset consumes tokenHash (only if outstanding and
 	// unexpired), sets passwordHash, bumps users.token_version, deletes every
-	// reset token of the account and writes auth.password_reset_completed —
+	// reset token of the account and writes auth.password_reset_completed;
 	// one transaction. ErrPasswordResetTokenInvalid when the token is not
 	// outstanding (also for the loser of two concurrent uses).
 	CompletePasswordReset(ctx context.Context, tokenHash []byte, passwordHash string, actor AuditActor) (PasswordResetAccount, error)

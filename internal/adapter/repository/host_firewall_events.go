@@ -63,7 +63,7 @@ func (r *EBPFRepo) RecentEvents(ctx context.Context, agentID string, limit int) 
 }
 
 // RecentEventsSince returns events newer than the given time (for SSE delta streaming).
-// Uses the in-memory ring buffer — the hot SSE path never queries the database.
+// Uses the in-memory ring buffer: the hot SSE path never queries the database.
 func (r *EBPFRepo) RecentEventsSince(ctx context.Context, agentID string, since time.Time, limit int) ([]EBPFEventRow, error) {
 	if r.store == nil {
 		return nil, nil
@@ -126,7 +126,7 @@ func (r *EBPFRepo) ListBandwidth(ctx context.Context, agentID string, limit int)
 }
 
 // RecentEventsMulti returns merged firewall events from multiple agents, ordered by time DESC.
-// Reads from the in-memory ring buffer — no database round-trip.
+// Reads from the in-memory ring buffer: no database round-trip.
 func (r *EBPFRepo) RecentEventsMulti(ctx context.Context, agentIDs []string, limit int) ([]EBPFEventRow, error) {
 	if len(agentIDs) == 0 || r.store == nil {
 		return nil, nil

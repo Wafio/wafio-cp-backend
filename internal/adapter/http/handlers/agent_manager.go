@@ -166,7 +166,7 @@ func (h *AgentManagerHandler) GetAgentSecurityData(c fiber.Ctx) error {
 		})
 	}
 
-	// Agent not currently connected — return empty component map.
+	// Agent not currently connected: return empty component map.
 	return c.JSON(fiber.Map{
 		"agent_name": agentInfo.Name,
 		"components": fiber.Map{},

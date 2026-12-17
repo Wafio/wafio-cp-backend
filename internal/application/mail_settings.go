@@ -3,8 +3,8 @@ package application
 // MailSettings is the control plane's email configuration, read live: the
 // server configuration (config.yaml / WAFIO_*) where it sets a value, else
 // what a system administrator saved under Administration › Email (SMTP)
-// (system_settings key "smtp_settings"). Every mail path — invitations,
-// password recovery, its change notice, the test email — asks Current per
+// (system_settings key "smtp_settings"). Every mail path (invitations,
+// password recovery, its change notice, the test email) asks Current per
 // send; a short cache is dropped on every save.
 //
 // Precedence:

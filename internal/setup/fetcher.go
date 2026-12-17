@@ -30,7 +30,7 @@ const (
 	fireholLevel2URL = "https://raw.githubusercontent.com/firehol/blocklist-ipsets/master/firehol_level2.netset"
 
 	// Salesforce JA3 CSV (archived repo, stable).
-	// Format: md5,"description"  — first 4 lines are copyright header.
+	// Format: md5,"description"; the first 4 lines are copyright header.
 	ja3SalesforceURL = "https://raw.githubusercontent.com/salesforce/ja3/master/lists/osx-nix-ja3.csv"
 	// abuse.ch SSLBL JA3 fingerprint blacklist (CSV, actively maintained).
 	// Format: ja3_md5,Firstseen,Lastseen,Listingreason
@@ -42,10 +42,10 @@ const (
 
 // Profile selects a predefined set of components to download.
 //
-//   - ProfileAll          — every component (default when no profile given)
-//   - ProfileControlPlane — only what the control plane needs (all GeoIP, JA3, bot UA)
-//   - ProfileAgent        — only what the WAF agent needs (all GeoIP, Firehol, JA4, bot UA, malware)
-//   - ProfileHostAgent    — only what the host/eBPF agent needs (country GeoIP + Firehol)
+//   - ProfileAll          - every component (default when no profile given)
+//   - ProfileControlPlane - only what the control plane needs (all GeoIP, JA3, bot UA)
+//   - ProfileAgent        - only what the WAF agent needs (all GeoIP, Firehol, JA4, bot UA, malware)
+//   - ProfileHostAgent    - only what the host/eBPF agent needs (country GeoIP + Firehol)
 type Profile string
 
 const (

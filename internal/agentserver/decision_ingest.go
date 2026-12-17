@@ -39,7 +39,7 @@ func (s *Server) notifyStored(rows []repository.WAFDecision) {
 }
 
 // listenTargets returns a cached host:port → app_id lookup for the project.
-// Refreshed on a 30 s TTL — short enough to react to new app routes, long
+// Refreshed on a 30 s TTL: short enough to react to new app routes, long
 // enough to avoid hot-pathing a SQL query on every WAF decision.
 func (s *Server) listenTargets(projectID string) map[string]string {
 	if s == nil || s.Repo == nil || s.Repo.App == nil || projectID == "" {
@@ -87,7 +87,7 @@ func (s *Server) enrichDecision(projectID string, dec *agentv1.WAFDecisionEvent)
 
 // persistDecision writes a single live WAF decision to waf_decisions so the
 // dashboard's periodic poll reflects the same numbers as the SSE stream.
-// Runs in a goroutine — never blocks the gRPC receive loop.
+// Runs in a goroutine: never blocks the gRPC receive loop.
 func (s *Server) persistDecision(projectID, agentName string, dec *agentv1.WAFDecisionEvent) {
 	if s == nil || s.Repo == nil || s.Repo.WAF == nil || dec == nil {
 		return
@@ -223,7 +223,7 @@ func (s *Server) recordBlockWindowEntry(projectID, agentName string, dec *agentv
 	var unblockType, unblockScope, unblockKey, reason string
 	var ttl time.Duration
 
-	// Skip body_limit blocks — these are technical size rejections, not security events.
+	// Skip body_limit blocks: these are technical size rejections, not security events.
 	for _, cat := range categories {
 		if cat == "body_limit" {
 			return
@@ -349,7 +349,7 @@ func (s *Server) loadLoginExceptions(projectID, appID string) []engine.PathExcep
 	defer cancel()
 
 	var rulesJSON []byte
-	// Prefer per-app rules when appID is known — only an app of the agent's
+	// Prefer per-app rules when appID is known: only an app of the agent's
 	// own project; the agent-reported id is not trusted.
 	if appID != "" && s.Repo.WAF != nil {
 		if ac, err := s.Repo.WAF.GetAppConfigForProject(ctx, projectID, appID); err == nil && ac != nil && len(ac.RulesJSON) > 0 {

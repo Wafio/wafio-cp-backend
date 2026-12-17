@@ -41,7 +41,7 @@ type CustomRuleCondition struct {
 }
 
 // CustomRuleTuning is the config payload of a mode="tuning" rule:
-// WHEN (Scope) — for TARGET components — the semantic engines are skipped,
+// WHEN (Scope), for TARGET components, the semantic engines are skipped,
 // held to LOG, or have their scan mode switched. Engine "crs" and scan_mode
 // crs_only are accepted from older clients and stores and have no effect.
 type CustomRuleTuning struct {

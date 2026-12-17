@@ -137,7 +137,7 @@ func (r *EBPFRepo) TouchAgentLastSeenByName(ctx context.Context, projectID, name
 
 // LookupAgentIDByName returns the agent_id for a (project_id, name) pair.
 // Used by the gRPC stream to attribute live WAF decisions to a row in
-// agents — needed for the waf_decisions.agent_id foreign key.
+// agents, needed for the waf_decisions.agent_id foreign key.
 func (r *EBPFRepo) LookupAgentIDByName(ctx context.Context, projectID, name string) (string, error) {
 	if projectID == "" || name == "" {
 		return "", nil
@@ -168,7 +168,7 @@ func (r *EBPFRepo) LookupAgentByName(ctx context.Context, projectID, name string
 		projectID, name,
 	).Scan(&id, &kind)
 	if e != nil {
-		// pgx.ErrNoRows or other error — return empty, not an error
+		// pgx.ErrNoRows or other error: return empty, not an error
 		return "", "", nil
 	}
 	return id, kind, nil
@@ -176,7 +176,7 @@ func (r *EBPFRepo) LookupAgentByName(ctx context.Context, projectID, name string
 
 // UpsertUnattachedAgent returns the id of an existing unattached agent row
 // for (project_id, name, kind), or creates one. Used when an eBPF agent
-// connects via mTLS without a host_key — the host_id column stays NULL and
+// connects via mTLS without a host_key; the host_id column stays NULL and
 // the mTLS cert already proves project membership, so no second credential
 // is required.
 func (r *EBPFRepo) UpsertUnattachedAgent(ctx context.Context, projectID, name, kind string) (string, error) {
@@ -217,7 +217,7 @@ func (r *EBPFRepo) UpsertUnattachedAgent(ctx context.Context, projectID, name, k
 	if errors.Is(e, pgx.ErrNoRows) {
 		err = ErrAgentLimit
 	}
-	// Race: another goroutine inserted concurrently — re-read.
+	// Race: another goroutine inserted concurrently: re-read.
 	if e := r.pool.QueryRow(ctx,
 		`SELECT id FROM agents
 		  WHERE deleted_at IS NULL AND project_id = $1 AND name = $2 AND kind = $3 AND host_id IS NULL
@@ -340,7 +340,7 @@ func (r *EBPFRepo) LinkAgentToHost(ctx context.Context, projectID, agentID, host
 }
 
 // SetAgentHostID unconditionally sets host_id on an agent row. Used when an
-// agent (any kind) presents a host_key on connect — ensures ON DELETE CASCADE
+// agent (any kind) presents a host_key on connect, ensures ON DELETE CASCADE
 // cleans up the agent if the host is later deleted.
 // Scoped by project_id as the mandatory second isolation layer.
 func (r *EBPFRepo) SetAgentHostID(ctx context.Context, projectID, agentID, hostID string) error {

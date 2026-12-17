@@ -8,7 +8,7 @@ import (
 // FailureLimiter counts failed second-factor attempts per key (a user ID)
 // in a fixed window: the first failure opens a window of Window length, and
 // once Max failures fall inside it the key is blocked until the window ends.
-// Success resets the key. In-process only — the control plane runs as a single
+// Success resets the key. In-process only: the control plane runs as a single
 // instance. Safe for concurrent use.
 type FailureLimiter struct {
 	max    int

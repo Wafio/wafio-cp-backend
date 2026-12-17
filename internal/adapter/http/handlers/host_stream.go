@@ -629,7 +629,7 @@ func (h *HostStreamHandler) buildStatus(agentID string) (any, bool) {
 	}
 
 	if len(payload) == 0 {
-		// No status yet — send empty with liveness
+		// No status yet: send empty with liveness
 		return fiber.Map{"agent_online": agentOnline}, true
 	}
 	// payload is {"ebpf": {...}, "trace": {...}}
@@ -678,7 +678,7 @@ func (h *HostStreamHandler) buildStats(agentID, statsRange string) (any, bool) {
 
 	// Override by_severity with adjusted counts from host_security_events.
 	// The raw telemetry stats from the agent ring buffer reflect raw eBPF kernel
-	// severity and bypass applyLineageContext() — so they produce false positives.
+	// severity and bypass applyLineageContext(), so they produce false positives.
 	sinceMinutes := rangeToMinutes(statsRange)
 	adjSev, adjTotal, adjErr := h.Repo.EBPF.AdjustedSeverityStats(ctx, agentID, sinceMinutes)
 	if adjErr == nil && len(adjSev) > 0 {

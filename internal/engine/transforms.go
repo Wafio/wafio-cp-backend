@@ -497,7 +497,7 @@ func replaceNulls(s string) string {
 }
 
 // removeCommentsChar strips the comment MARKERS /* */ -- # (AWS
-// REMOVE_COMMENTS_CHAR semantics) — comment content between them is kept.
+// REMOVE_COMMENTS_CHAR semantics), comment content between them is kept.
 func removeCommentsChar(s string) string {
 	r := strings.NewReplacer("/*", "", "*/", "", "--", "", "#", "")
 	return r.Replace(s)

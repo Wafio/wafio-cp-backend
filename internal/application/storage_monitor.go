@@ -418,8 +418,8 @@ func (s *Storage) raiseAlert(ctx context.Context, st DBSizeStatus) {
 		// The episode at the mailed level is over.
 		mailedLevel, changed = level, true
 	}
-	// Mail a level above the one already mailed in this episode — also one
-	// reached while no mail server was in force, once one is — at most once
+	// Mail a level above the one already mailed in this episode (also one
+	// reached while no mail server was in force, once one is) at most once
 	// per level per 24 h.
 	if levelRank(level) > levelRank(mailedLevel) && (!sent || s.now().Sub(last) >= alertMailEvery) {
 		if s.mailAlert(ctx, level, summary) {

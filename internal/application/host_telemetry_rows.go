@@ -164,7 +164,7 @@ func enforcementRows(entries []enforcementPayload) ([]domain.EnforcementLogRow, 
 			FailureReason: e.FailureReason,
 			EventData:     evtData,
 			EventTime:     ts,
-			// MITRE denormalization — empty strings are fine, the
+			// MITRE denormalization: empty strings are fine, the
 			// repo stores them and the UI treats empty as "n/a".
 			MITRETechniqueID:   e.MITRETechniqueID,
 			MITRETechniqueName: e.MITRETechniqueName,

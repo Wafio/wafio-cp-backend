@@ -16,7 +16,7 @@ import (
 // under its Unicode case folding, exact duplicates included. Go decodes both
 // into one field and the last one wins, while PostgreSQL jsonb reorders
 // object keys on store, so the control plane (request bytes) and the agent
-// (stored jsonb) would read different values — `{"base_score":0,
+// (stored jsonb) would read different values, `{"base_score":0,
 // "BASE_SCORE":200}` is 200 at save and 0 on the agent. data must already be
 // valid JSON (its nesting depth is then bounded by encoding/json).
 func checkFoldedDuplicateKeys(data []byte) error {

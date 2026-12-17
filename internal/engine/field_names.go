@@ -191,7 +191,7 @@ func FormNameSegments(name string) []string {
 
 // MultipartPartNames returns the names a multipart part may be read under: its
 // form name, or, when Go finds none (a second name parameter, a disposition
-// other than form-data), every name parameter of its Content-Disposition —
+// other than form-data), every name parameter of its Content-Disposition,
 // PHP and Commons FileUpload take the last one and ignore the disposition type.
 func MultipartPartNames(p *multipart.Part) []string {
 	if n := p.FormName(); n != "" {

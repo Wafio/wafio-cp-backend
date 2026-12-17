@@ -94,7 +94,7 @@ func (h *HostPolicyHandler) GetTraceEvents(c fiber.Ctx) error {
 		// Pass minSeverity so DB filters in-DB rather than over-fetching.
 		events, err = h.Repo.EBPF.RecentTraceEventsSince(c.Context(), agentID, since, limit, minSeverity)
 	} else {
-		// No time window — fetch more rows so in-memory severity filter has candidates.
+		// No time window: fetch more rows so in-memory severity filter has candidates.
 		fetchLimit := limit
 		if minSeverity > 0 {
 			fetchLimit = limit * 10

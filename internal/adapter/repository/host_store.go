@@ -1,6 +1,6 @@
 package repository
 
-// HostEventStore — in-memory + PostgreSQL/TimescaleDB host event store.
+// HostEventStore: in-memory + PostgreSQL/TimescaleDB host event store.
 //
 // Responsibilities:
 //   - In-memory ring buffer for live SSE firewall events (no DB reads on hot path).

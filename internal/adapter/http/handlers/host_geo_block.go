@@ -76,7 +76,7 @@ func geoAllowActive(s *ebpfDesiredState) bool {
 // geo filtering switched off while in allow mode returns the mode to block
 // and drops the acknowledgement, so turning geo back on (the Settings
 // toggle, PUT /host/config) re-enters block mode, and allow mode comes back
-// only through the geo endpoint — fresh acknowledgement, agent support
+// only through the geo endpoint, fresh acknowledgement, agent support
 // check, requester warning and a firewall.geo_updated audit entry. Every
 // mode other than allow drops the acknowledgement too.
 func normalizeGeoState(s *ebpfDesiredState) {
@@ -200,7 +200,7 @@ type GeoRangeSource interface {
 // geoCapacityCheck refuses a geo list that would not fit the host's geo
 // tries (GEO_RANGES_EXCEED_CAPACITY), or an allow list without a single
 // range in the data (GEO_ALLOW_NO_RANGES), with the control plane's GeoIP
-// database. Without one — or when it cannot be read — the agent's own
+// database. Without one, or when it cannot be read, the agent's own
 // check (planGeo) decides; it degrades geo only.
 func (h *HostPolicyHandler) geoCapacityCheck(s *ebpfDesiredState) error {
 	if h.GeoRanges == nil {

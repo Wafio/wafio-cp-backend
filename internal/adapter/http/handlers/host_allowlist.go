@@ -188,7 +188,7 @@ func (h *HostPolicyHandler) AddAllowlist(c fiber.Ctx) error {
 
 // upsertAllowlist adds entries to an allowlist by identity (the canonical
 // prefixes): a re-added prefix replaces its stored entry in place,
-// ports and TTL included — and any other spelling of it is dropped, so the
+// ports and TTL included, and any other spelling of it is dropped, so the
 // prefix keeps one set of ports. It returns the new list and one audit
 // record per added entry: {ip, ports, expires_at, previous_ports} (previous
 // ports null for a new prefix, [] for one that allowed every port). Each

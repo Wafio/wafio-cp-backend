@@ -12,8 +12,8 @@ import (
 // A WAF decision carries request headers, the query string, the URI and the
 // body (body_preview, request_body) to the control plane, where they are
 // stored (waf_decisions), streamed (SSE) and shown in the dashboard.
-// Credentials in them — API keys, CSRF and session tokens, signed-URL
-// signatures, passwords in a query string or a login form — must not leave the
+// Credentials in them (API keys, CSRF and session tokens, signed-URL
+// signatures, passwords in a query string or a login form) must not leave the
 // agent as readable text, but the input that triggered the detection is the
 // attack evidence and keeps its value.
 //
@@ -142,7 +142,7 @@ var secretSubstringsByFirst = func() (idx [256][][]byte) {
 // MatchEvidence is the request input a decision names as its evidence.
 //
 // Exact is a typed marker, never inferred from Source: true only when an
-// engine named that input itself — a semantic engine flagged that header,
+// engine named that input itself; a semantic engine flagged that header,
 // query parameter or body field value, content scanning matched that upload
 // field. A source derived after the fact (guesses via
 // GuessQueryMatchSource, header guesses from HeaderInjectionFieldsForLog, a
@@ -152,7 +152,7 @@ var secretSubstringsByFirst = func() (idx [256][][]byte) {
 // Credential marks a verdict of a check whose flagged value can be a real
 // credential (IsCredentialVerdict: the JWT engine on a token, the entropy
 // anomaly heuristic on a strong password): an exact source then keeps only a
-// reduced form of a secret-named value — a JWT's header segment
+// reduced form of a secret-named value; a JWT's header segment
 // ("eyJhbGciOiJub25lIn0.[redacted]") or its length ("[redacted:len=24]").
 //
 // Flagged is the decoded value of the part the engine flagged, known only on
@@ -420,7 +420,7 @@ func headerIs(k, name string) bool { return strings.EqualFold(strings.TrimSpace(
 // RedactDecisionHeaders redacts a decision's flattened request headers in
 // place and returns the map (nil when nothing is left):
 //   - Authorization / Proxy-Authorization: dropped, unless the match source
-//     names the header — then reduced to its scheme plus, for a Bearer JWT, the
+//     names the header - then reduced to its scheme plus, for a Bearer JWT, the
 //     header segment (alg/kid, what the analyzer scans), e.g.
 //     "Bearer eyJhbGciOiJub25lIn0.[redacted]".
 //   - Set-Cookie: dropped.
@@ -589,7 +589,7 @@ func cookiePairsNamed(v, name string) []string {
 
 // RedactCookieToSuspicious keeps every cookie by name and its value only when
 // the value looks like an injection payload (LooksLikeAttackPayload: a
-// token-shaped value — base64, base64url, hex, JWT, quoted or not — never
+// token-shaped value (base64, base64url, hex, JWT, quoted or not) never
 // does unless it holds "../"); every other value becomes
 // DecisionRedactedMarker. A pair without '=' is kept only when suspicious.
 // This is the form of a Cookie header an engine named exactly.
@@ -623,8 +623,8 @@ func redactCookiePairs(v string, secretPayloadKept bool) string {
 // never exempts an input by itself otherwise. It reuses the checks of
 // HeaderInjectionFieldsForLog (on the raw and the URL-decoded value) plus
 // template, expression and traversal syntax (strongAttackMarkers). A
-// token-shaped value — only base64/base64url/hex/JWT characters (A-Z a-z 0-9
-// + / = _ - . ~ :), optionally in double quotes, also after percent-decoding —
+// token-shaped value (only base64/base64url/hex/JWT characters (A-Z a-z 0-9
+// + / = _ - . ~ :), optionally in double quotes, also after percent-decoding)
 // is never a payload unless it holds "../": the weak markers "--" (a
 // base64url run) and '=' beside a quote (padding) are what such tokens
 // contain by chance.

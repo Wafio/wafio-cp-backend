@@ -59,7 +59,7 @@ func ResolveTuningPlan(rules []TuningRule, ctx *WAFRuleContext) *TuningPlan {
 // identical semantics: semantic skip lists union additively, weaken takes
 // the strongest weakening (min sensitivity delta, min positive multiplier,
 // max threshold raise), and the target is appended only when it has
-// components — a component-less target must not restrict skips once a matched
+// components; a component-less target must not restrict skips once a matched
 // variable is surfaced. effect.ScanMode is deliberately IGNORED: scan mode is
 // resolved by ResolveTuningPlan (first matching rule wins) and, on the path
 // side, owned by the path rule's inspection_off switch: a path tuning

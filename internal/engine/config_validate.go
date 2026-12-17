@@ -15,7 +15,7 @@ import (
 
 // ValidateRulesJSON parses rules_json and validates ranges/format the way the
 // WAF agent does for every bundle: a stored value the
-// parser drops rather than failing the whole config (LoadResult.ignored — an
+// parser drops rather than failing the whole config (LoadResult.ignored; an
 // out-of-range engine base_score, a path rule_override threshold
 // outside 1–9999) is logged, not rejected, so an upgraded agent keeps serving
 // an old stored bundle. Control-plane saves use ValidateRulesJSONForSave.

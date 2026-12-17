@@ -18,7 +18,7 @@ import (
 // response (404/400) was already written and the caller should just return.
 var errResponseSent = errors.New("response sent")
 
-// AppsHandler serves Application CRUD — a drastically slimmer model than the
+// AppsHandler serves Application CRUD: a drastically slimmer model than the
 // legacy PaaS deployer. An "application" is now a pure WAF target:
 // (name, host_header, upstream_url) + a WAF Key issued to authorise the
 // customer's self-hosted WAF agent to serve that target.

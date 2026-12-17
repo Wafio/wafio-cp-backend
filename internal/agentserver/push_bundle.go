@@ -205,7 +205,7 @@ func isHostAgentKind(kind string) bool { return kind == "host" || kind == "ebpf"
 // SendEBPFStateViaGRPC sends the full desired eBPF state (config, blocklist,
 // allowlist, geo_blocked, port_policies, egress_blocklist) to the connected
 // eBPF/host agent for agentID as a BundleUpdate message. The bundle_json
-// payload has the form {"ebpf_state": {...}}. Fire-and-forget — the agent acks
+// payload has the form {"ebpf_state": {...}}. Fire-and-forget: the agent acks
 // asynchronously via CommandAck.
 func (s *Server) SendEBPFStateViaGRPC(agentID, projectID string, state json.RawMessage) {
 	// Callers run this on its own goroutine; a panic must not kill the process.

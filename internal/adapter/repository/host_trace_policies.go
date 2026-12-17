@@ -240,7 +240,7 @@ var ErrTracePolicyIDExhausted = errors.New("no trace policy id available for thi
 // its agent (MAX+1) and returns the row's surrogate id and the policy id. The
 // id is allocated and inserted in one statement under a per-agent advisory
 // transaction lock, and the unique index on (agent_id, policy_id) (migration
-// 000101) makes a clash a no-op that is retried — a create never updates an
+// 000101) makes a clash a no-op that is retried; a create never updates an
 // existing row. row.PolicyID is ignored and set on success.
 func (r *EBPFRepo) CreateTracePolicy(ctx context.Context, row *TracePolicyRow) (string, int, error) {
 	a := traceRowArgs(row)
@@ -371,7 +371,7 @@ func (r *EBPFRepo) IncrementTracePolicyHitCount(ctx context.Context, agentID str
 	if tag.RowsAffected() > 0 || policyName == "" {
 		return nil
 	}
-	// policy_id changed (agent restarted) — match by name and resync the ID.
+	// policy_id changed (agent restarted), match by name and resync the ID.
 	_, err = r.pool.Exec(ctx,
 		`UPDATE ebpf_trace_policies SET hit_count = hit_count + $3, policy_id = $4, updated_at = NOW()
 		  WHERE agent_id = $1 AND name = $2`,

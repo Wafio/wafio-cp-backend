@@ -89,7 +89,7 @@ func pathExceptionReadings(rp RequestPath) []pathReading {
 // unresolvedExceptionPath is the reading of a host that routes the decoded raw path
 // without resolving dot segments: duplicate slashes collapsed, path parameters
 // stripped from every segment and a trailing slash dropped, as path exceptions always
-// did, but "." and ".." kept — they are what moves a request across an exception's
+// did, but "." and ".." kept; they are what moves a request across an exception's
 // prefix.
 func unresolvedExceptionPath(p string) string {
 	for strings.Contains(p, "//") {
@@ -109,8 +109,8 @@ func unresolvedExceptionPath(p string) string {
 }
 
 // restrictsAccess reports whether the exception only blocks, filters or limits
-// requests: block or ip_rules, or — with no exempting or weakening setting beside
-// them — rate_limit, login_protection or body_size_limit. Such an exception applies
+// requests: block or ip_rules, or (with no exempting or weakening setting beside
+// them) rate_limit, login_protection or body_size_limit. Such an exception applies
 // when ANY reading of the path matches (cleanPathInterpretations, RequestPath), so
 // no ambiguous spelling reaches the protected resource around it or sheds its limit.
 // Every other exception exempts or tunes (engine disable, overrides, tuning, field
@@ -139,7 +139,7 @@ func (e *PathExceptionConfig) exempts() bool {
 
 // cleanPathInterpretations returns the two readings of the forwarded path (see
 // ForwardedPath) that the two families of backends route to, cleaned for matching.
-// Both start from the forwarded path — the decoded path the upstream receives —
+// Both start from the forwarded path, the decoded path the upstream receives,
 // never from the raw request-target, so no reading can name a resource the proxy
 // did not forward to. They differ only when the path carries ';'.
 //

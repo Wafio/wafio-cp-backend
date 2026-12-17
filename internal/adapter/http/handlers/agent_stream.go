@@ -74,7 +74,7 @@ func (h *AgentStreamHandler) Stream(c fiber.Ctx) error {
 		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "unauthorized"})
 	}
 	// Access is already enforced by RequireProjectAccess("viewer") on the pViewer group.
-	// No redundant ownership check here — project members must also be able to stream.
+	// No redundant ownership check here: project members must also be able to stream.
 	if h.Broker == nil {
 		return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"error": "broker not initialized"})
 	}

@@ -87,7 +87,7 @@ func (r *IncidentRepo) List(ctx context.Context, projectID, status string, limit
 func (r *IncidentRepo) Stats(ctx context.Context, projectID string, since time.Time) (domain.IncidentStats, error) {
 	s := domain.IncidentStats{OpenBySeverity: map[string]int{"critical": 0, "high": 0}}
 	// Active-state counts (open/acknowledged) reflect CURRENT state and are not
-	// time-windowed — an open incident is open regardless of when it started.
+	// time-windowed; an open incident is open regardless of when it started.
 	// Only MTTA/MTTR below use the window. This keeps the "Open Incidents"
 	// headline consistent with the (un-windowed) active-incident list.
 	rows, err := r.pool.Query(ctx, `

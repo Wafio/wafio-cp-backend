@@ -66,7 +66,7 @@ type WAFRuleContext struct {
 	Headers map[string]string
 	Body    string // truncated to 4KB max
 
-	// Custom Rules v2 request context. All optional — unset fields simply
+	// Custom Rules v2 request context. All optional: unset fields simply
 	// never match their conditions.
 	Host          string            // request Host header
 	Cookies       map[string]string // request cookies by name
@@ -85,7 +85,7 @@ type WAFRuleContext struct {
 }
 
 // ruleOrder is the stable evaluation-order key for custom rules:
-// Priority asc, then CreatedAt asc, then ID asc — deterministic even for
+// Priority asc, then CreatedAt asc, then ID asc, deterministic even for
 // equal priorities (fixes the previous non-stable tie-break).
 type ruleOrder struct {
 	priority  int

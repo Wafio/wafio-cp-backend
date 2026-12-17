@@ -29,14 +29,14 @@ const (
 // The WAF agent carries a byte-identical copy (BUILTIN_RULES_JSON); change both together.
 //
 // Tuning rationale (FP minimization for rich-text apps, TinyMCE, WordPress):
-//   - xss block_threshold 3.8 (was 3.2) — prevents false blocks from isolated dangerous-attribute
+//   - xss block_threshold 3.8 (was 3.2) - prevents false blocks from isolated dangerous-attribute
 //     signals (contenteditable, tabindex, autofocus) that rich-text editors emit. Real XSS payloads
 //     (<script>, event handlers with JS sinks) produce evidence scores well above 3.8.
-//   - sql block_threshold 4.0 (was 3.6) — raises the bar for SQL semantic to require stronger
+//   - sql block_threshold 4.0 (was 3.6) - raises the bar for SQL semantic to require stronger
 //     evidence, avoiding FP on natural-language SQL mentions in blog/doc content.
-//   - cmd/lfi/php/python/java block_threshold 3.2 (was 3.0) — slight raise reduces FP from
+//   - cmd/lfi/php/python/java block_threshold 3.2 (was 3.0) - slight raise reduces FP from
 //     shell-like text or path segments in legitimate content while keeping clear payloads detectable.
-//   - ssrf block_threshold kept at 2.5 — SSRF is already header-excluded; query-param SSRF
+//   - ssrf block_threshold kept at 2.5 - SSRF is already header-excluded; query-param SSRF
 //     must remain strict because metadata-URL attacks are high severity.
 const defaultRulesJSON = `{"geo":{"allow_ips":[],"block_ips":[],"allow_countries":[],"block_countries":[]},"siem":{"enabled":false,"webhook_url":""},"ssrf":{},"bot_protection":{"enabled":false,"mode":"off","base_score":100},"l7_flood":{"enabled":true,"key_fields":["remote_addr","user_agent"],"window_sec":60,"max_requests":500,"allow_ips":[]},"challenge":{"enabled":false,"type":"js_challenge","site_key":"","secret_key":"","cookie_ttl_sec":3600,"trigger":"always","simulation":false,"ip_rep_enabled":false,"ip_rep_block_level1":true,"ip_rep_block_level2":false,"good_bot_allowlist":["Googlebot","Googlebot-Image","Googlebot-Video","Google-InspectionTool","bingbot","BingPreview","DuckDuckBot","YandexBot","Baiduspider","Slurp","facebookexternalhit","Twitterbot","LinkedInBot","Applebot","AhrefsBot","SemrushBot","MJ12bot"],"template_version":3},"semantic_policies":{"sql":{"block_threshold":4.0,"soft_threshold":2.5},"xss":{"block_threshold":3.8,"soft_threshold":2.2},"cmd":{"block_threshold":3.2,"soft_threshold":1.6},"lfi":{"block_threshold":3.2,"soft_threshold":1.5},"ssrf":{"block_threshold":2.5,"soft_threshold":1.5},"php":{"block_threshold":3.2,"soft_threshold":1.6},"python":{"block_threshold":3.2,"soft_threshold":1.6},"java":{"block_threshold":3.2,"soft_threshold":1.6},"nosql":{"block_threshold":3.0,"soft_threshold":1.5},"ssti":{"block_threshold":3.0,"soft_threshold":1.8},"xxe":{"block_threshold":2.5,"soft_threshold":1.5},"deser":{"block_threshold":2.5,"soft_threshold":1.5}},"block_policy":{"enabled":true,"key_fields":["remote_addr","user_agent"],"block_duration_sec":3600,"block_after_n_blocks":100,"target":"waf"},"request_body_limit":"5M"}`
 
@@ -248,7 +248,7 @@ func (j *SemanticPolicyJSON) UnmarshalJSON(data []byte) error {
 
 // thresholdPolicies returns every engine whose block_threshold/soft_threshold
 // live on the 0-100 evidence scale. LDAP and prototype pollution are excluded
-// deliberately — they are score-scale and validated separately.
+// deliberately; they are score-scale and validated separately.
 func (s *SemanticPoliciesConfig) thresholdPolicies() map[string]*SemanticPolicyJSON {
 	if s == nil {
 		return nil
@@ -272,8 +272,8 @@ func (s *SemanticPoliciesConfig) thresholdPolicies() map[string]*SemanticPolicyJ
 // resolveBaseScore returns the score-scale value for the engines that emit a
 // fixed score. Prefers base_score; falls back to the legacy block_threshold
 // overload so pre-existing project configs keep working (an explicit 0 there
-// still disables). A policy with neither — `{}` or only `disabled: false` —
-// gets def, the engine default: it used to resolve to 0 and silently switch
+// still disables). A policy with neither (`{}` or only `disabled: false`)
+// gets def, the engine default; it used to resolve to 0 and silently switch
 // the engine off.
 func (j *SemanticPolicyJSON) resolveBaseScore(def int) int {
 	if j.BaseScore != nil {
@@ -514,7 +514,7 @@ func (e *PathExceptionConfig) InspectionIsOff() bool {
 // CaseInsensitiveMatch reports whether Path is compared case-insensitively.
 // An explicit case_insensitive wins. Otherwise exceptions that restrict access
 // (block, ip_rules, or only limits: rate_limit, body_size_limit,
-// login_protection — restrictsAccess) fold case, so "/Admin" cannot slip past
+// login_protection, restrictsAccess) fold case, so "/Admin" cannot slip past
 // a "/admin" block or "/API/Login" past a "/api/login" limit on a
 // case-insensitive backend (IIS, Express, ASP.NET), while engine-disable /
 // tuning exceptions stay case-sensitive so existing exceptions are not
@@ -548,7 +548,7 @@ type LoadResult struct {
 	ResponseBodyLimit        int                     // 0 = not set, response body not inspected
 	SIEM                     *SIEMConfig             // nil = SIEM disabled
 	BlockPolicy              *BlockPolicyConfig      // nil = policy disabled
-	FastScan                 *SSRFBlocklistConfig    // nil = use defaults (XSS semantic enabled) — deprecated field name kept for compat
+	FastScan                 *SSRFBlocklistConfig    // nil = use defaults (XSS semantic enabled); deprecated field name kept for compat
 	SSRFBlocklist            *SSRFBlocklistConfig    // preferred alias for FastScan field
 	Geo                      *GeoConfig              // nil = no geoblocking
 	L7Flood                  *L7FloodConfig          // nil = L7 flood protection disabled

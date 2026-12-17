@@ -35,7 +35,7 @@ type OnConfigUpdated func(projectID string)
 //   - anything else: 500 INTERNAL_ERROR.
 //
 // This used to answer every error with 500 INTERNAL_ERROR, so a 404 raised as
-// fiber.NewError by ~36 /host/* handlers — including cross-tenant lookups —
+// fiber.NewError by ~36 /host/* handlers, including cross-tenant lookups,
 // reached the dashboard as a server failure. INTERNAL_ERROR is now
 // reserved for 5xx.
 func ErrorHandler(c fiber.Ctx, err error) error {
@@ -307,7 +307,7 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	}
 	wafAgent.WarmOverviewCache(1440) // pre-warm with 24h window (common dashboard default)
 
-	// Public invite info endpoint — must be registered BEFORE the JWT group.
+	// Public invite info endpoint: must be registered BEFORE the JWT group.
 	inviteH := &handlers.InviteHandler{Repo: repo, Mail: mailSettings}
 	// Public and unauthenticated, and it validates a secret: without a limiter
 	// an invite token can be guessed at network speed.
@@ -379,7 +379,7 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 		pViewer.Get("/agent-decisions/stream", agentStream.Stream)
 	}
 
-	// Dashboard (per-project WAF event log — PostgreSQL/TimescaleDB).
+	// Dashboard (per-project WAF event log, PostgreSQL/TimescaleDB).
 	pViewer.Get("/dashboard/overview", rateReadByUser, dashboardH.Overview)
 	pViewer.Get("/dashboard/logs", rateReadByUser, dashboardH.Logs)
 	pViewer.Get("/dashboard/summary", rateReadByUser, dashboardH.Summary)
@@ -394,7 +394,7 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	pViewer.Get("/dashboard/top/countries", rateReadByUser, dashboardH.TopCountries)
 	pViewer.Get("/dashboard/geo", rateReadByUser, dashboardH.GeoLocations)
 
-	// Host agent dataplane (DB-backed — data pushed by agents, per-project)
+	// Host agent dataplane (DB-backed, data pushed by agents, per-project)
 	hostH := &handlers.HostPolicyHandler{Repo: repo, GeoEnricher: geoEnricher,
 		GeoRanges:        resolveOptions(opts).geoRanges,
 		ControlPlanePort: handlers.ControlPlanePortFromAddr(cfg.Server.AgentGRPCAddr)}
@@ -558,7 +558,7 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	pViewer.Get("/waf/stream", wafSSE.Stream)
 	registerHTTPMetrics(resolveOptions(opts).metrics, hostStream, wafSSE)
 
-	// WAF custom rules — app-scoped (GUI + script mode)
+	// WAF custom rules: app-scoped (GUI + script mode)
 	// RequireAppInProject on every route: the handlers' own app check used to
 	// fall through on a miss (see resolveApp).
 	customRulesH := &handlers.WafCustomRulesHandler{Repo: repo}
@@ -572,11 +572,11 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	pViewer.Put("/apps/:appId/custom-rules/:ruleId", RequireAppInProject(repo), RequireProjectAccess(repo, "member"), rateWriteByUser, customRulesH.Update)
 	pViewer.Delete("/apps/:appId/custom-rules/:ruleId", RequireAppInProject(repo), RequireProjectAccess(repo, "member"), rateWriteByUser, customRulesH.Delete)
 
-	// Unified overview endpoint — returns all dashboard data in one response.
+	// Unified overview endpoint: returns all dashboard data in one response.
 	pViewer.Get("/overview", rateReadByUser, wafAgent.ProjectOverview)
 	pViewer.Get("/overview/evidence", rateReadByUser, wafAgent.OverviewEvidence)
 
-	// Project-level WAF dashboard (Overview page — aggregates across every app
+	// Project-level WAF dashboard (Overview page, aggregates across every app
 	// + agent in the project, including unmapped Host-header traffic).
 	pViewer.Get("/waf-events/summary", rateReadByUser, wafAgent.ProjectSummary)
 	pViewer.Get("/waf-events/recent", rateReadByUser, wafAgent.ProjectRecent)
@@ -721,7 +721,7 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	pViewer.Put("/agents/:agentId/routes/:appId/config", RequireProjectAccess(repo, "member"), rateWriteByUser, agentMgrH.PutAppConfig)
 	pViewer.Get("/apps/:appId/waf/config-history", RequireAppInProject(repo), rateReadByUser, agentMgrH.AppConfigHistory)
 	pViewer.Post("/apps/:appId/waf/config-history/:revision/rollback", RequireAppInProject(repo), RequireProjectAccess(repo, "member"), rateWriteByUser, agentMgrH.RollbackAppConfig)
-	// Replay recent decisions against a proposed config — what-if dry run.
+	// Replay recent decisions against a proposed config, what-if dry run.
 
 	// Block Window: live view of IPs blocked by LoginProtection / BlockPolicy.
 	blockWindowH := &handlers.BlockWindowHandler{Server: agentServer, Repo: repo}
@@ -734,7 +734,7 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	app.Get("/ready", rateReadByUser, handlers.Readiness(newReadiness(ctx, cfg, repo.DB.Ping, agentServer)))
 
 	// An /api path no route matched is a JSON 404, not the SPA's index.html
-	// with 200 — a removed endpoint (e.g. /api/users/search) must look
+	// with 200; a removed endpoint (e.g. /api/users/search) must look
 	// removed. Unauthenticated requests never get here: the /api group's JWT
 	// middleware answers them with 401 first.
 	app.All("/api/*", func(c fiber.Ctx) error {

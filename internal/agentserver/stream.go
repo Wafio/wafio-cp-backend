@@ -232,7 +232,7 @@ func (s *Server) sendInitialBundle(ctx context.Context, live *liveStream, handle
 // restoreEBPFState pushes the desired eBPF state to a host agent that reconnected, so it restores
 // its configuration. Delivery is retried until the agent acks "applied": a fire-and-forget push
 // here meant an agent that restarted under a deny-by-default port policy came back with an empty
-// rule table — every allow-listed port stayed unreachable until the next config edit.
+// rule table; every allow-listed port stayed unreachable until the next config edit.
 func (s *Server) restoreEBPFState(ebpfAgentID, projectID string) {
 	defer recoverPanic("push-ebpf-state-retry")
 	const maxAttempts = 10
@@ -407,7 +407,7 @@ func (ss *streamSession) ingestTelemetryAck(ack *agentv1.CommandAck) error {
 		// gzip of the JSON: charged at its
 		// inflated size before it is inflated. Accepted only on
 		// a host-agent stream whose Hello claimed the
-		// telemetry_demand feature — the streams
+		// telemetry_demand feature; the streams
 		// announceTelemetryDemand offers gzip to. This checks
 		// the agent's own claim, not that an announcement was
 		// sent or received: an agent claiming the feature may

@@ -23,7 +23,7 @@ type HostBundleApplyStatus struct {
 	Status string `json:"status"`
 	// Code is the lockout-guard code of a refusal (SSH_ALLOW_REQUIRED, …).
 	Code string `json:"code,omitempty"`
-	// Source (ebpf_state only): which policy the host enforces — "saved"
+	// Source (ebpf_state only): which policy the host enforces: "saved"
 	// (last good, restored from disk at agent start), "default" (nothing
 	// restored), "live" (a push from this control plane was applied).
 	Source          string `json:"source,omitempty"`
@@ -36,7 +36,7 @@ type HostBundleApplyStatus struct {
 }
 
 // deliveryDefaults: explicit values for desired-state sections that were
-// never saved — no rules, port policies off, the agent's start-up config.
+// never saved; no rules, port policies off, the agent's start-up config.
 var deliveryDefaults = func() map[string]json.RawMessage {
 	cfg, err := json.Marshal(hostpolicy.DefaultFullConfigAPI())
 	if err != nil {
@@ -132,7 +132,7 @@ func (h *streamHandle) recordHostBundleAck(ack *agentv1.CommandAck) {
 
 // hostPolicySourceCommandID is the CommandAck a host agent sends on connect
 // with the policy in force ({"source":"saved|default|live","generation":…},
-// JSON in the error field — wafio-agent-host internal/agent/firewall_last_good.go).
+// JSON in the error field, wafio-agent-host internal/agent/firewall_last_good.go).
 const hostPolicySourceCommandID = "ebpf:policy_source"
 
 // recordPolicySource stores the reported source on the ebpf_state status.

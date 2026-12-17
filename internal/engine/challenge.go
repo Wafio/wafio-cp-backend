@@ -51,7 +51,7 @@ type ChallengeConfig struct {
 	IPRepBlockLevel1 bool `json:"ip_rep_block_level1"` // true=block level1 IPs (default); false=challenge instead
 	IPRepBlockLevel2 bool `json:"ip_rep_block_level2"` // true=block level2 IPs; false=challenge instead (default)
 
-	// Good bot allowlist — UA patterns (substring or regex) that bypass the challenge entirely.
+	// Good bot allowlist: UA patterns (substring or regex) that bypass the challenge entirely.
 	// Pre-populated with major search engine crawlers. Add custom patterns as needed.
 	GoodBotAllowlist []string `json:"good_bot_allowlist"`
 
@@ -90,7 +90,7 @@ type ChallengeConfig struct {
 	CustomGeoBlockXML    string `json:"custom_geo_block_xml,omitempty"`
 	CustomIPRepBlockXML  string `json:"custom_ip_rep_block_xml,omitempty"`
 
-	// compiled regexes — built by PrepareChallengeCfg, not serialised.
+	// compiled regexes: built by PrepareChallengeCfg, not serialised.
 	goodBotRegex []*regexp.Regexp
 }
 

@@ -18,7 +18,7 @@ import (
 //
 // Where retention runs:
 //   - "policy": the table is a hypertable and TimescaleDB ≥ 2.0 runs under
-//     its community license — a TimescaleDB retention policy (migrations
+//     its community license - a TimescaleDB retention policy (migrations
 //     000048–000051 install the defaults) drops old chunks. A save replaces
 //     the policy in one transaction with the saved value; boot and the
 //     hourly pass re-apply a saved value the live policy no longer matches.
@@ -34,7 +34,7 @@ import (
 //
 // A saved value is re-checked at every use (status, reconcile, pass): one
 // outside the table's range (manual SQL, a restore, a bug) is never applied
-// and never clamped — the table is skipped with a warning and shown as not
+// and never clamped; the table is skipped with a warning and shown as not
 // active until a valid value is saved. Clamping would turn a corrupt 0 into
 // the minimum and delete what a 3650-day setting meant to keep.
 //

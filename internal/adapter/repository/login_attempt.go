@@ -16,7 +16,7 @@ import (
 // LoginAttemptRepo persists login lockout state so it survives control-plane
 // restarts. Keys are SHA-256-hashed before storage (no raw email/IP at rest).
 // All read/record errors fail OPEN (return not-locked) so a DB blip cannot
-// lock every user out — lockout is defense-in-depth atop per-IP rate limiting.
+// lock every user out, lockout is defense-in-depth atop per-IP rate limiting.
 type LoginAttemptRepo struct {
 	pool         *pgxpool.Pool
 	maxAttempts  int

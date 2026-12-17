@@ -179,9 +179,9 @@ type AgentHostInfo struct {
 
 	// raw is the object as the agent sent it. agents.host_info stores it
 	// unchanged: the fields above only feed the denormalised columns, and
-	// re-encoding them dropped every key this mirror lacks — ssh_ports
+	// re-encoding them dropped every key this mirror lacks: ssh_ports
 	// (firewall lockout guard) and firewall_features (geo allow,
-	// allowlist_ports) — each telemetry push overwriting the heartbeat's copy.
+	// allowlist_ports), each telemetry push overwriting the heartbeat's copy.
 	raw json.RawMessage
 }
 
@@ -492,7 +492,7 @@ func (s *HostTelemetryIngest) storeEnforcement(ctx context.Context, agentID stri
 // updateRuleHitCounts merges live BPF hit counts from the agent into the
 // persisted desired state so the UI can display them. It only updates the DB;
 // it does NOT push a new state bundle to the agent (hit counts don't need to
-// round-trip through the agent — the BPF pre-Lookup in Add* functions ensures
+// round-trip through the agent; the BPF pre-Lookup in Add* functions ensures
 // the live counter is preserved across desired-state syncs).
 func (s *HostTelemetryIngest) updateRuleHitCounts(ctx context.Context, projectID, agentID string, stats *domain.HostRuleStats) {
 	// The firewall desired state is merged by its owner; an unreadable or
@@ -625,7 +625,7 @@ type enforcementPayload struct {
 	FailureReason string          `json:"failure_reason"`
 	Event         json.RawMessage `json:"event"`
 
-	// MITRE ATT&CK attribution (optional — older agents don't send these).
+	// MITRE ATT&CK attribution (optional, older agents don't send these).
 	// The manager stamps these onto each enforcement record at match time so
 	// that downstream SIEM/XDR tools can filter by technique without needing
 	// to join against the in-agent policy store.
@@ -683,7 +683,7 @@ func (s *HostTelemetryIngest) resyncPolicies(agentID string, agentLoaded int) {
 		return
 	}
 
-	// Use gRPC bundle push — no HTTP callback needed.
+	// Use gRPC bundle push: no HTTP callback needed.
 	if s.Policies != nil {
 		log.Printf("[trace policy resync] pushing %d policies to agent=%s via gRPC", stored-agentLoaded, agentID)
 		s.Policies.PushTracePoliciesViaGRPC(agentID, agent.ProjectID)
