@@ -56,7 +56,7 @@ func warnCredentialExpiry(name, projectID string, notAfter, now time.Time, windo
 	case !notAfter.After(now):
 		log.Printf("[cert-monitor] credential %s (project %s) EXPIRED on %s", name, projectID, notAfter.Format("2006-01-02"))
 	case notAfter.Before(now.Add(window)):
-		log.Printf("[cert-monitor] credential %s (project %s) expires in %dd (%s)", name, projectID, int(time.Until(notAfter).Hours()/24), notAfter.Format("2006-01-02"))
+		log.Printf("[cert-monitor] credential %s (project %s) expires in %dd (%s)", name, projectID, int(notAfter.Sub(now).Hours()/24), notAfter.Format("2006-01-02"))
 	}
 }
 
@@ -65,6 +65,6 @@ func warnCAExpiry(notAfter, now time.Time, window time.Duration) {
 	case !notAfter.After(now):
 		log.Printf("[cert-monitor] agent CA EXPIRED on %s", notAfter.Format("2006-01-02"))
 	case notAfter.Before(now.Add(window)):
-		log.Printf("[cert-monitor] agent CA expires in %dd (%s)", int(time.Until(notAfter).Hours()/24), notAfter.Format("2006-01-02"))
+		log.Printf("[cert-monitor] agent CA expires in %dd (%s)", int(notAfter.Sub(now).Hours()/24), notAfter.Format("2006-01-02"))
 	}
 }

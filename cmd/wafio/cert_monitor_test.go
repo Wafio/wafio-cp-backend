@@ -26,7 +26,7 @@ func TestWarnCredentialExpiry(t *testing.T) {
 		want     string
 	}{
 		{"expired", now.Add(-time.Hour), "[cert-monitor] credential web (project p1) EXPIRED on 2026-03-01"},
-		{"expiring", now.Add(10 * 24 * time.Hour), "[cert-monitor] credential web (project p1) expires in "},
+		{"expiring", now.Add(10 * 24 * time.Hour), "[cert-monitor] credential web (project p1) expires in 10d (2026-03-11)"},
 		{"healthy", now.Add(90 * 24 * time.Hour), ""},
 	}
 	for _, c := range cases {
@@ -54,7 +54,7 @@ func TestWarnCAExpiry(t *testing.T) {
 	}
 	buf = captureLog(t)
 	warnCAExpiry(now.Add(5*24*time.Hour), now, window)
-	if got := buf.String(); !strings.Contains(got, "[cert-monitor] agent CA expires in ") || !strings.Contains(got, "(2026-03-06)") {
+	if got := buf.String(); !strings.Contains(got, "[cert-monitor] agent CA expires in 5d (2026-03-06)") {
 		t.Errorf("expiring CA logged %q", got)
 	}
 	buf = captureLog(t)
