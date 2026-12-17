@@ -75,7 +75,7 @@ func computeAnalytics(t *testing.T, store *analyticsStore, geo domain.GeoEnriche
 	t.Helper()
 	svc := &FirewallAnalytics{Store: store, Geo: geo, PortPolicies: ports}
 	window := ParseFirewallRange(rangeKey, time.Unix(1_800_000_000, 0))
-	data, rows, loaded, err := svc.computeFirewallAnalytics(context.Background(), "p", agents, window)
+	data, rows, loaded, err := svc.computeFirewallAnalytics(context.Background(), agents, window)
 	if err != nil {
 		t.Fatal(err)
 	}

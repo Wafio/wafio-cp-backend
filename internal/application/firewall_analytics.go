@@ -59,7 +59,7 @@ func (s *FirewallAnalytics) Analytics(ctx context.Context, projectID string, age
 		}
 	}
 
-	jsonBytes, _, _, err := s.computeFirewallAnalytics(ctx, projectID, agents, window)
+	jsonBytes, _, _, err := s.computeFirewallAnalytics(ctx, agents, window)
 	if err != nil {
 		return nil, err
 	}
@@ -297,7 +297,7 @@ func (s *FirewallAnalytics) marshalFirewallTopIPs(rows []domain.FirewallTopIPRow
 // computeFirewallAnalytics runs all analytics queries in parallel and returns the JSON the
 // dashboard reads, ready to cache and serve, with the raw top IPs it loaded and whether it did.
 // A query that fails leaves its part at zero.
-func (s *FirewallAnalytics) computeFirewallAnalytics(ctx context.Context, projectID string, agents []domain.EBPFAgent, window FirewallRangeWindow) ([]byte, []domain.FirewallTopIPRow, bool, error) {
+func (s *FirewallAnalytics) computeFirewallAnalytics(ctx context.Context, agents []domain.EBPFAgent, window FirewallRangeWindow) ([]byte, []domain.FirewallTopIPRow, bool, error) {
 	agentIDs := make([]string, len(agents))
 	for i, a := range agents {
 		agentIDs[i] = a.ID
@@ -555,7 +555,7 @@ func (s *FirewallAnalytics) StartFirewallCacheWarmer(ctx context.Context) {
 					}
 				}
 				window := ParseFirewallRange(rangeKey, now)
-				jsonBytes, rawTopIPs, topIPsLoaded, err := s.computeFirewallAnalytics(ctx, projectID, agents, window)
+				jsonBytes, rawTopIPs, topIPsLoaded, err := s.computeFirewallAnalytics(ctx, agents, window)
 				if err == nil {
 					s.analyticsCache.Store(cacheKey, firewallAnalyticsCacheEntry{
 						data:      jsonBytes,
