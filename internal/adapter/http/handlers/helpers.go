@@ -97,8 +97,6 @@ func ResolveDBError(err error, context string) APIError {
 	}
 }
 
-// ── Request body parsing ─────────────────────────────────────────────────
-
 // BindJSON parses the request body into dst and runs struct validation in one
 // step, writing the 400 response itself when either fails. ok is false then, and
 // the handler must stop and return err, which is the result of writing the 400.
@@ -182,8 +180,6 @@ func toSnakeCase(s string) string {
 	}
 	return b.String()
 }
-
-// ── Client-facing errors ─────────────────────────────────────────────────
 
 // PublicError is an error whose Message and Code were written for API clients.
 // A handler may return one instead of writing the response itself; the Fiber
@@ -317,8 +313,6 @@ func clientText(err error, fallback string) string {
 	}
 	return msg
 }
-
-// ── Pagination ───────────────────────────────────────────────────────────
 
 // List bounds. Configuration lists return at most maxListLimit rows per
 // request, desired-state IP lists maxBlocklistLimit, feeds maxFeedLimit.

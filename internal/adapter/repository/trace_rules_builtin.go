@@ -37,7 +37,7 @@ func builtinRules(projectID, hostID string) []domain.DetectionRule {
 	verified := domain.RuleCondition{Field: "exe_verified", Op: "eq", Value: true}
 
 	rules := []domain.DetectionRule{
-		// ── Container Runtime Init (priority 1–10) ─────────────────────────
+		// Container Runtime Init (priority 1–10)
 		{
 			ProjectID:         projectID,
 			Name:              "Tag container runtime setuid",
@@ -107,7 +107,7 @@ func builtinRules(projectID, hostID string) []domain.DetectionRule {
 			Tags:     []string{"container", "credential-change"},
 		},
 
-		// ── PostgreSQL (priority 11–15) ─────────────────────────────────────
+		// PostgreSQL (priority 11–15)
 		{
 			ProjectID:   projectID,
 			Name:        "Tag pg_isready shadow access",
@@ -149,7 +149,7 @@ func builtinRules(projectID, hostID string) []domain.DetectionRule {
 			Tags:     []string{"postgresql", "credential-change"},
 		},
 
-		// ── WAFio Agent (priority 16–18) ────────────────────────────────────
+		// WAFio Agent (priority 16–18)
 		{
 			ProjectID:        projectID,
 			Name:             "Downgrade WAFio agent AF_NETLINK socket",
@@ -284,7 +284,7 @@ func builtinRules(projectID, hostID string) []domain.DetectionRule {
 			Tags:     []string{"wafio", "tls", "expected"},
 		},
 
-		// ── System Services (priority 20–30) ────────────────────────────────
+		// System Services (priority 20–30)
 		{
 			ProjectID:   projectID,
 			Name:        "Tag sshd credential change",
@@ -390,7 +390,7 @@ func builtinRules(projectID, hostID string) []domain.DetectionRule {
 			Tags:     []string{"docker", "false-positive"},
 		},
 
-		// ── High-signal Escalation Rules (priority 80–99) ───────────────────
+		// High-signal Escalation Rules (priority 80–99)
 		{
 			ProjectID:   projectID,
 			Name:        "Tag unknown binary root UID request",
@@ -456,7 +456,7 @@ func builtinRules(projectID, hostID string) []domain.DetectionRule {
 			Tags:     []string{"persistence", "cron"},
 		},
 
-		// ── Auth Daemon False-Positive Suppression (priority 27–34) ─────────
+		// Auth Daemon False-Positive Suppression (priority 27–34)
 		{
 			ProjectID:   projectID,
 			Name:        "Downgrade auth daemon PAM config reads",
@@ -617,7 +617,7 @@ func builtinRules(projectID, hostID string) []domain.DetectionRule {
 			Priority: 36,
 			Tags:     []string{"esp", "review"},
 		},
-		// ── Expected-behaviour severity calibration (measured noise sources) ──
+		// Expected-behaviour severity calibration (measured noise sources)
 		// Tight lineage conditions (full three-generation ancestry or exact
 		// binary+target pairs) justify lowering severity while keeping the
 		// event visible. Broad name-only suppression stays prohibited.

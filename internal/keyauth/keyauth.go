@@ -237,8 +237,6 @@ func Mask(raw string) string {
 	return raw[:ShortPrefixLen] + "***"
 }
 
-// ── Argon2id encoding helpers ────────────────────────────────────────────
-
 func encodeArgon(salt, hash []byte) string {
 	return fmt.Sprintf(
 		"$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s",

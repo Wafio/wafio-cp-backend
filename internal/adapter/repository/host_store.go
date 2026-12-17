@@ -26,10 +26,6 @@ import (
 	"github.com/wafio/wafio-cp-backend/internal/domain"
 )
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Types shared with host_agent.go (in-package visibility)
-// ─────────────────────────────────────────────────────────────────────────────
-
 // FirewallTopIPEntry is the result type for QueryFWFeatureTopIPsRange.
 type FirewallTopIPEntry struct {
 	SrcIP      string `json:"src_ip"`
@@ -42,10 +38,6 @@ type FirewallTopIPEntry struct {
 	Other      int    `json:"other"`
 	Total      int    `json:"total"`
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// In-memory structures
-// ─────────────────────────────────────────────────────────────────────────────
 
 const (
 	fwRingCap       = 1000
@@ -262,10 +254,6 @@ func (a *secWindowAcc) addEvent(severityName, category string) {
 	a.mu.Unlock()
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// HostEventStore
-// ─────────────────────────────────────────────────────────────────────────────
-
 // HostEventStore manages all host/eBPF telemetry: in-memory ring buffers,
 // feature accumulators, and TimescaleDB writes/queries.
 type HostEventStore struct {
@@ -374,10 +362,6 @@ func (s *HostEventStore) closeWithin(wait time.Duration) {
 	}
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Firewall events: ring buffer and feature accumulator (no DB write)
-// ─────────────────────────────────────────────────────────────────────────────
-
 // insertFirewallEvents adds events to the agent's live ring, charged to t.
 func (s *HostEventStore) insertFirewallEvents(t liveTenant, agentID string, events []fwEventInMem) {
 	if len(events) == 0 {
@@ -455,10 +439,6 @@ func (s *HostEventStore) RecentFirewallEventsMultiRing(agentIDs []string, limit 
 	return merged
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// InsertSecurityEvents — feature accumulator + sampled PG write
-// ─────────────────────────────────────────────────────────────────────────────
-
 // secShouldPersist decides whether a security event goes to PG. High and
 // critical severities are the forensic record of real incidents and are NEVER
 // sampled; lower severities ride the 1-in-5 rate. `n` is the per-agent
@@ -514,10 +494,7 @@ func (s *HostEventStore) InsertSecurityEvents(agentID string, events []TraceEven
 	return nil
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// InsertEnforcementEntries — async PG write
-// ─────────────────────────────────────────────────────────────────────────────
-
+// InsertEnforcementEntries queues the entries for an asynchronous write to PostgreSQL.
 func (s *HostEventStore) InsertEnforcementEntries(agentID string, entries []EnforcementLogRow) error {
 	select {
 	case <-s.stop:
@@ -537,10 +514,6 @@ func (s *HostEventStore) InsertEnforcementEntries(agentID string, entries []Enfo
 	s.ingestionCounter(agentID).accepted.Add(uint64(len(entries)))
 	return nil
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Background writers
-// ─────────────────────────────────────────────────────────────────────────────
 
 func (s *HostEventStore) runSecurityWriter() {
 	defer s.writers.Done()
@@ -769,10 +742,8 @@ func (s *HostEventStore) flushEnforcementBatch(batch []enfWriteEntry) {
 	}
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Feature extractors — run every 30s, flush accumulators to hypertables
-// ─────────────────────────────────────────────────────────────────────────────
-
+// runFirewallFeatureExtractor flushes the firewall feature accumulators to the hypertables every
+// featureFlushInt.
 func (s *HostEventStore) runFirewallFeatureExtractor() {
 	ticker := time.NewTicker(featureFlushInt)
 	defer ticker.Stop()
@@ -940,10 +911,6 @@ func (s *HostEventStore) GetLatestMetrics(agentID string) (*EBPFMetricsRow, bool
 	m := s.latestMetrics.get(agentID)
 	return m, m != nil
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Query methods — dashboard analytics
-// ─────────────────────────────────────────────────────────────────────────────
 
 func emptyFWDropsSummary() map[string]int64 {
 	return map[string]int64{
@@ -1116,10 +1083,6 @@ func (s *HostEventStore) QueryFWFeatureUniqueIPCount(ctx context.Context, agentI
 	return total, nil
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Security feature queries
-// ─────────────────────────────────────────────────────────────────────────────
-
 // QuerySecFeatureSeverityCounts returns per-severity counts for a single agent.
 func (s *HostEventStore) QuerySecFeatureSeverityCounts(ctx context.Context, agentID string, sinceMinutes int) (map[string]int64, int64, error) {
 	q := `SELECT
@@ -1212,10 +1175,6 @@ func (s *HostEventStore) QuerySecFeatureCategoriesMulti(ctx context.Context, age
 	}
 	return out, nil
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// PG query: recent security events (historical list, not GROUP BY)
-// ─────────────────────────────────────────────────────────────────────────────
 
 // QuerySecurityEvents returns the most recent sampled security events for an agent.
 func (s *HostEventStore) QuerySecurityEvents(ctx context.Context, agentID string, limit int) ([]TraceEventRow, error) {
@@ -1357,10 +1316,6 @@ func scanTraceRows(rows interface {
 	return out, nil
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// PG query: enforcement log
-// ─────────────────────────────────────────────────────────────────────────────
-
 // QueryEnforcementLog returns the most recent enforcement log entries for an agent.
 func (s *HostEventStore) QueryEnforcementLog(ctx context.Context, agentID string, limit int) ([]EnforcementLogRow, error) {
 	if limit <= 0 {
@@ -1443,11 +1398,8 @@ func scanEnforcementRows(rows interface {
 	return out, nil
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Connections & Bandwidth (stored as JSONB snapshots on agents table)
-// ─────────────────────────────────────────────────────────────────────────────
-
-// SaveConnectionsSnapshot stores a full connections snapshot for an agent.
+// SaveConnectionsSnapshot stores a full connections snapshot for an agent, as a JSONB value on the
+// agents table.
 func (s *HostEventStore) SaveConnectionsSnapshot(ctx context.Context, agentID string, conns []EBPFConnectionRow) error {
 	b, err := json.Marshal(conns)
 	if err != nil {

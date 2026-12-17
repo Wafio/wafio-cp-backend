@@ -521,8 +521,6 @@ func (s *HostTelemetryIngest) updateRuleHitCounts(ctx context.Context, projectID
 	}
 }
 
-// ── Payload types (match agent-side JSON) ───────────────────────────────────
-
 // metricsPayload accepts the JSON shape emitted by the agent. The agent
 // computes PPS/BPS/DropRate as float64 derivatives; we accept float here
 // and round to int when writing into bigint columns. Using int64 here would
@@ -637,8 +635,6 @@ type enforcementPayload struct {
 	Severity           string          `json:"severity,omitempty"`
 	Tags               json.RawMessage `json:"tags,omitempty"`
 }
-
-// ── Policy auto-resync ──────────────────────────────────────────────────────
 
 // maybeResyncPolicies pushes every persisted Runtime Security policy back to
 // the agent when the agent reports a smaller loaded count than the server

@@ -287,7 +287,7 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	hostEnrollH := &handlers.HostEnrollHandler{Svc: enrollment}
 	app.Post("/api/internal/host-enroll", rateEnrollByIP, hostEnrollH.Enroll)
 
-	// ── Agent ingestion endpoints (authenticated via X-Wafio-Host-Key, NOT JWT) ──
+	// Agent ingestion endpoints (authenticated via X-Wafio-Host-Key, NOT JWT)
 	// Must be registered BEFORE the JWT-protected /api group to avoid JWT middleware interception.
 	// Rate-limited per source IP to prevent bearer-token brute force; the
 	// limiter runs before auth so a flood of invalid keys can't exhaust
@@ -394,7 +394,7 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	pViewer.Get("/dashboard/top/countries", rateReadByUser, dashboardH.TopCountries)
 	pViewer.Get("/dashboard/geo", rateReadByUser, dashboardH.GeoLocations)
 
-	// ── Host agent dataplane (DB-backed — data pushed by agents, per-project) ──
+	// Host agent dataplane (DB-backed — data pushed by agents, per-project)
 	hostH := &handlers.HostPolicyHandler{Repo: repo, GeoEnricher: geoEnricher,
 		GeoRanges:        resolveOptions(opts).geoRanges,
 		ControlPlanePort: handlers.ControlPlanePortFromAddr(cfg.Server.AgentGRPCAddr)}
@@ -459,7 +459,7 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	hostAPI.Get("/trace/events/:category", rateReadByUser, hostH.GetTraceEventsByCategory)
 	hostAPI.Get("/trace/stats", rateReadByUser, hostH.GetTraceStats)
 
-	// ── Incidents (triage units grouping critical/high runtime events) ────
+	// Incidents (triage units grouping critical/high runtime events)
 	incidentsH := &handlers.IncidentsHandler{Repo: repo}
 	hostAPI.Get("/incidents", rateReadByUser, incidentsH.List)
 	hostAPI.Get("/incidents/stats", rateReadByUser, incidentsH.Stats)
@@ -475,7 +475,7 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	hostAPI.Get("/trace/enforcement", rateReadByUser, hostH.GetEnforcementLog)
 	hostAPI.Delete("/trace/enforcement-log", RequireProjectAccess(repo, "member"), rateWriteByUser, hostH.ClearEnforcementLog)
 
-	// ── Runtime Security Detection Rules (Falco-like rule engine) ─────────
+	// Runtime Security Detection Rules (Falco-like rule engine)
 	drH := &handlers.DetectionRulesHandler{Repo: repo}
 	hostAPI.Get("/trace/rules", rateReadByUser, drH.List)
 	hostAPI.Post("/trace/rules", RequireProjectAccess(repo, "member"), rateWriteByUser, drH.Create)
@@ -483,14 +483,14 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	hostAPI.Post("/trace/rules/:ruleId/toggle", RequireProjectAccess(repo, "member"), rateWriteByUser, drH.Toggle)
 	hostAPI.Delete("/trace/rules/:ruleId", RequireProjectAccess(repo, "member"), rateWriteByUser, drH.Delete)
 
-	// ── Runtime Security Correlation Rules (multi-stage chains) ───────────
+	// Runtime Security Correlation Rules (multi-stage chains)
 	crH := &handlers.CorrelationRulesHandler{Repo: repo}
 	pViewer.Get("/correlation-rules", rateReadByUser, crH.List)
 	pViewer.Post("/correlation-rules", RequireProjectAccess(repo, "owner"), rateWriteByUser, crH.Create)
 	pViewer.Put("/correlation-rules/:ruleId", RequireProjectAccess(repo, "owner"), rateWriteByUser, crH.Update)
 	pViewer.Delete("/correlation-rules/:ruleId", RequireProjectAccess(repo, "owner"), rateWriteByUser, crH.Delete)
 
-	// ── Applications (logical WAF targets; not PaaS) ──
+	// Applications (logical WAF targets; not PaaS)
 	appsH := &handlers.AppsHandler{Repo: repo}
 	if agentServer != nil {
 		appsH.AgentServer = agentServer
@@ -502,7 +502,7 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	pViewer.Put("/apps/:appId", RequireAppInProject(repo), RequireProjectAccess(repo, "member"), rateWriteByUser, appsH.Update)
 	pViewer.Delete("/apps/:appId", RequireAppInProject(repo), RequireProjectAccess(repo, "owner"), rateWriteByUser, appsH.Delete)
 
-	// ── WAF agent assignment per app (fleet management) ──
+	// WAF agent assignment per app (fleet management)
 	pViewer.Get("/apps/:appId/waf-agent", RequireAppInProject(repo), rateReadByUser, wafAgent.GetAppAgent)
 	pViewer.Put("/apps/:appId/waf-agent", RequireAppInProject(repo), RequireProjectAccess(repo, "member"), rateWriteByUser, wafAgent.AssignAppAgent)
 	pViewer.Delete("/apps/:appId/waf-agent", RequireAppInProject(repo), RequireProjectAccess(repo, "member"), rateWriteByUser, wafAgent.UnassignAppAgent)
@@ -583,7 +583,7 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	pViewer.Get("/waf-events/timeline", rateReadByUser, wafAgent.ProjectTimeline)
 	pViewer.Get("/waf-events/top/:dim", rateReadByUser, wafAgent.ProjectTop)
 
-	// ── Hosts (first-class entity of the self-hosted fleet) ──
+	// Hosts (first-class entity of the self-hosted fleet)
 	fleetSvc := &application.HostFleet{Store: repo.HostFleet, ControlPlaneVersion: currentVersion}
 	hostsH := &handlers.HostsHandler{Repo: repo, FleetSvc: fleetSvc}
 	if agentServer != nil {
@@ -613,7 +613,7 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	// installation is now performed on the target host with
 	// the agent installers (install-host-agent.sh and install-waf-agent.sh of wafio-release).
 
-	// ── Audit log (security-sensitive operations) ──
+	// Audit log (security-sensitive operations)
 	auditH := &handlers.AuditHandler{Repo: repo}
 	pViewer.Get("/audit-log", rateReadByUser, auditH.List)
 
@@ -643,7 +643,7 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	adminAPI.Post("/invites", rateWriteByUser, inviteH.CreateInvite)
 	adminAPI.Delete("/invites/:token", rateWriteByUser, inviteH.DeleteInvite)
 
-	// ── Email (SMTP) settings (admin only): live, password write-only ──
+	// Email (SMTP) settings (admin only): live, password write-only
 	mailH := &handlers.MailSettingsHandler{Settings: mailSettings, Repo: repo}
 	rateMailTestByUser := RateLimitMailTestByUser(cfg)
 	adminAPI.Get("/smtp-settings", rateReadByUser, mailH.GetSMTPSettings)
@@ -651,7 +651,7 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	adminAPI.Delete("/smtp-settings", rateWriteByUser, mailH.DeleteSMTPSettings)
 	adminAPI.Post("/smtp-settings/test", rateMailTestByUser, mailH.TestSMTPSettings)
 
-	// ── Data retention and database size (admin only) ──
+	// Data retention and database size (admin only)
 	// The service reconciles saved retention at boot, runs the hourly
 	// control-plane retention pass and the 10-minute size check.
 	if storage := newStorage(ctx, cfg, repo, mailSettings, opts); storage != nil {
@@ -666,7 +666,7 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	// Warns the members of a project before the certificate an application serves expires.
 	newCertificateExpiry(ctx, repo, mailSettings)
 
-	// ── Security data management (admin only) ──
+	// Security data management (admin only)
 	if secDataH != nil {
 		adminAPI.Get("/security-data/status", rateReadByUser, secDataH.Status)
 		adminAPI.Get("/security-data/malware-credentials", rateReadByUser, secDataH.MalwareCredentialStatus)
@@ -678,7 +678,7 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 		adminAPI.Get("/security-data/update", rateReadByUser, secDataH.UpdateMethodNotAllowed)
 	}
 
-	// ── Project member management (owner only for add/change/remove) ──
+	// Project member management (owner only for add/change/remove)
 	membersH := &handlers.ProjectMembersHandler{Repo: repo}
 	pViewer.Get("/members", rateReadByUser, membersH.ListMembers)
 	pViewer.Post("/members/invite", RequireProjectAccess(repo, "owner"), rateWriteByUser, inviteH.CreateProjectInvite)
@@ -691,7 +691,7 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	// GET /api/users/search was removed: it listed every
 	// account across tenants to any authenticated user and had no caller.
 
-	// ── Fleet-wide agent management ──
+	// Fleet-wide agent management
 	agentMgrH := &handlers.AgentManagerHandler{Repo: repo}
 	if agentServer != nil {
 		agentMgrH.AgentServer = agentServer

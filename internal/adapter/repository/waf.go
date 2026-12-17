@@ -22,8 +22,6 @@ type WAFRepo struct {
 	pool *pgxpool.Pool
 }
 
-// ── Models ────────────────────────────────────────────────────────────────
-
 type WAFBundleAppRow struct {
 	AppID       string
 	ListenHost  string
@@ -47,8 +45,6 @@ type WAFBundleAppRow struct {
 	// the bundle carries one only while its enabled is true.
 	Compression, StaticFiles, Cache []byte
 }
-
-// ── Assignment ────────────────────────────────────────────────────────────
 
 // AssignApp binds an app to a WAF agent. Enforces one enabled assignment
 // per app via the uq_waf_agent_apps_enabled partial unique index. The app row and the bundle of the
@@ -261,8 +257,6 @@ func (r *WAFRepo) BumpBundleForApp(ctx context.Context, appID string) error {
 	return rows.Err()
 }
 
-// ── Per-app config ────────────────────────────────────────────────────────
-
 // AppConfig is the per-application WAF configuration (migration 000023).
 type AppConfig struct {
 	AppID       string
@@ -302,8 +296,6 @@ func (r *WAFRepo) UpsertAppConfig(ctx context.Context, appID string, rulesJSON [
 	return r.BumpBundleForApp(ctx, appID)
 }
 
-// ── Bundle generation ─────────────────────────────────────────────────────
-
 func (r *WAFRepo) bumpBundleGeneration(ctx context.Context, agentID string) error {
 	_, err := r.pool.Exec(ctx, `
 		INSERT INTO waf_agent_bundles (agent_id, generation, updated_at)
@@ -329,8 +321,6 @@ func (r *WAFRepo) GetBundleGeneration(ctx context.Context, agentID string) (int6
 func (r *WAFRepo) BumpBundleGeneration(ctx context.Context, agentID string) error {
 	return r.bumpBundleGeneration(ctx, agentID)
 }
-
-// ── Decisions ingest ──────────────────────────────────────────────────────
 
 type WAFDecision struct {
 	ProjectID      string
@@ -596,8 +586,6 @@ func looksLikeUUID(s string) bool {
 	return true
 }
 
-// ── Read models for UI ─────────────────────────────────────────────────────
-
 type WAFDecisionRow struct {
 	ID             int64             `json:"id"`
 	AgentID        string            `json:"agent_id"`
@@ -722,8 +710,6 @@ func (r *WAFRepo) SummarizeApp(ctx context.Context, projectID, appID string, sin
 	return s, nil
 }
 
-// ── App-scoped aggregates (used by the per-app Overview dashboard) ───────
-
 // TimelineForApp returns request/block buckets over time for a single app. The window and the
 // buckets are on recorded_at, as the rollups are. Minute rows make a bucket of whole minutes: the
 // default when minutes is a multiple of 60 (the dashboard's ranges are) and the width the 200 bucket
@@ -789,7 +775,6 @@ func (r *WAFRepo) GetAppConfigForProject(ctx context.Context, projectID, appID s
 	return &c, nil
 }
 
-// ── Project-scoped aggregates (used by the Overview dashboard) ────────────
 //
 // All queries below attribute decisions to a project by joining
 // `waf_decisions.agent_id` → `agents.project_id` (agents includes both eBPF
@@ -1084,7 +1069,6 @@ func recentActionFilter(action string) []string {
 	return []string{action}
 }
 
-// ── Legacy dashboard adapters (waf_decisions → dashboard package shapes) ──
 //
 // The /projects/:id/dashboard/* endpoints aggregate directly from `waf_decisions`.
 // These methods provide those aggregates in the shapes the dashboard package consumes.

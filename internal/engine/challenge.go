@@ -463,8 +463,6 @@ const DefaultCustomGeoBlockHTML = `<!DOCTYPE html>
 </body>
 </html>`
 
-// ── Default JSON response templates ─────────────────────────────────────────
-
 // DefaultWAFBlockJSON is the default JSON response body for WAF block (format=json).
 // Tokens: {{WAFIO_SCORE}}, {{WAFIO_CATEGORIES}}, {{WAFIO_METHOD}}, {{WAFIO_DETAIL}},
 // {{WAFIO_CWE}}, {{WAFIO_MESSAGE}}.
@@ -503,8 +501,6 @@ const DefaultIPRepBlockJSON = `{
   "ip": "{{WAFIO_IP}}",
   "message": "Access denied: your IP address has been flagged by the WAFio threat intelligence system."
 }`
-
-// ── Default XML response templates ──────────────────────────────────────────
 
 // DefaultWAFBlockXML is the default XML response body for WAF block (format=xml).
 // Tokens: {{WAFIO_SCORE}}, {{WAFIO_CATEGORIES}}, {{WAFIO_METHOD}}, {{WAFIO_DETAIL}},

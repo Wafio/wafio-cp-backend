@@ -115,8 +115,6 @@ func CanonicalBuiltinCorrelationRule(name string) *CorrelationRule {
 	return &cp
 }
 
-// ── Per-project registry ─────────────────────────────────────────────────────
-
 // CorrelationRegistry holds one engine per project. Ingest evaluates through
 // it; CRUD handlers swap rule sets, which resets in-flight chain state for
 // that project only. Projects without configured rules fall back to the

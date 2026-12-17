@@ -84,8 +84,6 @@ func edgeRefused(c fiber.Ctx, err error) (handled bool, answered error) {
 
 func quoteName(name string) string { return fmt.Sprintf("%q", shownName(name)) }
 
-// ── Views ─────────────────────────────────────────────────────────────────
-
 type deliveryAgentView struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`
@@ -165,8 +163,6 @@ func rawOrNull(raw json.RawMessage) json.RawMessage {
 	return raw
 }
 
-// ── Reads ─────────────────────────────────────────────────────────────────
-
 // Get returns the three delivery objects with their defaults filled in, the agent that serves the
 // application, what that agent last reported, and the newest removals.
 //
@@ -231,8 +227,6 @@ func (h *AppDeliveryHandler) refused(c fiber.Ctx, err error) error {
 	apiErr := ResolveDBError(err, "app")
 	return c.Status(apiErr.HTTPStatus).JSON(fiber.Map{"error": apiErr.Message, "code": apiErr.Code})
 }
-
-// ── Saves ─────────────────────────────────────────────────────────────────
 
 func badBody(c fiber.Ctx) error {
 	return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid body", "code": "BAD_REQUEST"})
@@ -366,8 +360,6 @@ func (h *AppDeliveryHandler) audit(c fiber.Ctx, action, projectID, appID string,
 		MetadataJSON: meta,
 	})
 }
-
-// ── Removal of stored copies ──────────────────────────────────────────────
 
 type cachePurgeBody struct {
 	Scope string `json:"scope"`

@@ -15,19 +15,15 @@ import (
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 )
 
-// ──────────────────────────────────────────────────────────────────────────────
-// HostStreamHandler — Server-Sent Events streaming from PostgreSQL → frontend
-// ──────────────────────────────────────────────────────────────────────────────
+// HostStreamHandler streams server-sent events from PostgreSQL to the dashboard.
 //
 // Endpoint: GET /api/ebpf/stream?channels=metrics,events,...&agent_id=<uuid>
 //
-// Users must be JWT-authenticated. The handler reads the freshest data
-// from PostgreSQL (inserted by agent push) and streams it as SSE events.
-// This replaces the former direct agent→browser SSE connection.
+// Users must be JWT-authenticated. The handler reads the freshest data from PostgreSQL (inserted
+// by agent push) and streams it as SSE events.
 //
 // Channels: metrics(1s), events(1s), trace(1s), enforcement(1s),
-//           connections(3s), bandwidth(3s), stats(3s), status(5s)
-
+// connections(3s), bandwidth(3s), stats(3s), status(5s)
 type HostStreamHandler struct {
 	Repo *repository.Repository
 	// Guard re-checks the viewer while the stream is open. Nil =
@@ -145,8 +141,6 @@ func (h *HostStreamHandler) Stream(c fiber.Ctx) error {
 	return nil
 }
 
-// ── Channel parsing ─────────────────────────────────────────────────────────
-
 var validSSEChannels = map[string]bool{
 	"metrics": true, "events": true, "connections": true, "bandwidth": true,
 	"status": true, "trace": true, "stats": true, "enforcement": true,
@@ -185,7 +179,6 @@ func allSSEChannels() map[string]bool {
 	return out
 }
 
-// ── Stream loop ─────────────────────────────────────────────────────────────
 //
 // Every tab used to run its own copy of the channel queries (about four
 // a second, plus a 7-day severity aggregate every three seconds), with no cap
@@ -510,8 +503,6 @@ func (h *HostStreamHandler) sendInitialBurst(w *bufio.Writer, agentID string, ch
 	}
 }
 
-// ── Channel builders ────────────────────────────────────────────────────────
-
 // buildFrame returns one channel's payload for an agent; ok is false when
 // there is nothing to send. cursor is the live-feed position for events,
 // trace and enforcement, advanced past the rows returned.
@@ -754,8 +745,6 @@ func (h *HostStreamHandler) buildHostInfo(agentID string) (any, bool) {
 	}
 	return m, true
 }
-
-// ── SSE wire format ─────────────────────────────────────────────────────────
 
 func writeSSEFrame(w *bufio.Writer, event string, seq *uint64, data interface{}) {
 	b, err := json.Marshal(data)

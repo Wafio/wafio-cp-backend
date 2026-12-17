@@ -198,8 +198,6 @@ func FetchAll(ctx context.Context, cfg FetchConfig) []FetchResult {
 	return results
 }
 
-// ─────────────────────── FireHOL ───────────────────────
-
 func fetchFirehol(ctx context.Context, cfg *FetchConfig) []FetchResult {
 	dir := filepath.Join(cfg.dir(), "firehol")
 	_ = os.MkdirAll(dir, 0o755) //nolint:gosec // G301: directory is read by the service user; mode kept (no behaviour change)
@@ -240,8 +238,6 @@ func fetchFirehol(ctx context.Context, cfg *FetchConfig) []FetchResult {
 	}
 	return results
 }
-
-// ─────────────────────── JA4 Fingerprints ───────────────────────
 
 const defaultJA4BlocklistContent = `# WAFio Default JA4 TLS Blocklist
 # Format: <ja4_fingerprint> <comment>
@@ -392,8 +388,6 @@ func fetchJA4(ctx context.Context, cfg *FetchConfig) []FetchResult {
 	return []FetchResult{rBlock}
 }
 
-// ─────────────────────── JA3 Fingerprints (Legacy) ───────────────────────
-
 func fetchJA3(ctx context.Context, cfg *FetchConfig) FetchResult {
 	dir := filepath.Join(cfg.dir(), "ja3")
 	_ = os.MkdirAll(dir, 0o755) //nolint:gosec // G301: directory is read by the service user; mode kept (no behaviour change)
@@ -525,8 +519,6 @@ func fetchJA3(ctx context.Context, cfg *FetchConfig) FetchResult {
 	return r
 }
 
-// ─────────────────────── Bot UA List ───────────────────────
-
 func fetchBotUA(ctx context.Context, cfg *FetchConfig) FetchResult {
 	dir := filepath.Join(cfg.dir(), "user-agents")
 	_ = os.MkdirAll(dir, 0o755) //nolint:gosec // G301: directory is read by the service user; mode kept (no behaviour change)
@@ -609,8 +601,6 @@ func fetchBotUA(ctx context.Context, cfg *FetchConfig) FetchResult {
 	return r
 }
 
-// ─────────────────────── HTTP helpers ───────────────────────
-
 // downloadText fetches a plain-text URL and writes it to dst.
 func downloadText(ctx context.Context, url, dst string) (int64, error) {
 	resp, err := httpGet(ctx, url)
@@ -667,8 +657,6 @@ func httpGet(ctx context.Context, url string) (*http.Response, error) {
 	client := &http.Client{Timeout: 10 * time.Minute}
 	return client.Do(req) //nolint:gosec // G704: see request construction above
 }
-
-// ─────────────────────── Formatting helpers ───────────────────────
 
 // fmtCount formats an integer with comma separators.
 func fmtCount(n int) string {

@@ -22,17 +22,14 @@ import (
 	"golang.org/x/sync/singleflight"
 )
 
-// ──────────────────────────────────────────────────────────────────────────────
-// WAF fleet control-plane endpoints, all user-facing (JWT, under
+// WAFAgentHandler serves the WAF fleet endpoints, all user-facing (JWT, under
 // /api/projects/:id/apps/:appId):
 //
-//	GET  /waf-agent                — which WAF agent serves this app
-//	PUT  /waf-agent                — assign / reassign
-//	DELETE /waf-agent              — unassign
+//	GET  /waf-agent                - which WAF agent serves this app
+//	PUT  /waf-agent                - assign / reassign
+//	DELETE /waf-agent              - unassign
 //
 // Agents get their bundle and send decisions over the gRPC stream.
-// ──────────────────────────────────────────────────────────────────────────────
-
 type WAFAgentHandler struct {
 	Repo          *repository.Repository
 	AgentServer   interface{ PushBundleToProject(projectID string) }
@@ -53,8 +50,6 @@ func uiBucketSecs(minutes int) int {
 	}
 	return b
 }
-
-// ── User-facing app binding ───────────────────────────────────────────────
 
 type assignRequest struct {
 	AgentID string `json:"agent_id"`
@@ -192,8 +187,6 @@ func (h *WAFAgentHandler) UnassignAppAgent(c fiber.Ctx) error {
 	return c.SendStatus(fiber.StatusNoContent)
 }
 
-// ── Project-level WAF dashboard reads ─────────────────────────────────────
-
 // ensureProjectOwner resolves the :id param, checks ownership, and returns the
 // project ID. Writes the appropriate error response on failure. Callers must
 // check the returned bool.
@@ -312,8 +305,6 @@ func clampMinutes(m int) int {
 	}
 	return m
 }
-
-// ── App-level WAF dashboard reads ──────────────────────────────────────────
 
 // AppDecisions returns a page of WAF decisions for an app, newest first,
 // inside a recorded_at window (?from_ts / ?to_ts, RFC 3339; default the last
@@ -541,7 +532,6 @@ func normalizeMode(m string) string {
 	return m
 }
 
-// ── Agent-scoped inline-proxy route management ────────────────────────────
 //
 // These endpoints let the UI manage WAF routes (apps) directly from the
 // WAF Agent page, without requiring the operator to navigate to a separate
@@ -917,7 +907,7 @@ func (h *WAFAgentHandler) ProjectOverview(c fiber.Ctx) error {
 		limit:      limit,
 	}
 
-	// ── Cache hit ────────────────────────────────────────────────────────────
+	// Cache hit
 	if h.OverviewCache != nil {
 		if body, hit, nearExpiry := h.OverviewCache.Get(cacheKey); hit {
 			if nearExpiry && h.OverviewCache.MarkRefreshing(cacheKey) {
@@ -940,7 +930,7 @@ func (h *WAFAgentHandler) ProjectOverview(c fiber.Ctx) error {
 		}
 	}
 
-	// ── Cache miss: check the scope, then compute via singleflight ──────────
+	// Cache miss: check the scope, then compute via singleflight
 	// A cached key was checked when it was stored, so only a miss pays for
 	// the ownership lookup. A host or agent of another project is a 404 and
 	// is never cached.
