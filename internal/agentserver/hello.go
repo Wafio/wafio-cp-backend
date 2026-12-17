@@ -49,97 +49,109 @@ func (s *Server) validateHello(ctx context.Context, projectID string, hello *age
 	keyCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 
+	name, err := helloAgentName(hello)
+	if err != nil {
+		return "", "", "", err
+	}
+	hostKey := strings.TrimSpace(hello.GetHostKey())
+	hostname := hello.GetHostname()
+
+	// Determine agent kind by looking up the name in the agents table.
+	existingID, existingKind, _ := s.Repo.EBPF.LookupAgentByName(keyCtx, projectID, name)
+
+	// kind='waf' (or legacy rows with no kind) is a WAF agent; kind='ebpf'
+	// and kind='host' are both host/eBPF agents ('host' is the
+	// post-migration 000031 name for what was 'ebpf'). The existing row is
+	// reused, never re-upserted.
+	if existingID != "" && (existingKind == "waf" || existingKind == "ebpf" || existingKind == "host") {
+		return s.knownAgentHello(keyCtx, projectID, name, existingID, existingKind, hostKey, hostname)
+	}
+	return s.newAgentHello(keyCtx, projectID, name, hello, hostKey, hostname)
+}
+
+// helloAgentName is the name an agent registers under.
+func helloAgentName(hello *agentv1.Hello) (string, error) {
 	name := strings.TrimSpace(hello.GetAgentName())
 	if name == "" {
 		// Fallback: use hostname@ebpf if the agent didn't supply a name.
 		// This only works for eBPF agents that provide a host_key.
 		name = hello.GetHostname() + "@ebpf"
 	}
-	// An unknown name is registered below and then shown in the dashboard
+	// An unknown name is registered and then shown in the dashboard
 	// (and by anything printing agent names): no control, format or bidi
 	// characters, at most agents.name's 255.
 	if len(name) > 255 || !validate.PlainText(name) {
-		return "", "", "", status.Error(codes.InvalidArgument, "agent_name must be at most 255 characters without control, formatting or bidi characters")
+		return "", status.Error(codes.InvalidArgument, "agent_name must be at most 255 characters without control, formatting or bidi characters")
 	}
-	hostKey := strings.TrimSpace(hello.GetHostKey())
-	hostname := hello.GetHostname()
+	return name, nil
+}
 
-	// verifyHostKey checks a presented host_key: valid, not revoked (a
-	// revoked host's key does not verify) and of this project.
-	verifyHostKey := func() (*repository.Host, error) {
-		host, herr := s.Repo.Host.VerifyKey(keyCtx, hostKey)
-		if errors.Is(herr, repository.ErrHostKeyInvalid) {
-			return nil, status.Error(codes.PermissionDenied, "invalid host_key")
-		}
-		if herr != nil {
-			// A database error or no verification slot before the Hello
-			// deadline says nothing about the key: the agent retries
-			// (a WAF agent exits on PermissionDenied at start).
-			log.Printf("[agentserver] host_key check failed project=%s: %v", projectID, herr)
-			return nil, status.Error(codes.Unavailable, "host_key check unavailable; retry")
-		}
-		if host.ProjectID != projectID {
-			return nil, status.Error(codes.PermissionDenied, "host_key not valid for this project")
-		}
-		return host, nil
+// verifyHostKey checks a presented host_key: valid, not revoked (a
+// revoked host's key does not verify) and of this project.
+func (s *Server) verifyHostKey(ctx context.Context, projectID, hostKey string) (*repository.Host, error) {
+	host, herr := s.Repo.Host.VerifyKey(ctx, hostKey)
+	if errors.Is(herr, repository.ErrHostKeyInvalid) {
+		return nil, status.Error(codes.PermissionDenied, "invalid host_key")
 	}
-
-	// ── Determine agent kind by looking up the name in the agents table ───
-	existingID, existingKind, _ := s.Repo.EBPF.LookupAgentByName(keyCtx, projectID, name)
-
-	// ── Known agent ───────────────────────────────────────────────────────
-	// kind='waf' (or legacy rows with no kind) is a WAF agent; kind='ebpf'
-	// and kind='host' are both host/eBPF agents ('host' is the
-	// post-migration 000031 name for what was 'ebpf'). The existing row is
-	// reused, never re-upserted.
-	if existingID != "" && (existingKind == "waf" || existingKind == "ebpf" || existingKind == "host") {
-		kind := "host"
-		if existingKind == "waf" {
-			kind = "waf"
-		}
-		var boundHost string
-		if hostKey != "" {
-			host, verr := verifyHostKey()
-			if verr != nil {
-				return "", "", "", verr
-			}
-			boundHost = host.ID
-			// Persist host_id on the agent row so ON DELETE CASCADE removes
-			// the agent when its host is deleted (and a revoke finds it).
-			go func() { //nolint:gosec // G118: best-effort link must outlive the Hello request context
-				defer recoverPanic("link-agent-host")
-				lCtx, lCancel := context.WithTimeout(context.Background(), 3*time.Second)
-				defer lCancel()
-				_ = s.Repo.EBPF.SetAgentHostID(lCtx, projectID, existingID, host.ID)
-			}()
-		} else {
-			// Resolve the linked host_id so the heartbeat path can call
-			// TouchHeartbeat even when no --host-key is passed on the CLI.
-			boundHost = s.Repo.EBPF.GetAgentHostID(keyCtx, existingID)
-			if rerr := s.refuseRevokedHost(keyCtx, projectID, boundHost, hostname); rerr != nil {
-				return "", "", "", rerr
-			}
-			// If still unlinked, try to bind to a host by hostname match so
-			// that future host deletions cascade to this agent.
-			if boundHost == "" {
-				s.linkAgentByNameAsync(projectID, existingID, hostname)
-			}
-		}
-		if kind == "waf" {
-			return "waf", "", boundHost, nil
-		}
-		s.agentIDMu.Lock()
-		s.agentIDCache[projectID+"|"+name] = existingID
-		s.agentIDMu.Unlock()
-		return "host", existingID, boundHost, nil
+	if herr != nil {
+		// A database error or no verification slot before the Hello
+		// deadline says nothing about the key: the agent retries
+		// (a WAF agent exits on PermissionDenied at start).
+		log.Printf("[agentserver] host_key check failed project=%s: %v", projectID, herr)
+		return nil, status.Error(codes.Unavailable, "host_key check unavailable; retry")
 	}
+	if host.ProjectID != projectID {
+		return nil, status.Error(codes.PermissionDenied, "host_key not valid for this project")
+	}
+	return host, nil
+}
 
-	// Agent not yet in DB — auto-register using the kind hint from Hello.
-	// host_key is OPTIONAL: mTLS already proves project membership.
-	// When provided, the agent is bound to the registered host row (enables
-	// the host detail page and host-level telemetry). When omitted, the agent
-	// auto-registers as an unattached agent scoped to the project.
-	//
+// knownAgentHello admits an agent that already has a row in the project.
+func (s *Server) knownAgentHello(ctx context.Context, projectID, name, existingID, existingKind, hostKey, hostname string) (agentKind, agentID, hostID string, err error) {
+	kind := "host"
+	if existingKind == "waf" {
+		kind = "waf"
+	}
+	var boundHost string
+	if hostKey != "" {
+		host, verr := s.verifyHostKey(ctx, projectID, hostKey)
+		if verr != nil {
+			return "", "", "", verr
+		}
+		boundHost = host.ID
+		// Persist host_id on the agent row so ON DELETE CASCADE removes
+		// the agent when its host is deleted (and a revoke finds it).
+		go func() { //nolint:gosec // G118: best-effort link must outlive the Hello request context
+			defer recoverPanic("link-agent-host")
+			lCtx, lCancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer lCancel()
+			_ = s.Repo.EBPF.SetAgentHostID(lCtx, projectID, existingID, host.ID)
+		}()
+	} else {
+		// Resolve the linked host_id so the heartbeat path can call
+		// TouchHeartbeat even when no --host-key is passed on the CLI.
+		boundHost = s.Repo.EBPF.GetAgentHostID(ctx, existingID)
+		if rerr := s.refuseRevokedHost(ctx, projectID, boundHost, hostname); rerr != nil {
+			return "", "", "", rerr
+		}
+		// If still unlinked, try to bind to a host by hostname match so
+		// that future host deletions cascade to this agent.
+		if boundHost == "" {
+			s.linkAgentByNameAsync(projectID, existingID, hostname)
+		}
+	}
+	if kind == "waf" {
+		return "waf", "", boundHost, nil
+	}
+	s.cacheAgentID(projectID, name, existingID)
+	return "host", existingID, boundHost, nil
+}
+
+// newAgentHello registers an agent that is not in the database yet, using the kind hint from
+// Hello. host_key is optional: mTLS already proves project membership. With one, the agent is
+// bound to that host row (the host detail page and host-level telemetry); without, it registers
+// as an unattached agent scoped to the project.
+func (s *Server) newAgentHello(ctx context.Context, projectID, name string, hello *agentv1.Hello, hostKey, hostname string) (agentKind, agentID, hostID string, err error) {
 	// WAF agents self-identify by sending agent_kind="waf" in Hello.
 	// Host/eBPF agents send "host" or "ebpf" (or omit the field entirely).
 	hintKind := strings.TrimSpace(hello.GetAgentKind())
@@ -153,12 +165,12 @@ func (s *Server) validateHello(ctx context.Context, projectID string, hello *age
 	var aid, linkedHostID string
 	if hostKey != "" {
 		// With host_key: verify and bind to the host row.
-		host, verr := verifyHostKey()
+		host, verr := s.verifyHostKey(ctx, projectID, hostKey)
 		if verr != nil {
 			return "", "", "", verr
 		}
 		var uerr error
-		aid, uerr = s.Repo.EBPF.UpsertAgentForHost(keyCtx, host.ID, host.UserID, host.ProjectID, hintKind, name)
+		aid, uerr = s.Repo.EBPF.UpsertAgentForHost(ctx, host.ID, host.UserID, host.ProjectID, hintKind, name)
 		if uerr != nil {
 			return "", "", "", registerErr("upsert agent", uerr)
 		}
@@ -166,26 +178,30 @@ func (s *Server) validateHello(ctx context.Context, projectID string, hello *age
 	} else {
 		// Without host_key: an agent of a revoked host does not get to
 		// register afresh under a new name.
-		if rerr := s.refuseRevokedHost(keyCtx, projectID, "", hostname); rerr != nil {
+		if rerr := s.refuseRevokedHost(ctx, projectID, "", hostname); rerr != nil {
 			return "", "", "", rerr
 		}
 		var uerr error
-		aid, uerr = s.Repo.EBPF.UpsertUnattachedAgent(keyCtx, projectID, name, hintKind)
+		aid, uerr = s.Repo.EBPF.UpsertUnattachedAgent(ctx, projectID, name, hintKind)
 		if uerr != nil {
 			return "", "", "", registerErr("register agent", uerr)
 		}
 		// Try to link this agent to a registered (not revoked) host whose
 		// name matches the agent's hostname. Linking enables ON DELETE
 		// CASCADE so future host deletions clean up the agent.
-		if linkedHostID = s.linkableHostByName(keyCtx, projectID, hostname); linkedHostID != "" {
-			_ = s.Repo.EBPF.LinkAgentToHost(keyCtx, projectID, aid, linkedHostID)
+		if linkedHostID = s.linkableHostByName(ctx, projectID, hostname); linkedHostID != "" {
+			_ = s.Repo.EBPF.LinkAgentToHost(ctx, projectID, aid, linkedHostID)
 		}
 	}
-	s.agentIDMu.Lock()
-	s.agentIDCache[projectID+"|"+name] = aid
-	s.agentIDMu.Unlock()
+	s.cacheAgentID(projectID, name, aid)
 	if hintKind == "waf" {
 		return "waf", "", linkedHostID, nil
 	}
 	return "host", aid, linkedHostID, nil
+}
+
+func (s *Server) cacheAgentID(projectID, name, agentID string) {
+	s.agentIDMu.Lock()
+	s.agentIDCache[projectID+"|"+name] = agentID
+	s.agentIDMu.Unlock()
 }
