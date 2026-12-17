@@ -73,7 +73,7 @@ func TestTokenFilePermissions(t *testing.T) {
 
 // The token group: a group the process may chown to gives 0640 with that
 // gid; a missing group or one the process cannot chown to (no CAP_CHOWN, not
-// a member) still writes the token, root-only 0600 — never no token.
+// a member) still writes the token, root-only 0600: never no token.
 func TestTokenFileGroup(t *testing.T) {
 	statOf := func(t *testing.T, p string) (os.FileMode, uint32) {
 		t.Helper()

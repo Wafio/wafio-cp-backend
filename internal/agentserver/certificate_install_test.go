@@ -1258,7 +1258,7 @@ func TestNoInstallIsAddedAfterTheInstallsOfTheStreamWereDropped(t *testing.T) {
 // Stream stops the worker before unregisterStream drops the installs: deferred calls run in the
 // opposite order, so stopDeliveries must be deferred after unregisterStream. The test reads the source.
 func TestStreamStopsTheWorkerBeforeItDropsTheInstalls(t *testing.T) {
-	f, err := parser.ParseFile(token.NewFileSet(), "server.go", nil, 0)
+	f, err := parser.ParseFile(token.NewFileSet(), "stream.go", nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

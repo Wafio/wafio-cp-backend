@@ -8,8 +8,8 @@ package application
 // context, the process × file matrix, then the host's detection rules,
 // where the first matching rule counts a hit and suppress drops the event),
 // the project's correlation chains (stateful, Correlations), and the noise
-// filter storeTraceEvent. Every other reader — the live trace view, the
-// feature tables, incidents, the sampled database write — sees stored rows
+// filter storeTraceEvent. Every other reader (the live trace view, the
+// feature tables, incidents, the sampled database write) sees stored rows
 // only. So an event is dead at the control plane, with no effect but the
 // hit count of the rule that matched it, when it is not a kill outcome
 // update and, after ClassifyTraceEvent,
@@ -24,8 +24,8 @@ package application
 // (TestTraceForwardUnmatchedEventsLeaveCorrelationState).
 //
 // The control plane builds the filter from exactly what ingest evaluates
-// for the agent — ListRules of its host and its project's correlation
-// engine — and sends it (domain.TraceForwardFilterCommandID) when a batch
+// for the agent, ListRules of its host and its project's correlation
+// engine, and sends it (domain.TraceForwardFilterCommandID) when a batch
 // reports another digest. The agent runs shared/tracefilter's Decide, the same code
 // ingest runs, on each event as encoded for sending, drops what is dead,
 // counts the hits the dropped events carried per rule and reports them in

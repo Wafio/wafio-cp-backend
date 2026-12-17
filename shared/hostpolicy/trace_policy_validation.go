@@ -98,7 +98,7 @@ var MatchModifierFields = map[string]bool{"MatchCommMode": true}
 
 // PolicyHasNarrowingMatch reports whether a policy restricts WHICH process it
 // hits beyond event type and severity. Without one, a Kill policy terminates
-// every process that emits the event — including host daemons not covered by
+// every process that emits the event, including host daemons not covered by
 // the protected-process set.
 func PolicyHasNarrowingMatch(p EnforcementPolicy) bool {
 	for _, f := range NarrowingMatchFields {

@@ -6,8 +6,8 @@ import (
 )
 
 // TestWSSummaryFiltersListScope guards this: the WS message KPIs
-// (ws_messages_blocked / ws_messages_logged) must be FRAMES-only — handshake
-// rows are excluded so they don't double-report with ws_handshake_rejected —
+// (ws_messages_blocked / ws_messages_logged) must be FRAMES-only: handshake
+// rows are excluded so they don't double-report with ws_handshake_rejected,
 // while the handshake KPI keeps its own match. The FILTERs themselves execute
 // in PostgreSQL (no DB in unit CI), so this asserts the SQL shape of the
 // counters: the structural properties below are exactly what the rule requires.

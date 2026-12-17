@@ -15,7 +15,7 @@ import (
 // TraceRuleEvaluator is the one evaluator of a host's Runtime Security
 // detection rules (it replaced applyDetectionRules and
 // applyPreparedDetectionRules). NewTraceRuleEvaluator validates and compiles
-// the rule set once — per telemetry batch at ingest — and Apply runs it
+// the rule set once, per telemetry batch at ingest, and Apply runs it
 // against each event. Apply only reads the compiled rules, so one evaluator
 // may serve concurrent callers.
 type TraceRuleEvaluator struct {
@@ -404,7 +404,7 @@ func matchesPreparedCondition(t *TraceEventPayload, c RuleCondition) bool {
 	case "bit_and", "bit_none":
 		// Numeric bitwise AND: matches when (field & value) != 0. Exists for
 		// numeric flag sets (open(2) flags) where string `contains` can never
-		// match — e.g. `flags bit_and 1` = O_WRONLY (incl. O_APPEND combos).
+		// match: e.g. `flags bit_and 1` = O_WRONLY (incl. O_APPEND combos).
 		fv, okF := toFloat(fieldVal)
 		cv, okC := toFloat(c.Value)
 		if !okF || !okC {

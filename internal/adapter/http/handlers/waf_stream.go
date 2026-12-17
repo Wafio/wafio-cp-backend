@@ -14,7 +14,7 @@ import (
 // Endpoint: GET /api/projects/:id/waf/stream
 //
 // Emits an "agents" event immediately and then every 5 seconds, carrying every
-// WAF agent of the project — not only the ones the viewer registered — with
+// WAF agent of the project, not only the ones the viewer registered, with
 // its last_seen timestamp and is_online, computed by the same rule as
 // GET /api/fleet/agents (repository.AgentLivenessWindow). The dashboard uses
 // it to keep the online dot current without polling.

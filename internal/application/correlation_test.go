@@ -176,7 +176,7 @@ func TestCorrelationRegistryPerProject(t *testing.T) {
 		t.Fatal("built-in fallback chain did not fire for project a")
 	}
 
-	// Project B: custom single chain replaces built-ins — the webshell
+	// Project B: custom single chain replaces built-ins: the webshell
 	// built-in must NOT fire there.
 	custom := &CorrelationRule{
 		ID: "b-only", Name: "B_Custom", Entity: CorrelateByCgroup, MaxSpan: time.Minute,

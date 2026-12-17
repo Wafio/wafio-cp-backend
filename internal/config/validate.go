@@ -44,7 +44,7 @@ func isPlaceholderSecret(s string) bool {
 }
 
 // Validate reports the first configuration error that makes an instance unsafe
-// or unable to serve. Callers MUST halt startup when it returns non-nil —
+// or unable to serve. Callers MUST halt startup when it returns non-nil,
 // continuing means running with a known-broken security control.
 //
 // Kept deliberately small: only invariants whose violation is unambiguous, so
@@ -54,7 +54,7 @@ func (c *Config) Validate() error {
 
 	errs = append(errs, c.databaseErrors()...)
 
-	// ── JWT ─────────────────────────────────────────────────────────────────
+	// JWT
 	switch {
 	case strings.TrimSpace(c.JWT.Secret) == "":
 		errs = append(errs, "jwt.secret is empty (env WAFIO_JWT_SECRET)")
@@ -74,7 +74,7 @@ func (c *Config) Validate() error {
 		errs = append(errs, fmt.Sprintf("jwt.expire_hours %d must be positive", c.JWT.ExpireHours))
 	}
 
-	// ── TOTP secrets at rest ────────────────────────────────────────────────
+	// TOTP secrets at rest
 	// An unset key used to mean "store second-factor secrets in plaintext" with
 	// only a log line to object. A readable TOTP secret defeats the second
 	// factor entirely, so the key is now required.
@@ -89,19 +89,19 @@ func (c *Config) Validate() error {
 			"64 hex characters or base64; generate one with `openssl rand -hex 32`")
 	}
 
-	// ── CORS ────────────────────────────────────────────────────────────────
+	// CORS
 	if c.Server.CORSEnabled && c.Server.CORSAllowCredentials &&
 		strings.Contains(c.Server.CORSAllowOrigins, "*") {
 		errs = append(errs, "server.cors_allow_origins contains '*' while "+
 			"server.cors_allow_credentials is true; any site could then read authenticated responses")
 	}
 
-	// ── Listen addresses ────────────────────────────────────────────────────
+	// Listen addresses
 	if strings.TrimSpace(c.Server.HTTPAddr) == "" {
 		errs = append(errs, "server.http_addr is empty")
 	}
 
-	// ── Reverse proxies (client IP) ─────────────────────────────────────────
+	// Reverse proxies (client IP)
 	if _, err := c.Server.ClientIPPolicy(); err != nil {
 		errs = append(errs, err.Error()+" (env WAFIO_SERVER_TRUSTED_PROXIES, WAFIO_SERVER_PROXY_HEADER)")
 	}

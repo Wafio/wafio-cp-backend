@@ -103,7 +103,7 @@ var (
 // by the severity matrix. This mirrors the approach used by Falco/Sysdig/Datadog
 // CSM to distinguish trusted system daemons from unknown processes.
 //
-// A name in parentheses — "(systemd)", "(sd-pam)", "(mandb)" — is the name
+// A name in parentheses ("(systemd)", "(sd-pam)", "(mandb)") is the name
 // systemd gives a child it forked before that child execs (unit helpers, the
 // per-user manager during PAM setup). It is grouped as its base name, the
 // same trust any other self-chosen comm gets here; identity is never
@@ -149,9 +149,9 @@ func forkedChildBaseName(comm string) string {
 	return base
 }
 
-// File sensitivity tiers — higher number = more sensitive.
+// File sensitivity tiers: higher number = more sensitive.
 const (
-	tierNormal      = 0 // everything else — no action
+	tierNormal      = 0 // everything else: no action
 	tierSysinfo     = 1 // ordinary system reads (os-release, ssl certs, /proc/self/*)
 	tierNetconfig   = 2 // network config (hosts, resolv.conf, network/*)
 	tierPersistence = 3 // persistence vectors (cron, rc.d, systemd units, shell RCs)
@@ -243,7 +243,7 @@ func filePathTier(filename string) int {
 			return tierCredential
 		}
 	}
-	// /proc/*/mem — direct process memory access
+	// /proc/*/mem: direct process memory access
 	if strings.HasPrefix(filename, "/proc/") && strings.HasSuffix(filename, "/mem") {
 		return tierCredential
 	}
@@ -259,7 +259,7 @@ func filePathTier(filename string) int {
 			return tierAuth
 		}
 	}
-	// /proc/*/environ — may expose env secrets
+	// /proc/*/environ: may expose env secrets
 	if strings.HasPrefix(filename, "/proc/") && strings.HasSuffix(filename, "/environ") {
 		return tierAuth
 	}
@@ -436,7 +436,7 @@ func applyLineageContext(t *TraceEventPayload) {
 	}
 
 	// Rule 5: Process × File Sensitivity Matrix for openat events.
-	// This is the primary false-positive reduction mechanism — it re-evaluates
+	// This is the primary false-positive reduction mechanism: it re-evaluates
 	// file access severity based on WHO is accessing WHAT file and HOW.
 	// The eBPF kernel layer only classifies exact credential files (passwd, shadow,
 	// sudoers). Everything else gets a context-aware severity here.

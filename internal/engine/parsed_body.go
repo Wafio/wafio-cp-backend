@@ -4,7 +4,7 @@ package engine
 // ParseRequestBody runs once
 // per request, inline in the WAF path (<5ms p99 budget): every branch is
 // bounded (bytes, parts, part sizes) and single-pass. Raw bytes always remain
-// available via WAFRuleContext.Body — parsing is purely additive.
+// available via WAFRuleContext.Body, parsing is purely additive.
 
 import (
 	"bytes"
@@ -83,7 +83,7 @@ func parseJSONBody(raw []byte, p *ParsedBody) {
 }
 
 // flattenJSON walks the JSON tree building dotted names rooted at
-// "json." — objects json.a.b, arrays json.a.0.b. Nulls and empty containers
+// "json.": objects json.a.b, arrays json.a.0.b. Nulls and empty containers
 // produce no entries.
 func flattenJSON(prefix string, v any, out map[string]string) {
 	switch node := v.(type) {
@@ -256,7 +256,7 @@ func resolveJSONPointerAll(root any, pointer string) []any {
 // jsonFieldValue resolves a bare "json" (whole flattened document) or
 // "json:<pointer>" field value, honoring BodyScope for container nodes:
 // key = join of child keys, value = join of child scalar values,
-// all/"" = keys then values — all joined with "\n".
+// all/"" = keys then values; all joined with "\n".
 func jsonFieldValue(p *ParsedBody, pointer, bodyScope string) string {
 	if p == nil {
 		return ""

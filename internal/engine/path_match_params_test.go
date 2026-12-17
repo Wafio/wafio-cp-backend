@@ -27,7 +27,7 @@ func matchedExceptionPath(uri string, exceptions []engine.PathExceptionConfig) s
 
 // TestPathExceptionMatrixParams covers path parameters (";name=value")
 // are stripped from every segment before matching, for every match type, so a
-// rule on /admin/panel also governs /admin;jsessionid=…/panel — the resource a
+// rule on /admin/panel also governs /admin;jsessionid=…/panel: the resource a
 // servlet container (Tomcat/Jetty/Spring) actually routes that request to.
 func TestPathExceptionMatrixParams(t *testing.T) {
 	cases := []struct {
@@ -44,7 +44,7 @@ func TestPathExceptionMatrixParams(t *testing.T) {
 		{"exact/different resource", `{"path":"/admin/panel","match":"exact","block":{}}`, "/admin/panels;v=1", false},
 		// Percent-encoded ';' is stripped too (backends that decode before splitting).
 		{"exact/encoded semicolon", `{"path":"/reports/daily","match":"exact","block":{}}`, "/reports%3Bv=2/daily", true},
-		// prefix — engine-disable rule (case-sensitive default)
+		// prefix: engine-disable rule (case-sensitive default)
 		{"prefix/param on prefix segment", `{"path":"/admin","inspection_off":true}`, "/admin;jsessionid=ABC123", true},
 		{"prefix/param then sub-path", `{"path":"/admin","inspection_off":true}`, "/admin;v=1/users", true},
 		{"prefix/no segment-boundary widening", `{"path":"/admin","inspection_off":true}`, "/administrator;v=1", false},

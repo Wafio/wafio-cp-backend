@@ -178,8 +178,6 @@ func (r *EdgeRepo) UpdateEdgeFeatures(ctx context.Context, projectID, agentID st
 	return err
 }
 
-// ── Delivery objects ──────────────────────────────────────────────────────
-
 // DeliveryPart names one of the three objects stored on an application.
 type DeliveryPart string
 

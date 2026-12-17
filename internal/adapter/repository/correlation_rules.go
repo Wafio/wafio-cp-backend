@@ -1,5 +1,5 @@
 // Correlation rule persistence: multi-stage attack chains.
-// Built-ins are seeded per project and cannot be deleted — disable only,
+// Built-ins are seeded per project and cannot be deleted, only disabled,
 // mirroring trace_detection_rules.
 package repository
 
@@ -217,7 +217,7 @@ func (r *CorrelationRulesRepo) Update(ctx context.Context, projectID, id string,
 	return nil
 }
 
-// Delete removes a custom rule. Built-ins are rejected — disable them instead.
+// Delete removes a custom rule. Built-ins are rejected: disable them instead.
 func (r *CorrelationRulesRepo) Delete(ctx context.Context, projectID, id string) error {
 	tag, err := r.pool.Exec(ctx,
 		`DELETE FROM correlation_rules WHERE project_id = $1 AND id = $2 AND built_in = false`,

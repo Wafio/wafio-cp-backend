@@ -57,7 +57,7 @@ type TraceEventPayload struct {
 	corrTechnique string
 	corrTactic    string
 
-	// Container context (Phase 3 — optional, enriched by host agent)
+	// Container context (Phase 3: optional, enriched by host agent)
 	ContainerID    string `json:"container_id,omitempty"`
 	ContainerImage string `json:"container_image,omitempty"`
 	ContainerName  string `json:"container_name,omitempty"`

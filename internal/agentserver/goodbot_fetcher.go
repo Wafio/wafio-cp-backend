@@ -1,4 +1,4 @@
-// goodbot_fetcher.go — fetches official good-bot IP ranges (Googlebot, Bingbot)
+// goodbot_fetcher.go: fetches official good-bot IP ranges (Googlebot, Bingbot)
 // on behalf of connected WAF agents. The control plane runs this so agents that
 // have no outbound internet access still receive up-to-date bot IP ranges via
 // the gRPC bundle.

@@ -23,14 +23,9 @@ import (
 	"github.com/wafio/wafio-cp-backend/internal/validate"
 )
 
-// ──────────────────────────────────────────────────────────────────────────────
-// AgentManagerHandler: fleet-wide agent management.
-//
-// Unlike EBPFHandler.ListAgents which is strictly project-scoped and eBPF-only,
-// this handler exposes a single cross-kind, cross-project view so the UI can
-// build a fleet overview page (Applications, WAF agents, eBPF agents, hosts).
-// ──────────────────────────────────────────────────────────────────────────────
-
+// AgentManagerHandler is fleet-wide agent management. Unlike EBPFHandler.ListAgents, which is
+// project-scoped and eBPF-only, it exposes one cross-kind, cross-project view for the fleet
+// overview page (Applications, WAF agents, eBPF agents, hosts).
 type AgentManagerHandler struct {
 	Repo         *repository.Repository
 	AgentServer  interface{ PushBundleToProject(projectID string) }
@@ -171,7 +166,7 @@ func (h *AgentManagerHandler) GetAgentSecurityData(c fiber.Ctx) error {
 		})
 	}
 
-	// Agent not currently connected — return empty component map.
+	// Agent not currently connected: return empty component map.
 	return c.JSON(fiber.Map{
 		"agent_name": agentInfo.Name,
 		"components": fiber.Map{},
@@ -384,15 +379,9 @@ func agentOnlineConflict(agent *repository.EBPFAgent) fiber.Map {
 	return body
 }
 
-// ──────────────────────────────────────────────────────────────────────────────
-// Per-agent WAF configuration (1 agent = 1 config).
-//
-// Overrides the project-wide config for one agent. The agent receives
-// rules_json + sensitivity in the bundle the control plane pushes over the
-// gRPC stream. A project without per-agent config uses project_configs.
-// ──────────────────────────────────────────────────────────────────────────────
-
-// ── Per-app WAF config ───────────────────────────────────────────────────────
+// GetAppConfig returns the WAF config of one agent. A per-agent config overrides the project-wide
+// one: the agent receives its rules_json and sensitivity in the bundle pushed over the gRPC
+// stream, and a project without one uses project_configs.
 func (h *AgentManagerHandler) GetAppConfig(c fiber.Ctx) error {
 	projectID := c.Params("id")
 	agentID := c.Params("agentId")
@@ -674,8 +663,6 @@ func (h *AgentManagerHandler) PutAppConfig(c fiber.Ctx) error {
 	}
 	return c.JSON(fiber.Map{"ok": true, "config_revision": revision})
 }
-
-// ── Inline-proxy listen port ─────────────────────────────────────────────────
 
 // PutAgentProxyPort updates the inline-proxy listen port for a WAF agent.
 // The agent picks up the change on its next bundle poll and gracefully

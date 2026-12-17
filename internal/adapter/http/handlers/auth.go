@@ -435,8 +435,8 @@ func (h *AuthHandler) Login2FA(c fiber.Ctx) error {
 	})
 }
 
-// audit2FA records an account security event of the acting user — a 2FA
-// state change, a failed 2FA attempt, a logout-all — in the system audit
+// audit2FA records an account security event of the acting user (a 2FA
+// state change, a failed 2FA attempt, a logout-all) in the system audit
 // log. Best effort: a failed audit write never fails the request.
 // auditAccount records a sign-in or password change of any account in the
 // system audit log. Administrators keep their "admin.<event>" action
@@ -699,7 +699,7 @@ func (h *AuthHandler) Enable2FA(c fiber.Ctx) error {
 		resp["token"] = token
 	}
 
-	// Generate single-use backup codes (shown once). Non-fatal on failure —
+	// Generate single-use backup codes (shown once). Non-fatal on failure,
 	// 2FA stays enabled; the user can regenerate codes later.
 	plain, hashes, gerr := otp.GenerateBackupCodes(10)
 	if gerr != nil {

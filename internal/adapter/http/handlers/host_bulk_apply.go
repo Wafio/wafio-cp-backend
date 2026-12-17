@@ -396,8 +396,6 @@ func (b *bulkApplyRun) run(c fiber.Ctx) error {
 	return c.JSON(out)
 }
 
-// ── POST /hosts/apply/firewall ────────────────────────────────────────────
-
 // Firewall apply operations (lists and port rules only: no geo, no mode
 // settings).
 const (
@@ -707,8 +705,6 @@ func (h *HostPolicyHandler) applyFirewallToHost(ctx context.Context, projectID s
 		return r
 	}
 }
-
-// ── POST /hosts/apply/trace-policies ──────────────────────────────────────
 
 type tracePolicyApplyBody struct {
 	Targets hostTargetsReq `json:"targets"`

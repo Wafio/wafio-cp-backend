@@ -185,7 +185,7 @@ func TestNewerTokenVersionAccepted(t *testing.T) {
 	}
 }
 
-// When the user's state cannot be read the request fails closed with 503 —
+// When the user's state cannot be read the request fails closed with 503,
 // not 401, which would end the dashboard session over a database outage.
 func TestRequireJWTFailsClosedWhenUserStateUnavailable(t *testing.T) {
 	r := newRevocationApp()

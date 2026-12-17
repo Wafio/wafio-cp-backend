@@ -99,7 +99,7 @@ func login2FA(t *testing.T, f *dbFixture, temp, code string) testResponse {
 }
 
 // Demoting or deleting an admin ends the sessions it already holds:
-// including the admin shortcut into projects it is not a member of — while a
+// including the admin shortcut into projects it is not a member of, while a
 // name-only edit logs nobody out.
 func TestDBRoleChangeAndDeleteRevokeTokens(t *testing.T) {
 	f := newDBFixture(t)
@@ -366,8 +366,8 @@ func TestDBLogin2FAAttemptLimit(t *testing.T) {
 }
 
 // The per-account limit holds under concurrency. 60 parallel
-// wrong codes — on one pre-auth token at the login step, and with one
-// session on disable — get at most 5 code verifications; the rest are 429.
+// wrong codes (on one pre-auth token at the login step, and with one
+// session on disable) get at most 5 code verifications; the rest are 429.
 func TestDB2FAAttemptLimitConcurrent(t *testing.T) {
 	f := newDBFixture(t)
 	awaitFreshStep(t)

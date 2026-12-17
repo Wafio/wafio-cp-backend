@@ -76,7 +76,7 @@ func TestPathExceptionCaseInsensitiveMatchMethod(t *testing.T) {
 }
 
 // TestPathExceptionRegexCase checks regex exceptions get (?i) semantics when
-// case-insensitive — for every alternative of the pattern — both for the
+// case-insensitive, for every alternative of the pattern, both for the
 // regex pre-compiled by the loader and for a hand-built exception that falls
 // back to compiling on demand.
 func TestPathExceptionRegexCase(t *testing.T) {

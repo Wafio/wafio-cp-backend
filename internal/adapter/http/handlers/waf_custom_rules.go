@@ -24,8 +24,8 @@ type WafCustomRulesHandler struct {
 // resolveApp returns errAppNotFound (404, answered by the ErrorHandler) when
 // the app does not exist or belongs to another project.
 //
-// It used to write the 404 body itself and return the result of c.JSON —
-// nil — so every caller's `if err != nil { return err }` fell through: List
+// It used to write the 404 body itself and return the result of c.JSON,
+// nil, so every caller's `if err != nil { return err }` fell through: List
 // then served another tenant's rules under a 404 status, and Create, Update
 // and Delete wrote to another tenant's app. The routes are now also behind
 // RequireAppInProject; both layers stay.
@@ -133,7 +133,7 @@ func (h *WafCustomRulesHandler) Create(c fiber.Ctx) error {
 	}
 
 	// Per-app rule cap (all modes combined). A failed count must not block
-	// creation — the INSERT itself will surface any real DB problem.
+	// creation; the INSERT itself will surface any real DB problem.
 	if count, err := h.Repo.WafCustomRules.CountByApp(c.Context(), appID); err == nil && count >= engine.MaxRulesPerApp {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"error": fmt.Sprintf("rule limit reached: at most %d custom rules per app", engine.MaxRulesPerApp),
@@ -187,7 +187,7 @@ func (h *WafCustomRulesHandler) Create(c fiber.Ctx) error {
 //   - Full replace: the rule editor saves the whole rule, so the body carries
 //     mode, action and name. Every field is rewritten; name/mode/action are
 //     required and fully validated, exactly as before.
-//   - Partial patch: the rules list sends narrow updates — the enable toggle
+//   - Partial patch: the rules list sends narrow updates - the enable toggle
 //     posts {"enabled":false} and nothing else. A body with no mode, no action
 //     and no name is treated as a patch: the existing rule is loaded and only
 //     the provided fields are applied (Enabled/Priority when present, plus
@@ -478,7 +478,7 @@ func scriptRuleOwnerRequired(c fiber.Ctx) error {
 // sample_request fields: method, path, query, ip, country, user_agent, body
 // (string), headers (map), cookies (map), content_type. The response carries
 // a human-readable "trace": per-rule / per-condition match results, plus
-// tuning scope resolution. The trace is additive — old callers ignoring it
+// tuning scope resolution. The trace is additive: old callers ignoring it
 // see the same {matched, action} pair as before.
 // POST /api/projects/:id/apps/:appId/custom-rules/validate-gui
 func (h *WafCustomRulesHandler) ValidateGUI(c fiber.Ctx) error {
@@ -675,7 +675,7 @@ func containsString(list []string, s string) bool {
 
 // isCustomRulePatch reports whether an update body is a partial patch: no
 // mode, no action and no name. The rule editor always sends all three, so
-// their combined absence means a narrow update from elsewhere in the UI —
+// their combined absence means a narrow update from elsewhere in the UI,
 // today the enable toggle's {"enabled":false}.
 func isCustomRulePatch(b customRuleBody) bool {
 	return b.Mode == "" && b.Action == "" && b.Name == ""
@@ -728,7 +728,7 @@ func applyCustomRulePatch(existing domain.CustomRule, b customRuleBody) domain.C
 
 // customRulePersistedAction maps the wire action to what is stored. Tuning
 // rules carry no match action, but the DB action column has a CHECK over the
-// match actions — persist "log" (tuning only ever observes) when absent.
+// match actions, persist "log" (tuning only ever observes) when absent.
 func customRulePersistedAction(mode, action string) string {
 	if mode == "tuning" && action == "" {
 		return "log"

@@ -148,7 +148,7 @@ type TraceEvent struct {
 	PathUnresolved  bool   `json:"path_unresolved,omitempty"` // relative path kept as-is (process exited, or relative to a dirfd other than AT_FDCWD)
 	ArgsUnreadable  bool   `json:"args_unreadable,omitempty"` // openat2: open_how unreadable at the tracepoint, flags taken as O_RDWR (fail closed)
 	// ExeVerified: the kernel saw the process in the agent's verified
-	// protected set (or as PID 1) when it produced the event — the running
+	// protected set (or as PID 1) when it produced the event: the running
 	// image is the host binary of a protected daemon, or a child it forked
 	// that has not exec'd since. Set in-kernel, so neither prctl(PR_SET_NAME)
 	// nor a later exec can forge it. Built-in suppress rules key on it.
@@ -164,11 +164,11 @@ type TraceEvent struct {
 	ActionName  string `json:"action_name"`
 	PolicyID    uint32 `json:"policy_id,omitempty"`
 
-	// Process lineage — captured from kernel task_struct chain
+	// Process lineage: captured from kernel task_struct chain
 	ParentComm      string `json:"parent_comm,omitempty"`
 	GrandparentComm string `json:"grandparent_comm,omitempty"`
 
-	// Container context — enriched by host agent via Docker socket
+	// Container context: enriched by host agent via Docker socket
 	ContainerID       string `json:"container_id,omitempty"`
 	ContainerImage    string `json:"container_image,omitempty"`
 	ContainerName     string `json:"container_name,omitempty"`
@@ -237,7 +237,7 @@ type EnforcementPolicy struct {
 	KernelEnforceRequested bool   `json:"kernel_enforce_requested"`
 	AutoDowngraded         bool   `json:"auto_downgraded"`  // true when kernel_enforce was forcibly disabled
 	EnforcementMode        string `json:"enforcement_mode"` // derived: "kernel" | "userspace" | "downgraded"
-	// ConnectBlockAvailable: engine-side flag — the BPF-LSM connect blocklist
+	// ConnectBlockAvailable: engine-side flag: the BPF-LSM connect blocklist
 	// path is wired. A dest-IP-only policy keeps kernel mode only when true.
 	ConnectBlockAvailable bool   `json:"-"`
 	CreatedAt             string `json:"created_at"`

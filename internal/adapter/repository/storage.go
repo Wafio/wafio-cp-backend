@@ -18,7 +18,7 @@ import (
 // (domain.StorageStore). Table names are fixed
 // identifiers from domain.RetentionTables: they reach SQL either as a
 // parameter (::regclass, catalog filters) or through the literal per-table
-// statements in plainTableSQL — never formatted into a query.
+// statements in plainTableSQL; never formatted into a query.
 type StorageRepo struct {
 	pool *pgxpool.Pool
 }

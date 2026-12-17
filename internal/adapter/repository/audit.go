@@ -33,7 +33,7 @@ type AuditEvent struct {
 	CreatedAt    time.Time      `json:"created_at"`
 }
 
-// Standard action names. Keep these string literals stable — they are
+// Standard action names. Keep these string literals stable: they are
 // queryable from the UI filter and should not drift.
 const (
 	AuditHostCreated       = "host.created"
@@ -174,7 +174,7 @@ func noteAuditFailure(table, action string, err error) error {
 	return err
 }
 
-// Log records an event. IP/UA are best-effort — callers should extract from
+// Log records an event. IP/UA are best-effort: callers should extract from
 // request headers. Never pass raw secrets in metadata. A failure is logged
 // and counted here (AuditWriteFailures), so a caller that cannot act on the
 // error may ignore it without the failure going unseen.

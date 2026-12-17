@@ -61,8 +61,8 @@ type AgentWithHostInfo struct {
 	// bundle load for an invalid or oversized regex.
 	RegexRulesDroppedTotal *int64 `json:"regex_rules_dropped_total,omitempty"`
 	// Heartbeat fields 9-10 (migration 000099): where the WAF config
-	// in force came from — "live", "cache", "cache_stale", "" (no bundle
-	// yet) or "unknown" — and its generation. Omitted when never reported.
+	// in force came from ("live", "cache", "cache_stale", "" (no bundle
+	// yet) or "unknown") and its generation. Omitted when never reported.
 	BundleSource       *string    `json:"bundle_source,omitempty"`
 	BundleGeneration   *int64     `json:"bundle_generation,omitempty"`
 	WAFHealthUpdatedAt *time.Time `json:"waf_health_updated_at,omitempty"`
@@ -75,7 +75,7 @@ type AgentWithHostInfo struct {
 // Host represents a customer machine registered under a project. Exactly one
 // Host Key lives per host row; it is shared across the eBPF agent and any WAF
 // agent processes that run on the host. Only the short prefix + argon2id hash
-// are persisted — the raw secret is shown once at creation time.
+// are persisted; the raw secret is shown once at creation time.
 type Host struct {
 	ID        string `json:"id"`
 	ProjectID string `json:"project_id"`

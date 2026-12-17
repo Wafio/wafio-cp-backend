@@ -536,7 +536,7 @@ func TestComputeSizeStatusLevelsAndProjection(t *testing.T) {
 	}
 
 	// Two tables at 1 GB/day: one at its retention (no net growth), one
-	// with 10 days to go — 10 GB more, then stable.
+	// with 10 days to go: 10 GB more, then stable.
 	in := 1.0 * float64(gb)
 	tables := []TableRetentionView{
 		{IngestBytesPerDay: &in, remainingDays: 0},

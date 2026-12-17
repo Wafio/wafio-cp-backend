@@ -19,15 +19,11 @@ const (
 	replayIdleTTL    = 24 * time.Hour
 	replaySweepEvery = 10 * time.Minute
 
-	// Each subscriber is a live HTTP connection holding a goroutine and a
-	// buffered channel, and every published decision is offered to every one of
-	// them while the broker lock is held. Without a ceiling, a member of a
-	// project can open connections until the control plane runs out of memory
-	// or fan-out cost swamps the gRPC receive loop. Authentication does not
-	// make that acceptable; it only names who did it.
-	//
-	// A dashboard needs one connection per open tab. These allow for many tabs
-	// across many operators and still bound the damage.
+	// Each subscriber is a live HTTP connection holding a goroutine and a buffered channel, and
+	// every published decision is offered to every one of them while the broker lock is held.
+	// Without a ceiling, a project member can open connections until the control plane runs out
+	// of memory or the fan-out swamps the gRPC receive loop. A dashboard needs one connection
+	// per open tab; these limits allow many tabs across many operators.
 	maxSubscribersPerProject = 64
 	maxSubscribersTotal      = 512
 

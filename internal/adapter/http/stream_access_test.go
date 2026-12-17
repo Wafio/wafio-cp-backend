@@ -16,7 +16,7 @@ import (
 )
 
 // The guard of open SSE streams repeats the
-// checks the opening request passed — the user exists, the stream's token
+// checks the opening request passed: the user exists, the stream's token
 // version is current, and the user still holds the route's project role
 // (system admins pass, as in RequireProjectAccess). Any lookup error ends
 // the stream.

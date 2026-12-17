@@ -39,7 +39,7 @@ var hostsPerProjectLimit = MaxHostsPerProject
 var ErrHostLimit = errors.New("host limit reached for the project")
 
 // Create inserts a new host and returns the freshly minted raw host key
-// ONCE. Caller MUST surface the key to the user immediately — it cannot be
+// ONCE. Caller MUST surface the key to the user immediately; it cannot be
 // recovered later. Returns ErrHostLimit when the project is full.
 func (r *HostRepo) Create(ctx context.Context, userID, projectID, name string, labels map[string]string) (*Host, string, error) {
 	raw, short, hash, err := keyauth.Generate(keyauth.KindHost)
@@ -578,7 +578,7 @@ func (r *HostRepo) ListByProject(ctx context.Context, projectID string) ([]Host,
 }
 
 // GetByID returns a single host scoped to the owning project (defence in
-// depth against IDOR — callers always supply the project_id from the session).
+// depth against IDOR; callers always supply the project_id from the session).
 func (r *HostRepo) GetByID(ctx context.Context, projectID, hostID string) (*Host, error) {
 	h := &Host{}
 	var labels []byte

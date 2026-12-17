@@ -12,7 +12,7 @@ import (
 
 // rowsErrPending lists scan loops tolerated without a rows.Err() check
 // (keys "file.go:Func:var"). It is empty since the sweep finished
-// (2026-10-16); do not add entries — check rows.Err().
+// (2026-10-16); do not add entries: check rows.Err().
 var rowsErrPending = map[string]bool{}
 
 // TestScanLoopsCheckRowsErr guards this: pgx reports a read error that ends

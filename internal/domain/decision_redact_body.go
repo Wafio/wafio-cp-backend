@@ -213,147 +213,184 @@ func redactJSONBody(s string, e evidence) string {
 	return out
 }
 
+// jsonWalk is the state of one walkRedactJSON pass.
+type jsonWalk struct {
+	s     string
+	e     evidence
+	count bool
+	w     bodyRewriter
+
+	stack [maxRedactJSONDepth]jsonFrame
+	depth int // tracked frames
+	over  int // containers past the cap
+
+	// In an object: expectKey until a key string is read, then ':' gives the
+	// value mode in pending.
+	expectKey bool
+	pending   int
+	countNext bool // the next value is a target key's
+	n         int
+}
+
 // walkRedactJSON walks s byte by byte. With count it rewrites nothing and
 // returns the number of keys naming e.target whose value is not redacted yet.
 func walkRedactJSON(s string, e evidence, count bool) (string, int) {
-	w := bodyRewriter{s: s}
-	replace := func(start, end int, with string) {
-		if !count {
-			w.replace(start, end, with)
-		}
-	}
-	var stack [maxRedactJSONDepth]jsonFrame
-	depth, over := 0, 0 // tracked frames, containers past the cap
-	// In an object: expectKey until a key string is read, then ':' gives the
-	// value mode in pending.
-	expectKey := false
-	pending := jsonKeep
-	countNext := false // the next value is a target key's
-	n := 0
-	inObject := func() bool { return over == 0 && depth > 0 && stack[depth-1].object }
-	valueMode := func() int {
-		switch {
-		case over > 0:
-			return jsonRedact
-		case depth == 0:
-			return jsonKeep
-		case stack[depth-1].object:
-			return pending
-		}
-		return stack[depth-1].mode
-	}
+	jw := jsonWalk{s: s, e: e, count: count, w: bodyRewriter{s: s}, pending: jsonKeep}
 	for i := 0; i < len(s); {
-		c := s[i]
-		switch c {
+		switch c := s[i]; c {
 		case ' ', '\t', '\r', '\n', ':':
 			i++
 		case ',':
-			if inObject() {
-				expectKey = true
+			if jw.inObject() {
+				jw.expectKey = true
 			}
 			i++
 		case '{', '[':
-			if countNext {
-				n++
-				countNext = false
-			}
-			mode := valueMode()
-			if mode == jsonNamed {
-				// A container under the flagged key: its members keep their
-				// own names' rules; under a credential check, or when the
-				// flagged value (a string) is known, they are redacted.
-				mode = jsonKeep
-				if e.cred || e.valueKnown {
-					mode = jsonRedact
-				}
-			}
-			if over > 0 || depth == len(stack) {
-				over++
-			} else {
-				stack[depth] = jsonFrame{object: c == '{', mode: mode}
-				depth++
-			}
-			expectKey = c == '{'
-			pending = jsonKeep
+			jw.open(c)
 			i++
 		case '}', ']':
-			if over > 0 {
-				over--
-			} else if depth > 0 {
-				depth--
-			}
-			expectKey, countNext = false, false
+			jw.close()
 			i++
 		case '"':
-			end, closed := jsonStringEnd(s, i)
-			inner := s[i+1 : end-boolInt(closed)]
-			if over > 0 {
-				if !isJSONKeyAt(s, end) && !isRedactedValue(inner) {
-					replace(i, end, `"`+DecisionRedactedMarker+`"`)
-				}
-				i = end
-				continue
-			}
-			if inObject() && expectKey {
-				pending = jsonKeyMode(inner, stack[depth-1].mode, e)
-				countNext = count && pending >= jsonNamed
-				expectKey = false
-				i = end
-				continue
-			}
-			if countNext {
-				if !isRedactedValue(inner) {
-					n++
-				}
-				countNext = false
-			}
-			switch valueMode() {
-			case jsonRedact:
-				if !isRedactedValue(inner) {
-					replace(i, end, `"`+DecisionRedactedMarker+`"`)
-				}
-			case jsonPerItem:
-				if !LooksLikeAttackPayload(inner) && !isRedactedValue(inner) {
-					replace(i, end, `"`+DecisionRedactedMarker+`"`)
-				}
-			case jsonNamed:
-				if nv := e.namedValue(inner); nv != inner {
-					replace(i, end, `"`+nv+`"`)
-				}
-			}
-			i = end
+			i = jw.str(i)
 		default:
-			// bare literal: number, true/false/null or garbage up to a delimiter
-			j := i
-			for j < len(s) && !isJSONDelim(s[j]) {
-				j++
-			}
-			if j == i {
-				j++
-			}
-			lit := s[i:j]
-			if (inObject() && expectKey) || (over > 0 && isJSONKeyAt(s, j)) {
-				i = j // unquoted key: malformed, copied through
-				continue
-			}
-			if countNext {
-				n++
-				countNext = false
-			}
-			if lit != "true" && lit != "false" && lit != "null" {
-				switch valueMode() {
-				case jsonRedact, jsonPerItem:
-					replace(i, j, `"`+DecisionRedactedMarker+`"`)
-				case jsonNamed:
-					if nv := e.namedValue(lit); nv != lit {
-						replace(i, j, `"`+nv+`"`)
-					}
-				}
-			}
-			i = j
+			i = jw.literal(i)
 		}
 	}
-	return w.result(), n
+	return jw.w.result(), jw.n
+}
+
+func (jw *jsonWalk) replace(start, end int, with string) {
+	if !jw.count {
+		jw.w.replace(start, end, with)
+	}
+}
+
+func (jw *jsonWalk) redact(start, end int) {
+	jw.replace(start, end, `"`+DecisionRedactedMarker+`"`)
+}
+
+func (jw *jsonWalk) inObject() bool {
+	return jw.over == 0 && jw.depth > 0 && jw.stack[jw.depth-1].object
+}
+
+func (jw *jsonWalk) valueMode() int {
+	switch {
+	case jw.over > 0:
+		return jsonRedact
+	case jw.depth == 0:
+		return jsonKeep
+	case jw.stack[jw.depth-1].object:
+		return jw.pending
+	}
+	return jw.stack[jw.depth-1].mode
+}
+
+// countValue takes the value that follows a target key into the count.
+func (jw *jsonWalk) countValue() {
+	if jw.countNext {
+		jw.n++
+		jw.countNext = false
+	}
+}
+
+// open starts the container c.
+func (jw *jsonWalk) open(c byte) {
+	jw.countValue()
+	mode := jw.valueMode()
+	if mode == jsonNamed {
+		// A container under the flagged key: its members keep their
+		// own names' rules; under a credential check, or when the
+		// flagged value (a string) is known, they are redacted.
+		mode = jsonKeep
+		if jw.e.cred || jw.e.valueKnown {
+			mode = jsonRedact
+		}
+	}
+	if jw.over > 0 || jw.depth == len(jw.stack) {
+		jw.over++
+	} else {
+		jw.stack[jw.depth] = jsonFrame{object: c == '{', mode: mode}
+		jw.depth++
+	}
+	jw.expectKey = c == '{'
+	jw.pending = jsonKeep
+}
+
+func (jw *jsonWalk) close() {
+	if jw.over > 0 {
+		jw.over--
+	} else if jw.depth > 0 {
+		jw.depth--
+	}
+	jw.expectKey, jw.countNext = false, false
+}
+
+// str handles the string that starts at s[i] and returns the index after it.
+func (jw *jsonWalk) str(i int) int {
+	end, closed := jsonStringEnd(jw.s, i)
+	inner := jw.s[i+1 : end-boolInt(closed)]
+	if jw.over > 0 {
+		if !isJSONKeyAt(jw.s, end) && !isRedactedValue(inner) {
+			jw.redact(i, end)
+		}
+		return end
+	}
+	if jw.inObject() && jw.expectKey {
+		jw.pending = jsonKeyMode(inner, jw.stack[jw.depth-1].mode, jw.e)
+		jw.countNext = jw.count && jw.pending >= jsonNamed
+		jw.expectKey = false
+		return end
+	}
+	if jw.countNext {
+		if !isRedactedValue(inner) {
+			jw.n++
+		}
+		jw.countNext = false
+	}
+	switch jw.valueMode() {
+	case jsonRedact:
+		if !isRedactedValue(inner) {
+			jw.redact(i, end)
+		}
+	case jsonPerItem:
+		if !LooksLikeAttackPayload(inner) && !isRedactedValue(inner) {
+			jw.redact(i, end)
+		}
+	case jsonNamed:
+		if nv := jw.e.namedValue(inner); nv != inner {
+			jw.replace(i, end, `"`+nv+`"`)
+		}
+	}
+	return end
+}
+
+// literal handles the bare literal that starts at s[i]: a number, true, false,
+// null or garbage up to a delimiter. It returns the index after it.
+func (jw *jsonWalk) literal(i int) int {
+	j := i
+	for j < len(jw.s) && !isJSONDelim(jw.s[j]) {
+		j++
+	}
+	if j == i {
+		j++
+	}
+	lit := jw.s[i:j]
+	if (jw.inObject() && jw.expectKey) || (jw.over > 0 && isJSONKeyAt(jw.s, j)) {
+		return j // unquoted key: malformed, copied through
+	}
+	jw.countValue()
+	if lit != "true" && lit != "false" && lit != "null" {
+		switch jw.valueMode() {
+		case jsonRedact, jsonPerItem:
+			jw.redact(i, j)
+		case jsonNamed:
+			if nv := jw.e.namedValue(lit); nv != lit {
+				jw.replace(i, j, `"`+nv+`"`)
+			}
+		}
+	}
+	return j
 }
 
 // jsonKeyMode is the value mode a key gives its value: named (the target an

@@ -18,15 +18,6 @@ import (
 	"github.com/wafio/wafio-cp-backend/shared/hostpolicy"
 )
 
-// ──────────────────────────────────────────────────────────────────────────────
-// HostIngestHandler — receives telemetry pushed from agents, stores in PostgreSQL.
-// ──────────────────────────────────────────────────────────────────────────────
-//
-// Endpoint: POST /api/internal/host/ingest (authenticated via X-Wafio-Host-Key)
-//
-// The agent sends a PushPayload JSON body with all telemetry data.
-// The handler validates the API key, resolves the agent, and writes to DB.
-
 // GRPCPolicyPusher is the interface the ingest handler uses to push
 // trace policies and eBPF state to connected agents via gRPC.
 // Implemented by *agentserver.Server.
@@ -35,6 +26,11 @@ type GRPCPolicyPusher interface {
 	SendEBPFStateViaGRPC(agentID, projectID string, state json.RawMessage)
 }
 
+// HostIngestHandler receives the telemetry that agents push and stores it in PostgreSQL.
+//
+// Endpoint: POST /api/internal/host/ingest (authenticated via X-Wafio-Host-Key). The agent sends
+// a PushPayload JSON body with all telemetry data; the handler validates the API key, resolves
+// the agent and writes to the database.
 type HostIngestHandler struct {
 	Repo    *repository.Repository
 	GRPCSrv GRPCPolicyPusher

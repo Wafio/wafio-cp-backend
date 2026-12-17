@@ -65,7 +65,7 @@ func (h *AgentCredentialHandler) ensureCA(ctx context.Context) (*repository.Agen
 	if ierr == nil {
 		return created, nil
 	}
-	// Probably a race — re-read.
+	// Probably a race: re-read.
 	if existing, rerr := h.Repo.AgentGRPC.GetGlobalCA(ctx); rerr == nil {
 		return existing, nil
 	}

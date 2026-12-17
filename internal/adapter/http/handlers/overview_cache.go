@@ -48,7 +48,7 @@ type OverviewCache struct {
 	items    map[overviewCacheKey]*list.Element
 	projects map[string]int // entries per project
 
-	refresh sync.Map // map[overviewCacheKey]struct{} — tracks in-flight refreshes
+	refresh sync.Map // map[overviewCacheKey]struct{}: tracks in-flight refreshes
 
 	// maxEntries and perProject override the caps (tests); 0 = defaults.
 	maxEntries, perProject int
@@ -92,7 +92,7 @@ func (c *OverviewCache) Get(k overviewCacheKey) (body json.RawMessage, ok bool, 
 		return nil, false, false
 	}
 	c.ll.MoveToFront(el)
-	// Fresh entry — signal a background refresh if we're within the refresh window.
+	// Fresh entry: signal a background refresh if we're within the refresh window.
 	needsRefresh = now.After(e.expiresAt.Add(-overviewRefreshAhead))
 	return e.body, true, needsRefresh
 }

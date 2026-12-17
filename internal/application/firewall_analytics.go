@@ -1,9 +1,5 @@
 package application
 
-// FirewallAnalytics computes and caches the Firewall dashboard analytics and
-// keeps them warm (moved from HostPolicyHandler in
-// internal/adapter/http/handlers/host_policy.go).
-
 import (
 	"context"
 	"encoding/json"
@@ -63,7 +59,7 @@ func (s *FirewallAnalytics) Analytics(ctx context.Context, projectID string, age
 		}
 	}
 
-	jsonBytes, _, _, err := s.computeFirewallAnalytics(ctx, projectID, agents, window)
+	jsonBytes, _, _, err := s.computeFirewallAnalytics(ctx, agents, window)
 	if err != nil {
 		return nil, err
 	}
@@ -298,187 +294,24 @@ func (s *FirewallAnalytics) marshalFirewallTopIPs(rows []domain.FirewallTopIPRow
 	return json.Marshal(map[string]any{"ips": rows, "count": len(rows)})
 }
 
-// computeFirewallAnalytics runs all analytics queries in parallel for the given
-// is suitable for direct caching and serving.
-func (s *FirewallAnalytics) computeFirewallAnalytics(ctx context.Context, projectID string, agents []domain.EBPFAgent, window FirewallRangeWindow) ([]byte, []domain.FirewallTopIPRow, bool, error) {
+// computeFirewallAnalytics runs all analytics queries in parallel and returns the JSON the
+// dashboard reads, ready to cache and serve, with the raw top IPs it loaded and whether it did.
+// A query that fails leaves its part at zero.
+func (s *FirewallAnalytics) computeFirewallAnalytics(ctx context.Context, agents []domain.EBPFAgent, window FirewallRangeWindow) ([]byte, []domain.FirewallTopIPRow, bool, error) {
 	agentIDs := make([]string, len(agents))
 	for i, a := range agents {
 		agentIDs[i] = a.ID
 	}
-
-	var (
-		dropsCurrent map[string]int64
-		dropsPrev    map[string]int64
-		uniqueIPs    int64
-		peakHours    [24]int64
-		rawTopIPs    []domain.FirewallTopIPRow
-		topIPsLoaded bool
-		activeRules  int
-		mu           sync.Mutex
-		wg           sync.WaitGroup
-	)
-	dropsCurrent = ZeroFirewallDropsSummary()
-	dropsPrev = ZeroFirewallDropsSummary()
-
-	if len(agentIDs) > 0 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if r, e := s.Store.FirewallDropsSummaryRange(ctx, agentIDs, window.SinceTs, 0); e == nil {
-				mu.Lock()
-				dropsCurrent = MergeFirewallDropsSummary(r)
-				mu.Unlock()
-			}
-		}()
-
-		if window.Range != "all" {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				if r, e := s.Store.FirewallDropsSummaryRange(ctx, agentIDs, window.PrevSinceTs, window.PrevBeforeTs); e == nil {
-					mu.Lock()
-					dropsPrev = MergeFirewallDropsSummary(r)
-					mu.Unlock()
-				}
-			}()
-		}
-
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if v, e := s.Store.FirewallUniqueIPCount(ctx, agentIDs, window.SinceTs); e == nil {
-				mu.Lock()
-				uniqueIPs = v
-				mu.Unlock()
-			}
-		}()
-
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if v, e := s.Store.FirewallPeakHours(ctx, agentIDs, window.SinceTs); e == nil {
-				mu.Lock()
-				peakHours = v
-				mu.Unlock()
-			}
-		}()
-
-		if s.Geo != nil {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				if ips, e := s.Store.FirewallTopIPsRange(ctx, agentIDs, window.SinceTs, 100); e == nil {
-					mu.Lock()
-					rawTopIPs = ips
-					topIPsLoaded = ips != nil
-					mu.Unlock()
-				}
-			}()
-		}
-	}
-
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		total := 0
-		var innerWg sync.WaitGroup
-		var innerMu sync.Mutex
-		for _, agent := range agents {
-			innerWg.Add(1)
-			go func(id string) {
-				defer innerWg.Done()
-				if n, e := s.PortPolicies.PortPolicyCount(ctx, id); e == nil {
-					innerMu.Lock()
-					total += n
-					innerMu.Unlock()
-				}
-			}(agent.ID)
-		}
-		innerWg.Wait()
-		mu.Lock()
-		activeRules = total
-		mu.Unlock()
-	}()
-
-	wg.Wait()
+	r := s.readFirewallAnalytics(ctx, agents, agentIDs, window)
 
 	var totalCurrent, totalPrev int64
-	for _, v := range dropsCurrent {
+	for _, v := range r.dropsCurrent {
 		totalCurrent += v
 	}
-	for _, v := range dropsPrev {
+	for _, v := range r.dropsPrev {
 		totalPrev += v
 	}
-
-	type countryEntry struct {
-		Code  string  `json:"code"`
-		Name  string  `json:"name"`
-		Count int64   `json:"count"`
-		Pct   float64 `json:"pct"`
-	}
-	attackOrigins := make([]countryEntry, 0)
-	countriesCount := 0
-	if len(rawTopIPs) > 0 {
-		countryMap := make(map[string]int64)
-		for _, ip := range rawTopIPs {
-			_, cc, _, _, _ := s.Geo.Enrich(ip.SrcIP)
-			if cc == "" {
-				cc = "XX"
-			}
-			countryMap[cc] += int64(ip.Total)
-		}
-		for cc := range countryMap {
-			if cc != "XX" && cc != "ZZ" && cc != "" {
-				countriesCount++
-			}
-		}
-		if countriesCount == 0 && len(countryMap) > 0 {
-			countriesCount = len(countryMap)
-		}
-		for cc, cnt := range countryMap {
-			pct := 0.0
-			if totalCurrent > 0 {
-				pct = float64(cnt) / float64(totalCurrent) * 100
-			}
-			name := geo.CountryName(cc)
-			if name == "" {
-				if cc == "XX" || cc == "ZZ" {
-					name = "Unknown / Private"
-				} else {
-					name = cc
-				}
-			}
-			attackOrigins = append(attackOrigins, countryEntry{
-				Code:  cc,
-				Name:  name,
-				Count: cnt,
-				Pct:   pct,
-			})
-		}
-		sort.Slice(attackOrigins, func(i, j int) bool { return attackOrigins[i].Count > attackOrigins[j].Count })
-		if len(attackOrigins) > 15 {
-			attackOrigins = attackOrigins[:15]
-		}
-	}
-
-	const livenessWindow = 90 * time.Second
-	type agentInfo struct {
-		ID           string     `json:"id"`
-		Name         string     `json:"name"`
-		Online       bool       `json:"online"`
-		LastSeen     *time.Time `json:"last_seen"`
-		RegisteredAt time.Time  `json:"registered_at"`
-	}
-	agentInfoList := make([]agentInfo, 0, len(agents))
-	for _, agent := range agents {
-		agentInfoList = append(agentInfoList, agentInfo{
-			ID:           agent.ID,
-			Name:         agent.Name,
-			Online:       agent.LastSeen != nil && time.Since(*agent.LastSeen) <= livenessWindow,
-			LastSeen:     agent.LastSeen,
-			RegisteredAt: agent.CreatedAt,
-		})
-	}
+	attackOrigins, countriesCount := s.attackOrigins(r.topIPs, totalCurrent)
 
 	var sinceOut *time.Time
 	if window.SinceTs > 0 {
@@ -489,18 +322,190 @@ func (s *FirewallAnalytics) computeFirewallAnalytics(ctx context.Context, projec
 	data, err := json.Marshal(map[string]any{
 		"range":           window.Range,
 		"since":           sinceOut,
-		"drops_current":   dropsCurrent,
-		"drops_previous":  dropsPrev,
+		"drops_current":   r.dropsCurrent,
+		"drops_previous":  r.dropsPrev,
 		"total_current":   totalCurrent,
 		"total_previous":  totalPrev,
-		"unique_ips":      uniqueIPs,
+		"unique_ips":      r.uniqueIPs,
 		"countries_count": countriesCount,
-		"active_rules":    activeRules,
+		"active_rules":    r.activeRules,
 		"attack_origins":  attackOrigins,
-		"peak_hours":      peakHours,
-		"agents":          agentInfoList,
+		"peak_hours":      r.peakHours,
+		"agents":          firewallAgentInfos(agents),
 	})
-	return data, rawTopIPs, topIPsLoaded, err
+	return data, r.topIPs, r.topIPsLoaded, err
+}
+
+// firewallReads is what the analytics queries brought back. Every part starts at zero and keeps it
+// when its query fails.
+type firewallReads struct {
+	dropsCurrent map[string]int64
+	dropsPrev    map[string]int64
+	uniqueIPs    int64
+	peakHours    [24]int64
+	topIPs       []domain.FirewallTopIPRow
+	topIPsLoaded bool
+	activeRules  int
+	mu           sync.Mutex
+}
+
+// readFirewallAnalytics runs the queries side by side and waits for all of them.
+func (s *FirewallAnalytics) readFirewallAnalytics(ctx context.Context, agents []domain.EBPFAgent, agentIDs []string, window FirewallRangeWindow) *firewallReads {
+	r := &firewallReads{dropsCurrent: ZeroFirewallDropsSummary(), dropsPrev: ZeroFirewallDropsSummary()}
+	var wg sync.WaitGroup
+
+	if len(agentIDs) > 0 {
+		wg.Go(func() {
+			if m, e := s.Store.FirewallDropsSummaryRange(ctx, agentIDs, window.SinceTs, 0); e == nil {
+				r.mu.Lock()
+				r.dropsCurrent = MergeFirewallDropsSummary(m)
+				r.mu.Unlock()
+			}
+		})
+
+		if window.Range != "all" {
+			wg.Go(func() {
+				if m, e := s.Store.FirewallDropsSummaryRange(ctx, agentIDs, window.PrevSinceTs, window.PrevBeforeTs); e == nil {
+					r.mu.Lock()
+					r.dropsPrev = MergeFirewallDropsSummary(m)
+					r.mu.Unlock()
+				}
+			})
+		}
+
+		wg.Go(func() {
+			if v, e := s.Store.FirewallUniqueIPCount(ctx, agentIDs, window.SinceTs); e == nil {
+				r.mu.Lock()
+				r.uniqueIPs = v
+				r.mu.Unlock()
+			}
+		})
+
+		wg.Go(func() {
+			if v, e := s.Store.FirewallPeakHours(ctx, agentIDs, window.SinceTs); e == nil {
+				r.mu.Lock()
+				r.peakHours = v
+				r.mu.Unlock()
+			}
+		})
+
+		if s.Geo != nil {
+			wg.Go(func() {
+				if ips, e := s.Store.FirewallTopIPsRange(ctx, agentIDs, window.SinceTs, 100); e == nil {
+					r.mu.Lock()
+					r.topIPs = ips
+					r.topIPsLoaded = ips != nil
+					r.mu.Unlock()
+				}
+			})
+		}
+	}
+
+	wg.Go(func() {
+		total := s.countPortPolicies(ctx, agents)
+		r.mu.Lock()
+		r.activeRules = total
+		r.mu.Unlock()
+	})
+
+	wg.Wait()
+	return r
+}
+
+// countPortPolicies adds up the port policies of the agents; an agent whose state cannot be read
+// counts none.
+func (s *FirewallAnalytics) countPortPolicies(ctx context.Context, agents []domain.EBPFAgent) int {
+	total := 0
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	for _, agent := range agents {
+		wg.Go(func() {
+			if n, e := s.PortPolicies.PortPolicyCount(ctx, agent.ID); e == nil {
+				mu.Lock()
+				total += n
+				mu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+	return total
+}
+
+type firewallOrigin struct {
+	Code  string  `json:"code"`
+	Name  string  `json:"name"`
+	Count int64   `json:"count"`
+	Pct   float64 `json:"pct"`
+}
+
+// attackOrigins groups the top IPs by country: the 15 countries with the most drops, with their
+// share of the drops in the window, and the number of known countries.
+func (s *FirewallAnalytics) attackOrigins(topIPs []domain.FirewallTopIPRow, totalCurrent int64) ([]firewallOrigin, int) {
+	origins := make([]firewallOrigin, 0)
+	countriesCount := 0
+	if len(topIPs) == 0 {
+		return origins, countriesCount
+	}
+	countryMap := make(map[string]int64)
+	for _, ip := range topIPs {
+		_, cc, _, _, _ := s.Geo.Enrich(ip.SrcIP)
+		if cc == "" {
+			cc = "XX"
+		}
+		countryMap[cc] += int64(ip.Total)
+	}
+	for cc := range countryMap {
+		if cc != "XX" && cc != "ZZ" && cc != "" {
+			countriesCount++
+		}
+	}
+	if countriesCount == 0 && len(countryMap) > 0 {
+		countriesCount = len(countryMap)
+	}
+	for cc, cnt := range countryMap {
+		pct := 0.0
+		if totalCurrent > 0 {
+			pct = float64(cnt) / float64(totalCurrent) * 100
+		}
+		name := geo.CountryName(cc)
+		if name == "" {
+			if cc == "XX" || cc == "ZZ" {
+				name = "Unknown / Private"
+			} else {
+				name = cc
+			}
+		}
+		origins = append(origins, firewallOrigin{Code: cc, Name: name, Count: cnt, Pct: pct})
+	}
+	sort.Slice(origins, func(i, j int) bool { return origins[i].Count > origins[j].Count })
+	if len(origins) > 15 {
+		origins = origins[:15]
+	}
+	return origins, countriesCount
+}
+
+type firewallAgentInfo struct {
+	ID           string     `json:"id"`
+	Name         string     `json:"name"`
+	Online       bool       `json:"online"`
+	LastSeen     *time.Time `json:"last_seen"`
+	RegisteredAt time.Time  `json:"registered_at"`
+}
+
+// firewallAgentInfos lists the agents with their liveness for the dashboard.
+func firewallAgentInfos(agents []domain.EBPFAgent) []firewallAgentInfo {
+	const livenessWindow = 90 * time.Second
+	infos := make([]firewallAgentInfo, 0, len(agents))
+	for _, agent := range agents {
+		infos = append(infos, firewallAgentInfo{
+			ID:           agent.ID,
+			Name:         agent.Name,
+			Online:       agent.LastSeen != nil && time.Since(*agent.LastSeen) <= livenessWindow,
+			LastSeen:     agent.LastSeen,
+			RegisteredAt: agent.CreatedAt,
+		})
+	}
+	return infos
 }
 
 // warmRanges are the ranges pre-computed by the cache warmer on startup.
@@ -550,7 +555,7 @@ func (s *FirewallAnalytics) StartFirewallCacheWarmer(ctx context.Context) {
 					}
 				}
 				window := ParseFirewallRange(rangeKey, now)
-				jsonBytes, rawTopIPs, topIPsLoaded, err := s.computeFirewallAnalytics(ctx, projectID, agents, window)
+				jsonBytes, rawTopIPs, topIPsLoaded, err := s.computeFirewallAnalytics(ctx, agents, window)
 				if err == nil {
 					s.analyticsCache.Store(cacheKey, firewallAnalyticsCacheEntry{
 						data:      jsonBytes,

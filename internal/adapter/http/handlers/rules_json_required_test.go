@@ -52,7 +52,7 @@ func TestPutConfigWithoutRulesJSONRejected(t *testing.T) {
 			})
 		}
 		// A rules_json object passes the check (and, without a repository
-		// here, fails later — anything but the rules_json refusal).
+		// here, fails later: anything but the rules_json refusal).
 		t.Run(scope+"/present", func(t *testing.T) {
 			status, got := doJSON(t, app, "PUT", path, "member", `{"expected_revision":1,"sensitivity":2,"rules_json":{}}`)
 			if got["code"] == "RULES_JSON_REQUIRED" {

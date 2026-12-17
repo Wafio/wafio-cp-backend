@@ -11,8 +11,6 @@ import (
 	"github.com/wafio/wafio-cp-backend/internal/domain"
 )
 
-// ── App models ────────────────────────────────────────────────────────────
-
 type App struct {
 	ID        string `json:"id"`
 	ProjectID string `json:"project_id"`
@@ -49,13 +47,9 @@ type App struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-// ── Repository ────────────────────────────────────────────────────────────
-
 type AppRepo struct {
 	pool *pgxpool.Pool
 }
-
-// ── App CRUD ──────────────────────────────────────────────────────────────
 
 func (r *AppRepo) Create(ctx context.Context, a *App) (*App, error) {
 	err := r.pool.QueryRow(ctx, `

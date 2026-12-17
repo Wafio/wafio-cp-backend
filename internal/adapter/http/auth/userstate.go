@@ -9,8 +9,8 @@ import (
 // Token revocation.
 //
 // A JWT says who the user was when it was issued. RequireJWT does not trust
-// that: for every request it looks up the user's current state — whether the
-// row still exists, its system role, and users.token_version — and rejects a
+// that: for every request it looks up the user's current state (whether the
+// row still exists, its system role, and users.token_version) and rejects a
 // token for a deleted user or one whose tv claim is lower than the stored
 // version. Bumping token_version therefore revokes every token issued before
 // the bump.

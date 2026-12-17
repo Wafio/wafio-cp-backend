@@ -41,7 +41,7 @@ func guiRule(id, field, op, val, action string, priority int) engine.CustomGUIRu
 }
 
 // ---------------------------------------------------------------------------
-// GUI Rules — EvalGUIRules
+// GUI Rules: EvalGUIRules
 // ---------------------------------------------------------------------------
 
 func TestEvalGUIRules_PathStartsWith(t *testing.T) {
@@ -259,7 +259,7 @@ func TestCompileScriptRefusesAJumpOutsideItsLoop(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Custom Rules v2 — negate / case sensitivity / transforms / new fields /
+// Custom Rules v2: negate / case sensitivity / transforms / new fields /
 // new operators / stable ordering
 // ---+
 
@@ -562,7 +562,7 @@ func TestEvalGUIRules_Wildcard(t *testing.T) {
 	if !evalSingle(t, v2Cond("host", "wildcard", "*.example.com"), v2Ctx) {
 		t.Error("wildcard must glob-match the whole value")
 	}
-	// wildcard must match the WHOLE value — a plain prefix substring is not enough
+	// wildcard must match the WHOLE value: a plain prefix substring is not enough
 	if evalSingle(t, v2Cond("host", "wildcard", "api.example"), v2Ctx) {
 		t.Error("wildcard must match the whole value, not a prefix substring")
 	}

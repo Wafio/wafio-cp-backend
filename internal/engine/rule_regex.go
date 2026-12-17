@@ -17,7 +17,7 @@ import (
 // Engine: Go's regexp (RE2). Matching is linear in the input, and memory is
 // the compiled program. coregex, used before, built automata that grew with
 // counted repetitions of Unicode classes (`[\p{L}\p{N}]{200}`: ~590 MiB
-// held, ~0.7 s to compile and first match) — one saved rule could exhaust the
+// held, ~0.7 s to compile and first match); one saved rule could exhaust the
 // agent and the control plane that validates it.
 //
 // Budget: RE2 match time is proportional to input length × compiled program
@@ -104,7 +104,7 @@ const RegexBudgetPerRequest = 1 << 19
 // condition would exceed it, it is exhausted and no further regex condition
 // is evaluated: those conditions count as not matching and the caller marks
 // the verdict incomplete (coverage CoverageRegexBudget). The input is never
-// truncated — a payload past a cut would slip a block rule. A nil budget is
+// truncated; a payload past a cut would slip a block rule. A nil budget is
 // unlimited (rule editor dry run).
 type RegexBudget struct {
 	remaining int64

@@ -38,7 +38,7 @@ type ClientIPPolicy struct {
 }
 
 // NewClientIPPolicy validates trusted (IPs or CIDRs, at most
-// MaxTrustedProxies, none wider than an IPv4 /8 or an IPv6 /16 — 0.0.0.0/0
+// MaxTrustedProxies, none wider than an IPv4 /8 or an IPv6 /16, 0.0.0.0/0
 // and ::/0 are refused) and header ("" = X-Forwarded-For, or X-Real-IP, case
 // insensitive). An empty list trusts no peer: every request keys on its TCP
 // peer, the behaviour without a reverse proxy.

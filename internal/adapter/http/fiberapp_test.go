@@ -21,8 +21,8 @@ import (
 	"github.com/wafio/wafio-cp-backend/internal/config"
 )
 
-// newTestFiberApp builds the real application — routes, middleware and the
-// ErrorHandler — over a repository whose pool points at a closed port. The
+// newTestFiberApp builds the real application (routes, middleware and the
+// ErrorHandler) over a repository whose pool points at a closed port. The
 // pool connects lazily, so construction succeeds and every query fails fast.
 // Requests made as a system admin skip RequireProjectAccess's membership
 // query, which lets these tests reach handlers without a database.
@@ -230,7 +230,7 @@ func TestStreamTicketFlowThroughNewFiberApp(t *testing.T) {
 	hostStream := "/api/projects/" + projectID + "/host/stream?channels=status&ticket="
 	ticket := issue("host")
 	// Authenticated by the ticket: the handler runs and reports the project
-	// it cannot load (no database here) — anything but 401.
+	// it cannot load (no database here): anything but 401.
 	if r := call(t, app, http.MethodGet, hostStream+ticket, "", nil); r.status == fiber.StatusUnauthorized {
 		t.Fatalf("valid ticket rejected: %s", r.raw)
 	}
