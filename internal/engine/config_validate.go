@@ -103,9 +103,6 @@ func validateLoadResult(r *LoadResult, raw []byte) error {
 	if err := validatePathExceptions(r.PathExceptions); err != nil {
 		return err
 	}
-	if err := validateContentScan(r.ContentScan); err != nil {
-		return err
-	}
 	// Validate raw body limits strings from raw JSON so we can reject invalid format
 	return validateBodyLimitsFromRaw(raw)
 }
@@ -259,19 +256,6 @@ func validateSIEM(s *SIEMConfig) error {
 	u, err := url.ParseRequestURI(s.WebhookURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
 		return errors.New("siem.webhook_url must be a valid URL (http or https)")
-	}
-	return nil
-}
-
-func validateContentScan(c *ContentScanConfig) error {
-	if c == nil || !c.Enabled {
-		return nil
-	}
-	if c.Mode != "" && c.Mode != "block" && c.Mode != "log" && c.Mode != "disabled" {
-		return errors.New("content_scan.mode must be 'block', 'log', or 'disabled'")
-	}
-	if c.MaxScanSizeBytes < 0 {
-		return errors.New("content_scan.max_scan_size_bytes must be >= 0")
 	}
 	return nil
 }
