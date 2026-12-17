@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 func parseRuleMapJSON(data []byte) (*LoadResult, error) {
@@ -406,4 +407,122 @@ func buildRuleMap(cfg CategoryConfig) RuleMap {
 		}
 	}
 	return out
+}
+
+// LoadRuleMapFromJSON parses rules from JSON bytes (same format as rules.json). For per-project config from DB.
+func LoadRuleMapFromJSON(data []byte) (*LoadResult, error) {
+	return parseRuleMapJSON(data)
+}
+
+// defaultCategoriesJSON holds the category scores the semantic engines still read through the rule map. The
+// default document does not carry them (a saved document holds no category score), so they live here.
+const defaultCategoriesJSON = `{"LFI":{"base_score":180},"PHP":{"base_score":190},"RCE":{"base_score":200},"SSRF":{"base_score":180},"XSS":{"base_score":150},"Java":{"base_score":190},"SQLi":{"base_score":180},"Python":{"base_score":190},"ProtocolAttack":{"base_score":100}}`
+
+// defaultCategories is defaultCategoriesJSON parsed once: the value every category a rules JSON
+// leaves out falls back to, and the built-in base score of the semantic engines that used to borrow a
+// category's. Callers must not modify the returned map.
+var defaultCategories = sync.OnceValue(func() CategoryConfig {
+	var cats CategoryConfig
+	if err := json.Unmarshal([]byte(defaultCategoriesJSON), &cats); err != nil || len(cats) == 0 {
+		panic("engine: default categories are not valid JSON")
+	}
+	return cats
+})
+
+// categoriesWithDefaults returns the categories a rules JSON asks for, laid
+// over DefaultRulesJSON's (absent means default, never
+// off). A category the JSON does not list keeps its default, and a listed one
+// keeps the default of every field it omits; only an explicit
+// "disabled": true or "base_score": 0 turns a category off.
+//
+// strict is the "categories" block: every entry must decode, and names that
+// are not categories of the default document are decoded (so malformed input is still rejected)
+// but never reach the RuleMap. Non-strict is the legacy format with category
+// objects at the root, where only category names are read and an entry that
+// does not decode is skipped, as it always was.
+func categoriesWithDefaults(user map[string]json.RawMessage, strict bool) (CategoryConfig, error) {
+	defaults := defaultCategories()
+	out := make(CategoryConfig, len(defaults)+len(user))
+	for name, meta := range defaults {
+		out[name] = meta
+	}
+	for name, v := range user {
+		meta, known := defaults[name]
+		if !strict && !known {
+			continue
+		}
+		if err := json.Unmarshal(v, &meta); err != nil {
+			if strict {
+				return nil, fmt.Errorf("categories.%s: %w", name, err)
+			}
+			continue
+		}
+		out[name] = meta
+	}
+	return out, nil
+}
+
+// parseThresholds reads the "thresholds" block (absent means default,
+// never off). An omitted key keeps its default, so {} is 150/80 and not 0/0.
+// The agent already mapped a threshold of 0 or less to the default, so this
+// changes what LoadResult reports (audit metadata), not the
+// verdict. An omitted log threshold is capped at an explicit block
+// threshold, so a block-only config that validated while the missing log key
+// read as 0 still validates.
+// Explicit values, 0 included, are kept; a block that does not decode keeps
+// both defaults, as before.
+func parseThresholds(v json.RawMessage) (block, logT int) {
+	var th struct {
+		Block *int `json:"block"`
+		Log   *int `json:"log"`
+	}
+	if err := json.Unmarshal(v, &th); err != nil {
+		return DefaultBlockThreshold, DefaultLogThreshold
+	}
+	block, logT = DefaultBlockThreshold, DefaultLogThreshold
+	if th.Block != nil {
+		block = *th.Block
+	}
+	if th.Log != nil {
+		logT = *th.Log
+	} else {
+		logT = min(logT, block)
+	}
+	return block, logT
+}
+
+// parseByteSizeFromJSON accepts JSON number (bytes) or string "1M", "512K", "1G".
+func parseByteSizeFromJSON(v json.RawMessage) int {
+	var s string
+	if err := json.Unmarshal(v, &s); err == nil {
+		return parseByteSize(s)
+	}
+	var n int
+	if err := json.Unmarshal(v, &n); err == nil && n > 0 {
+		return n
+	}
+	return 0
+}
+
+func parseByteSize(s string) int {
+	s = strings.TrimSpace(strings.ToUpper(s))
+	if s == "" {
+		return 0
+	}
+	mult := 1
+	if strings.HasSuffix(s, "K") {
+		mult = 1024
+		s = s[:len(s)-1]
+	} else if strings.HasSuffix(s, "M") {
+		mult = 1024 * 1024
+		s = s[:len(s)-1]
+	} else if strings.HasSuffix(s, "G") {
+		mult = 1024 * 1024 * 1024
+		s = s[:len(s)-1]
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(s))
+	if err != nil || n <= 0 {
+		return 0
+	}
+	return n * mult
 }
