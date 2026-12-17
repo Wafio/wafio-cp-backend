@@ -147,7 +147,7 @@ func TestCustomRuleScriptModeRequiresOwner(t *testing.T) {
 				t.Errorf("code = %v, want SCRIPT_RULE_OWNER_REQUIRED", got["code"])
 			}
 			// An owner passes the gate (and, without a repository here,
-			// fails later — anything but the role refusal).
+			// fails later: anything but the role refusal).
 			if status, got := doJSON(t, app, tc.method, tc.path, "owner", body); status == fiber.StatusForbidden || got["code"] == "SCRIPT_RULE_OWNER_REQUIRED" {
 				t.Errorf("owner %s refused by the script gate: %d %v", tc.method, status, got)
 			}

@@ -20,8 +20,8 @@ import (
 // how their host routes the raw target, so they match on RequestPathFor(rawURI)
 // instead: this path plus the decoded-but-unresolved one.
 //
-// The result is fasthttp's own normalization — the same code the proxy runs,
-// not a re-implementation — so it cannot drift on a fasthttp upgrade:
+// The result is fasthttp's own normalization (the same code the proxy runs,
+// not a re-implementation) so it cannot drift on a fasthttp upgrade:
 //   - percent escapes are decoded leniently: an invalid escape ("%zz", a
 //     trailing "%" or "%4") stays literal, which is why ok is false for it;
 //     "%2f" becomes a real "/" and "%2e%2e" a real "..";

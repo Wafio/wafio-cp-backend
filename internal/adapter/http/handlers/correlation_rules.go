@@ -118,7 +118,7 @@ func (h *CorrelationRulesHandler) Update(c fiber.Ctx) error {
 	if err := c.Bind().Body(&p); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid body", "code": "BAD_REQUEST"})
 	}
-	// Built-ins: only enable/disable and threshold tuning are editable — the
+	// Built-ins: only enable/disable and threshold tuning are editable; the
 	// stage definitions of a seeded chain are the audited detection itself.
 	s := *existing
 	s.Name = existing.Name

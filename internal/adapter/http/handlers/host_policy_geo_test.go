@@ -86,7 +86,7 @@ func TestApplyGeoUpdate(t *testing.T) {
 }
 
 // The lockout guard refuses unsafe allow-mode states before they are stored
-// (h.Repo is nil — reaching the store would panic), with the codes the
+// (h.Repo is nil: reaching the store would panic), with the codes the
 // dashboard keys on.
 func TestGeoAllowRefusedBeforeStore(t *testing.T) {
 	h := &HostPolicyHandler{}

@@ -89,7 +89,7 @@ func TestTransforms_HappyPath(t *testing.T) {
 	}
 }
 
-// TestTransforms_InvalidInputPassthrough — decoding transforms return their
+// TestTransforms_InvalidInputPassthrough: decoding transforms return their
 // input unchanged when it is not decodable (best-effort, never an error).
 func TestTransforms_InvalidInputPassthrough(t *testing.T) {
 	tests := []struct {

@@ -5,7 +5,7 @@ package application
 //
 // A request never answers anything about the account: the HTTP handler
 // queues it (Request) and returns the same response for every address, and
-// the per-account work — lookup, throttle, token, audit, email — runs on
+// the per-account work (lookup, throttle, token, audit, email) runs on
 // the background worker (Run). The response path is the same work whether or
 // not the account exists, so its timing cannot tell them apart either.
 

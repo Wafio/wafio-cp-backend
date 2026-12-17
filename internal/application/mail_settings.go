@@ -3,8 +3,8 @@ package application
 // MailSettings is the control plane's email configuration, read live: the
 // server configuration (config.yaml / WAFIO_*) where it sets a value, else
 // what a system administrator saved under Administration › Email (SMTP)
-// (system_settings key "smtp_settings"). Every mail path — invitations,
-// password recovery, its change notice, the test email — asks Current per
+// (system_settings key "smtp_settings"). Every mail path (invitations,
+// password recovery, its change notice, the test email) asks Current per
 // send; a short cache is dropped on every save.
 //
 // Precedence:
@@ -518,25 +518,9 @@ func (s *MailSettings) update(ctx context.Context, u MailSettingsUpdate, change 
 	if err := s.writable(); err != nil {
 		return err
 	}
-	smtpFields := []struct {
-		name string
-		set  bool
-	}{
-		{"host", u.Host != nil}, {"port", u.Port != nil}, {"security", u.Security != nil},
-		{"username", u.Username != nil}, {"password", (u.Password != nil && *u.Password != "") || u.ClearPassword},
-		{"from_address", u.FromAddress != nil}, {"from_name", u.FromName != nil},
-	}
-	touchesSMTP := false
-	for _, f := range smtpFields {
-		if f.set {
-			touchesSMTP = true
-			if s.smtpManaged() {
-				return &MailSettingsManaged{Field: f.name}
-			}
-		}
-	}
-	if u.BaseURL != nil && s.baseManaged() {
-		return &MailSettingsManaged{Field: "base_url"}
+	touchesSMTP, err := s.checkManaged(u)
+	if err != nil {
+		return err
 	}
 
 	var rec mailSettingsRecord
@@ -544,6 +528,60 @@ func (s *MailSettings) update(ctx context.Context, u MailSettingsUpdate, change 
 		return ErrMailSettingsUnavailable
 	}
 	old := rec
+	if err := applyMailServerFields(&rec, u); err != nil {
+		return err
+	}
+	clearedBy, err := s.applyMailPassword(&rec, old, u)
+	if err != nil {
+		return err
+	}
+	if err := applyMailSender(&rec, u); err != nil {
+		return err
+	}
+	if err := applyMailBaseURL(&rec, u); err != nil {
+		return err
+	}
+	if touchesSMTP && rec.Host != "" && rec.FromAddress == "" {
+		return invalid("from_address", "A sender address is required with a mail server.")
+	}
+	if err := s.Store.SetJSON(ctx, mailSettingsKey, rec); err != nil {
+		return ErrMailSettingsUnavailable
+	}
+	s.Invalidate()
+	*change = diffMailRecords(old, rec, u.passwordSent(), clearedBy)
+	return nil
+}
+
+// passwordSent reports whether the update carries a new password.
+func (u MailSettingsUpdate) passwordSent() bool { return u.Password != nil && *u.Password != "" }
+
+// checkManaged refuses an update of a setting that the server configuration sets, and reports
+// whether the update touches the mail server.
+func (s *MailSettings) checkManaged(u MailSettingsUpdate) (touchesSMTP bool, err error) {
+	smtpFields := []struct {
+		name string
+		set  bool
+	}{
+		{"host", u.Host != nil}, {"port", u.Port != nil}, {"security", u.Security != nil},
+		{"username", u.Username != nil}, {"password", u.passwordSent() || u.ClearPassword},
+		{"from_address", u.FromAddress != nil}, {"from_name", u.FromName != nil},
+	}
+	for _, f := range smtpFields {
+		if f.set {
+			touchesSMTP = true
+			if s.smtpManaged() {
+				return touchesSMTP, &MailSettingsManaged{Field: f.name}
+			}
+		}
+	}
+	if u.BaseURL != nil && s.baseManaged() {
+		return touchesSMTP, &MailSettingsManaged{Field: "base_url"}
+	}
+	return touchesSMTP, nil
+}
+
+// applyMailServerFields checks and applies host, port, security and username.
+func applyMailServerFields(rec *mailSettingsRecord, u MailSettingsUpdate) error {
 	if u.Host != nil {
 		h := strings.ToLower(strings.TrimSpace(*u.Host))
 		if h != "" && (len(h) > maxMailHost || (net.ParseIP(h) == nil && !mailHostname.MatchString(h))) {
@@ -575,10 +613,15 @@ func (s *MailSettings) update(ctx context.Context, u MailSettingsUpdate, change 
 		}
 		rec.Username = name
 	}
-	passwordSent := u.Password != nil && *u.Password != ""
+	return nil
+}
+
+// applyMailPassword sets, keeps or clears the saved password. When it clears the password because
+// the host or the username changed, clearedBy names what changed.
+func (s *MailSettings) applyMailPassword(rec *mailSettingsRecord, old mailSettingsRecord, u MailSettingsUpdate) (clearedBy string, err error) {
+	passwordSent := u.passwordSent()
 	// A changed host or account without a new password must not inherit
 	// the saved one (it was entered for the old server and account).
-	clearedBy := ""
 	switch hostChanged, userChanged := rec.Host != old.Host, rec.Username != old.Username; {
 	case hostChanged && userChanged:
 		clearedBy = "host and username"
@@ -589,7 +632,7 @@ func (s *MailSettings) update(ctx context.Context, u MailSettingsUpdate, change 
 	}
 	switch {
 	case u.ClearPassword && passwordSent:
-		return invalid("password", "Send a new password or clear_password, not both.")
+		return clearedBy, invalid("password", "Send a new password or clear_password, not both.")
 	case u.ClearPassword:
 		rec.PasswordCiphertext = ""
 		clearedBy = ""
@@ -598,14 +641,19 @@ func (s *MailSettings) update(ctx context.Context, u MailSettingsUpdate, change 
 	case passwordSent:
 		pw := *u.Password
 		if len(pw) > maxMailPassword || !plainText(pw) {
-			return invalid("password", "The password can have at most 1024 bytes and no control characters.")
+			return clearedBy, invalid("password", "The password can have at most 1024 bytes and no control characters.")
 		}
 		enc, err := s.Crypto.Encrypt(mailPasswordPurpose + pw)
 		if err != nil {
-			return ErrMailSettingsUnavailable
+			return clearedBy, ErrMailSettingsUnavailable
 		}
 		rec.PasswordCiphertext = enc
 	}
+	return clearedBy, nil
+}
+
+// applyMailSender checks and applies the sender address and name.
+func applyMailSender(rec *mailSettingsRecord, u MailSettingsUpdate) error {
 	if u.FromAddress != nil {
 		addr := strings.TrimSpace(*u.FromAddress)
 		if addr != "" {
@@ -623,25 +671,23 @@ func (s *MailSettings) update(ctx context.Context, u MailSettingsUpdate, change 
 		}
 		rec.FromName = name
 	}
-	if u.BaseURL != nil {
-		raw := strings.TrimSpace(*u.BaseURL)
-		if raw != "" {
-			base, err := NormalizeRecoveryBaseURL(raw)
-			if err != nil {
-				return invalid("base_url", "Enter the dashboard address as an absolute http:// or https:// URL without a query or fragment.")
-			}
-			raw = base
+	return nil
+}
+
+// applyMailBaseURL checks and applies the dashboard address.
+func applyMailBaseURL(rec *mailSettingsRecord, u MailSettingsUpdate) error {
+	if u.BaseURL == nil {
+		return nil
+	}
+	raw := strings.TrimSpace(*u.BaseURL)
+	if raw != "" {
+		base, err := NormalizeRecoveryBaseURL(raw)
+		if err != nil {
+			return invalid("base_url", "Enter the dashboard address as an absolute http:// or https:// URL without a query or fragment.")
 		}
-		rec.BaseURL = raw
+		raw = base
 	}
-	if touchesSMTP && rec.Host != "" && rec.FromAddress == "" {
-		return invalid("from_address", "A sender address is required with a mail server.")
-	}
-	if err := s.Store.SetJSON(ctx, mailSettingsKey, rec); err != nil {
-		return ErrMailSettingsUnavailable
-	}
-	s.Invalidate()
-	*change = diffMailRecords(old, rec, passwordSent, clearedBy)
+	rec.BaseURL = raw
 	return nil
 }
 

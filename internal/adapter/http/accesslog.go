@@ -11,7 +11,7 @@ import (
 // accessLogConfig is the access logger's configuration. out nil = stdout.
 //
 // The default logger format includes the query string, which would write SSE
-// ?token= values — live JWTs — into the access log. ${path} excludes the query
+// ?token= values, live JWTs, into the access log. ${path} excludes the query
 // string; keep it that way. ${path} is also redacted: invite tokens are path
 // segments (/api/invite/:token, /api/admin/invites/:token, …/members/invites/:token),
 // and a log reader holding one could look up the invite and register with it.

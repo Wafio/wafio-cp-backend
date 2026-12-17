@@ -19,7 +19,7 @@ import (
 const totpEncPrefix = "enc:v1:"
 
 // Encryptor encrypts TOTP secrets at rest with AES-256-GCM. A nil *Encryptor
-// is valid and means "no key configured" — Encrypt/Decrypt pass plaintext
+// is valid and means "no key configured", Encrypt/Decrypt pass plaintext
 // through unchanged so 2FA keeps working without a key (with a startup
 // warning logged by the caller).
 type Encryptor struct {
@@ -28,7 +28,7 @@ type Encryptor struct {
 }
 
 // NewEncryptor builds an Encryptor from a 32-byte key given as 64 hex chars or
-// standard base64. An empty key returns (nil, nil) — the plaintext fallback.
+// standard base64. An empty key returns (nil, nil): the plaintext fallback.
 func NewEncryptor(key string) (*Encryptor, error) {
 	key = strings.TrimSpace(key)
 	if key == "" {
@@ -76,7 +76,7 @@ func (e *Encryptor) Encrypt(plaintext string) (string, error) {
 
 // Decrypt reverses Encrypt. Stored values without the version prefix are
 // returned as-is (legacy plaintext / transparent migration). An encrypted
-// value with no key configured is an error — never return ciphertext as if it
+// value with no key configured is an error; never return ciphertext as if it
 // were the secret.
 func (e *Encryptor) Decrypt(stored string) (string, error) {
 	if strings.HasPrefix(stored, boundPrefix) {

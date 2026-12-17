@@ -30,7 +30,7 @@ const (
 	fireholLevel2URL = "https://raw.githubusercontent.com/firehol/blocklist-ipsets/master/firehol_level2.netset"
 
 	// Salesforce JA3 CSV (archived repo, stable).
-	// Format: md5,"description"  — first 4 lines are copyright header.
+	// Format: md5,"description"; the first 4 lines are copyright header.
 	ja3SalesforceURL = "https://raw.githubusercontent.com/salesforce/ja3/master/lists/osx-nix-ja3.csv"
 	// abuse.ch SSLBL JA3 fingerprint blacklist (CSV, actively maintained).
 	// Format: ja3_md5,Firstseen,Lastseen,Listingreason
@@ -42,10 +42,10 @@ const (
 
 // Profile selects a predefined set of components to download.
 //
-//   - ProfileAll          — every component (default when no profile given)
-//   - ProfileControlPlane — only what the control plane needs (all GeoIP, JA3, bot UA)
-//   - ProfileAgent        — only what the WAF agent needs (all GeoIP, Firehol, JA4, bot UA, malware)
-//   - ProfileHostAgent    — only what the host/eBPF agent needs (country GeoIP + Firehol)
+//   - ProfileAll          - every component (default when no profile given)
+//   - ProfileControlPlane - only what the control plane needs (all GeoIP, JA3, bot UA)
+//   - ProfileAgent        - only what the WAF agent needs (all GeoIP, Firehol, JA4, bot UA, malware)
+//   - ProfileHostAgent    - only what the host/eBPF agent needs (country GeoIP + Firehol)
 type Profile string
 
 const (
@@ -198,8 +198,6 @@ func FetchAll(ctx context.Context, cfg FetchConfig) []FetchResult {
 	return results
 }
 
-// ─────────────────────── FireHOL ───────────────────────
-
 func fetchFirehol(ctx context.Context, cfg *FetchConfig) []FetchResult {
 	dir := filepath.Join(cfg.dir(), "firehol")
 	_ = os.MkdirAll(dir, 0o755) //nolint:gosec // G301: directory is read by the service user; mode kept (no behaviour change)
@@ -240,8 +238,6 @@ func fetchFirehol(ctx context.Context, cfg *FetchConfig) []FetchResult {
 	}
 	return results
 }
-
-// ─────────────────────── JA4 Fingerprints ───────────────────────
 
 const defaultJA4BlocklistContent = `# WAFio Default JA4 TLS Blocklist
 # Format: <ja4_fingerprint> <comment>
@@ -392,8 +388,6 @@ func fetchJA4(ctx context.Context, cfg *FetchConfig) []FetchResult {
 	return []FetchResult{rBlock}
 }
 
-// ─────────────────────── JA3 Fingerprints (Legacy) ───────────────────────
-
 func fetchJA3(ctx context.Context, cfg *FetchConfig) FetchResult {
 	dir := filepath.Join(cfg.dir(), "ja3")
 	_ = os.MkdirAll(dir, 0o755) //nolint:gosec // G301: directory is read by the service user; mode kept (no behaviour change)
@@ -525,8 +519,6 @@ func fetchJA3(ctx context.Context, cfg *FetchConfig) FetchResult {
 	return r
 }
 
-// ─────────────────────── Bot UA List ───────────────────────
-
 func fetchBotUA(ctx context.Context, cfg *FetchConfig) FetchResult {
 	dir := filepath.Join(cfg.dir(), "user-agents")
 	_ = os.MkdirAll(dir, 0o755) //nolint:gosec // G301: directory is read by the service user; mode kept (no behaviour change)
@@ -609,8 +601,6 @@ func fetchBotUA(ctx context.Context, cfg *FetchConfig) FetchResult {
 	return r
 }
 
-// ─────────────────────── HTTP helpers ───────────────────────
-
 // downloadText fetches a plain-text URL and writes it to dst.
 func downloadText(ctx context.Context, url, dst string) (int64, error) {
 	resp, err := httpGet(ctx, url)
@@ -667,8 +657,6 @@ func httpGet(ctx context.Context, url string) (*http.Response, error) {
 	client := &http.Client{Timeout: 10 * time.Minute}
 	return client.Do(req) //nolint:gosec // G704: see request construction above
 }
-
-// ─────────────────────── Formatting helpers ───────────────────────
 
 // fmtCount formats an integer with comma separators.
 func fmtCount(n int) string {

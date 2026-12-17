@@ -35,7 +35,7 @@ type OnConfigUpdated func(projectID string)
 //   - anything else: 500 INTERNAL_ERROR.
 //
 // This used to answer every error with 500 INTERNAL_ERROR, so a 404 raised as
-// fiber.NewError by ~36 /host/* handlers — including cross-tenant lookups —
+// fiber.NewError by ~36 /host/* handlers, including cross-tenant lookups,
 // reached the dashboard as a server failure. INTERNAL_ERROR is now
 // reserved for 5xx.
 func ErrorHandler(c fiber.Ctx, err error) error {
@@ -194,15 +194,8 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	app.Use(logger.New(accessLogConfig(nil)))
 	ApplySecurityMiddleware(app, cfg)
 
-	// The browser-driven setup wizard was removed. It ran unauthenticated, kept
-	// running after installation, and GET /api/setup/config returned the JWT
-	// signing secret and the database password to anyone who could reach the
-	// port. First-run bootstrap now happens on the host, through
-	// the control plane installer (install-controlplane.sh of wafio-release):
-	//
-	//	wafio migrate up
-	//	wafio admin create --email you@example.com --name "Your Name"
-	//
+	// There is no browser setup wizard: it ran unauthenticated and exposed the JWT secret and the
+	// database password. First-run bootstrap is `wafio migrate up` and `wafio admin create`.
 	// runServe refuses to start without a database, so repo is never nil here.
 
 	// Persistent DB-backed lockout survives restarts.
@@ -266,15 +259,12 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	app.Post("/api/auth/forgot-password", rateForgotByIP, recoveryH.ForgotPassword)
 	app.Post("/api/auth/reset-password", rateResetByIP, recoveryH.ResetPassword)
 
-	// Host-key enrollment: the host's
-	// installer sends a CSR with its host key and gets a client certificate
-	// bound to that host and one agent. Public (no JWT, not under
-	// RequireAgentKey, which accepts the previous key and creates agent
-	// rows); its own limiter counts failed requests per IP and stops them
-	// before the argon2id key check.
-	//
-	// Must not run rateAgentByIP and RequireAgentKey of the /api/internal/host
-	// group below (TestEnrollRouteNotBehindIngestGroup).
+	// Host-key enrollment: the host's installer sends a CSR with its host key and gets a client
+	// certificate bound to that host and one agent. Public (no JWT, and not under
+	// RequireAgentKey, which accepts the previous key and creates agent rows). Its own limiter
+	// counts failed requests per IP and stops them before the argon2id key check.
+	// It must not run behind rateAgentByIP and RequireAgentKey of the /api/internal/host group
+	// below (TestEnrollRouteNotBehindIngestGroup).
 	rateEnrollByIP := RateLimitEnrollByIP(cfg)
 	enrollment := &application.HostEnrollment{
 		Store:          repo.HostEnroll,
@@ -287,7 +277,7 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	hostEnrollH := &handlers.HostEnrollHandler{Svc: enrollment}
 	app.Post("/api/internal/host-enroll", rateEnrollByIP, hostEnrollH.Enroll)
 
-	// ── Agent ingestion endpoints (authenticated via X-Wafio-Host-Key, NOT JWT) ──
+	// Agent ingestion endpoints (authenticated via X-Wafio-Host-Key, NOT JWT)
 	// Must be registered BEFORE the JWT-protected /api group to avoid JWT middleware interception.
 	// Rate-limited per source IP to prevent bearer-token brute force; the
 	// limiter runs before auth so a flood of invalid keys can't exhaust
@@ -307,7 +297,7 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	}
 	wafAgent.WarmOverviewCache(1440) // pre-warm with 24h window (common dashboard default)
 
-	// Public invite info endpoint — must be registered BEFORE the JWT group.
+	// Public invite info endpoint: must be registered BEFORE the JWT group.
 	inviteH := &handlers.InviteHandler{Repo: repo, Mail: mailSettings}
 	// Public and unauthenticated, and it validates a secret: without a limiter
 	// an invite token can be guessed at network speed.
@@ -379,7 +369,7 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 		pViewer.Get("/agent-decisions/stream", agentStream.Stream)
 	}
 
-	// Dashboard (per-project WAF event log — PostgreSQL/TimescaleDB).
+	// Dashboard (per-project WAF event log, PostgreSQL/TimescaleDB).
 	pViewer.Get("/dashboard/overview", rateReadByUser, dashboardH.Overview)
 	pViewer.Get("/dashboard/logs", rateReadByUser, dashboardH.Logs)
 	pViewer.Get("/dashboard/summary", rateReadByUser, dashboardH.Summary)
@@ -394,7 +384,7 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	pViewer.Get("/dashboard/top/countries", rateReadByUser, dashboardH.TopCountries)
 	pViewer.Get("/dashboard/geo", rateReadByUser, dashboardH.GeoLocations)
 
-	// ── Host agent dataplane (DB-backed — data pushed by agents, per-project) ──
+	// Host agent dataplane (DB-backed, data pushed by agents, per-project)
 	hostH := &handlers.HostPolicyHandler{Repo: repo, GeoEnricher: geoEnricher,
 		GeoRanges:        resolveOptions(opts).geoRanges,
 		ControlPlanePort: handlers.ControlPlanePortFromAddr(cfg.Server.AgentGRPCAddr)}
@@ -459,7 +449,7 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	hostAPI.Get("/trace/events/:category", rateReadByUser, hostH.GetTraceEventsByCategory)
 	hostAPI.Get("/trace/stats", rateReadByUser, hostH.GetTraceStats)
 
-	// ── Incidents (triage units grouping critical/high runtime events) ────
+	// Incidents (triage units grouping critical/high runtime events)
 	incidentsH := &handlers.IncidentsHandler{Repo: repo}
 	hostAPI.Get("/incidents", rateReadByUser, incidentsH.List)
 	hostAPI.Get("/incidents/stats", rateReadByUser, incidentsH.Stats)
@@ -475,7 +465,7 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	hostAPI.Get("/trace/enforcement", rateReadByUser, hostH.GetEnforcementLog)
 	hostAPI.Delete("/trace/enforcement-log", RequireProjectAccess(repo, "member"), rateWriteByUser, hostH.ClearEnforcementLog)
 
-	// ── Runtime Security Detection Rules (Falco-like rule engine) ─────────
+	// Runtime Security Detection Rules (Falco-like rule engine)
 	drH := &handlers.DetectionRulesHandler{Repo: repo}
 	hostAPI.Get("/trace/rules", rateReadByUser, drH.List)
 	hostAPI.Post("/trace/rules", RequireProjectAccess(repo, "member"), rateWriteByUser, drH.Create)
@@ -483,14 +473,14 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	hostAPI.Post("/trace/rules/:ruleId/toggle", RequireProjectAccess(repo, "member"), rateWriteByUser, drH.Toggle)
 	hostAPI.Delete("/trace/rules/:ruleId", RequireProjectAccess(repo, "member"), rateWriteByUser, drH.Delete)
 
-	// ── Runtime Security Correlation Rules (multi-stage chains) ───────────
+	// Runtime Security Correlation Rules (multi-stage chains)
 	crH := &handlers.CorrelationRulesHandler{Repo: repo}
 	pViewer.Get("/correlation-rules", rateReadByUser, crH.List)
 	pViewer.Post("/correlation-rules", RequireProjectAccess(repo, "owner"), rateWriteByUser, crH.Create)
 	pViewer.Put("/correlation-rules/:ruleId", RequireProjectAccess(repo, "owner"), rateWriteByUser, crH.Update)
 	pViewer.Delete("/correlation-rules/:ruleId", RequireProjectAccess(repo, "owner"), rateWriteByUser, crH.Delete)
 
-	// ── Applications (logical WAF targets; not PaaS) ──
+	// Applications (logical WAF targets; not PaaS)
 	appsH := &handlers.AppsHandler{Repo: repo}
 	if agentServer != nil {
 		appsH.AgentServer = agentServer
@@ -502,7 +492,7 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	pViewer.Put("/apps/:appId", RequireAppInProject(repo), RequireProjectAccess(repo, "member"), rateWriteByUser, appsH.Update)
 	pViewer.Delete("/apps/:appId", RequireAppInProject(repo), RequireProjectAccess(repo, "owner"), rateWriteByUser, appsH.Delete)
 
-	// ── WAF agent assignment per app (fleet management) ──
+	// WAF agent assignment per app (fleet management)
 	pViewer.Get("/apps/:appId/waf-agent", RequireAppInProject(repo), rateReadByUser, wafAgent.GetAppAgent)
 	pViewer.Put("/apps/:appId/waf-agent", RequireAppInProject(repo), RequireProjectAccess(repo, "member"), rateWriteByUser, wafAgent.AssignAppAgent)
 	pViewer.Delete("/apps/:appId/waf-agent", RequireAppInProject(repo), RequireProjectAccess(repo, "member"), rateWriteByUser, wafAgent.UnassignAppAgent)
@@ -558,7 +548,7 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	pViewer.Get("/waf/stream", wafSSE.Stream)
 	registerHTTPMetrics(resolveOptions(opts).metrics, hostStream, wafSSE)
 
-	// WAF custom rules — app-scoped (GUI + script mode)
+	// WAF custom rules: app-scoped (GUI + script mode)
 	// RequireAppInProject on every route: the handlers' own app check used to
 	// fall through on a miss (see resolveApp).
 	customRulesH := &handlers.WafCustomRulesHandler{Repo: repo}
@@ -572,18 +562,18 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	pViewer.Put("/apps/:appId/custom-rules/:ruleId", RequireAppInProject(repo), RequireProjectAccess(repo, "member"), rateWriteByUser, customRulesH.Update)
 	pViewer.Delete("/apps/:appId/custom-rules/:ruleId", RequireAppInProject(repo), RequireProjectAccess(repo, "member"), rateWriteByUser, customRulesH.Delete)
 
-	// Unified overview endpoint — returns all dashboard data in one response.
+	// Unified overview endpoint: returns all dashboard data in one response.
 	pViewer.Get("/overview", rateReadByUser, wafAgent.ProjectOverview)
 	pViewer.Get("/overview/evidence", rateReadByUser, wafAgent.OverviewEvidence)
 
-	// Project-level WAF dashboard (Overview page — aggregates across every app
+	// Project-level WAF dashboard (Overview page, aggregates across every app
 	// + agent in the project, including unmapped Host-header traffic).
 	pViewer.Get("/waf-events/summary", rateReadByUser, wafAgent.ProjectSummary)
 	pViewer.Get("/waf-events/recent", rateReadByUser, wafAgent.ProjectRecent)
 	pViewer.Get("/waf-events/timeline", rateReadByUser, wafAgent.ProjectTimeline)
 	pViewer.Get("/waf-events/top/:dim", rateReadByUser, wafAgent.ProjectTop)
 
-	// ── Hosts (first-class entity of the self-hosted fleet) ──
+	// Hosts (first-class entity of the self-hosted fleet)
 	fleetSvc := &application.HostFleet{Store: repo.HostFleet, ControlPlaneVersion: currentVersion}
 	hostsH := &handlers.HostsHandler{Repo: repo, FleetSvc: fleetSvc}
 	if agentServer != nil {
@@ -613,7 +603,7 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	// installation is now performed on the target host with
 	// the agent installers (install-host-agent.sh and install-waf-agent.sh of wafio-release).
 
-	// ── Audit log (security-sensitive operations) ──
+	// Audit log (security-sensitive operations)
 	auditH := &handlers.AuditHandler{Repo: repo}
 	pViewer.Get("/audit-log", rateReadByUser, auditH.List)
 
@@ -643,7 +633,7 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	adminAPI.Post("/invites", rateWriteByUser, inviteH.CreateInvite)
 	adminAPI.Delete("/invites/:token", rateWriteByUser, inviteH.DeleteInvite)
 
-	// ── Email (SMTP) settings (admin only): live, password write-only ──
+	// Email (SMTP) settings (admin only): live, password write-only
 	mailH := &handlers.MailSettingsHandler{Settings: mailSettings, Repo: repo}
 	rateMailTestByUser := RateLimitMailTestByUser(cfg)
 	adminAPI.Get("/smtp-settings", rateReadByUser, mailH.GetSMTPSettings)
@@ -651,7 +641,7 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	adminAPI.Delete("/smtp-settings", rateWriteByUser, mailH.DeleteSMTPSettings)
 	adminAPI.Post("/smtp-settings/test", rateMailTestByUser, mailH.TestSMTPSettings)
 
-	// ── Data retention and database size (admin only) ──
+	// Data retention and database size (admin only)
 	// The service reconciles saved retention at boot, runs the hourly
 	// control-plane retention pass and the 10-minute size check.
 	if storage := newStorage(ctx, cfg, repo, mailSettings, opts); storage != nil {
@@ -666,7 +656,7 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	// Warns the members of a project before the certificate an application serves expires.
 	newCertificateExpiry(ctx, repo, mailSettings)
 
-	// ── Security data management (admin only) ──
+	// Security data management (admin only)
 	if secDataH != nil {
 		adminAPI.Get("/security-data/status", rateReadByUser, secDataH.Status)
 		adminAPI.Get("/security-data/malware-credentials", rateReadByUser, secDataH.MalwareCredentialStatus)
@@ -678,7 +668,7 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 		adminAPI.Get("/security-data/update", rateReadByUser, secDataH.UpdateMethodNotAllowed)
 	}
 
-	// ── Project member management (owner only for add/change/remove) ──
+	// Project member management (owner only for add/change/remove)
 	membersH := &handlers.ProjectMembersHandler{Repo: repo}
 	pViewer.Get("/members", rateReadByUser, membersH.ListMembers)
 	pViewer.Post("/members/invite", RequireProjectAccess(repo, "owner"), rateWriteByUser, inviteH.CreateProjectInvite)
@@ -691,7 +681,7 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	// GET /api/users/search was removed: it listed every
 	// account across tenants to any authenticated user and had no caller.
 
-	// ── Fleet-wide agent management ──
+	// Fleet-wide agent management
 	agentMgrH := &handlers.AgentManagerHandler{Repo: repo}
 	if agentServer != nil {
 		agentMgrH.AgentServer = agentServer
@@ -721,7 +711,7 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	pViewer.Put("/agents/:agentId/routes/:appId/config", RequireProjectAccess(repo, "member"), rateWriteByUser, agentMgrH.PutAppConfig)
 	pViewer.Get("/apps/:appId/waf/config-history", RequireAppInProject(repo), rateReadByUser, agentMgrH.AppConfigHistory)
 	pViewer.Post("/apps/:appId/waf/config-history/:revision/rollback", RequireAppInProject(repo), RequireProjectAccess(repo, "member"), rateWriteByUser, agentMgrH.RollbackAppConfig)
-	// Replay recent decisions against a proposed config — what-if dry run.
+	// Replay recent decisions against a proposed config, what-if dry run.
 
 	// Block Window: live view of IPs blocked by LoginProtection / BlockPolicy.
 	blockWindowH := &handlers.BlockWindowHandler{Server: agentServer, Repo: repo}
@@ -734,26 +724,17 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	app.Get("/ready", rateReadByUser, handlers.Readiness(newReadiness(ctx, cfg, repo.DB.Ping, agentServer)))
 
 	// An /api path no route matched is a JSON 404, not the SPA's index.html
-	// with 200 — a removed endpoint (e.g. /api/users/search) must look
+	// with 200; a removed endpoint (e.g. /api/users/search) must look
 	// removed. Unauthenticated requests never get here: the /api group's JWT
 	// middleware answers them with 401 first.
 	app.All("/api/*", func(c fiber.Ctx) error {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "Not found.", "code": "NOT_FOUND"})
 	})
 
-	// Static frontend (SPA, frontend.go). Unmatched routes return index.html
-	// so SvelteKit's client-side router handles a full page reload; a missing
-	// file (anything under /_app/, a known asset extension) is a 404.
-	//
-	// This used to read index.html on every request and splice a <script> into
-	// <head> that monkey-patched window.fetch, rewriting absolute
-	// http://localhost:<port> URLs to same-origin. That existed for bundles
-	// built with VITE_API_BASE_URL=http://localhost:9087. Current builds do not
-	// need it: getBase() in web/src/lib/api.ts returns '' in the browser, so
-	// requests are already same-origin, and the only localhost string left in
-	// the bundle is the server-side-render fallback. Serving the file untouched
-	// removes a per-request read, a per-request string rewrite, and one of the
-	// reasons 'unsafe-inline' is still in the script-src CSP directive.
+	// Static frontend (SPA, frontend.go). Unmatched routes return index.html so SvelteKit's
+	// client-side router handles a full page reload; a missing file (anything under /_app/, a
+	// known asset extension) is a 404. The file is served untouched: the bundle already calls
+	// the API same-origin, so no script is spliced into index.html.
 	frontendPath := cfg.Server.FrontendPath
 	if frontendPath == "" {
 		frontendPath = "frontend"

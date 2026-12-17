@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-// CountryName returns full country name in English for ISO 3166-1 alpha-2 code. Empty for unknown or "—".
+// CountryName returns full country name in English for ISO 3166-1 alpha-2 code. Empty for unknown or an em dash.
 func CountryName(code string) string {
 	if code == "" || code == "—" {
 		return ""

@@ -58,7 +58,7 @@ func warnQueryToken(c fiber.Ctx) {
 	if now-last < 60 || !queryTokenWarned.CompareAndSwap(last, now) {
 		return
 	}
-	// The path only — never the query string, which holds the token.
+	// The path only: never the query string, which holds the token.
 	log.Printf("[JWT] deprecated ?token= credential on %s; clients must request POST /api/projects/:id/stream-ticket and connect with ?ticket=", logPath(c))
 }
 

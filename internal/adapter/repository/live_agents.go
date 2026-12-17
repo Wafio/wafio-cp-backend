@@ -124,8 +124,6 @@ func (s *liveAgents[V]) tenantLen(project string) int {
 	return s.pool.TenantLen(project)
 }
 
-// ── Row size caps ───────────────────────────────────────────────────────────
-
 // liveTruncMarker ends a string the live view cut.
 const liveTruncMarker = "…[truncated]"
 
@@ -149,8 +147,6 @@ func liveCut(s string, limit int) string {
 	}
 	return s[:n] + liveTruncMarker
 }
-
-// ── Agent → tenant ──────────────────────────────────────────────────────────
 
 const (
 	agentTenantCacheMax = 1 << 15

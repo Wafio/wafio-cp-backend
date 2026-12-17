@@ -53,7 +53,7 @@ func (h *PasswordRecoveryHandler) RecoveryInfo(c fiber.Ctx) error {
 }
 
 // ForgotPassword queues a reset email for the address and answers the same
-// 200 {"ok": true} for every well-formed address — registered or not, mail
+// 200 {"ok": true} for every well-formed address: registered or not, mail
 // server configured or not, throttled or not. The account lookup, throttle,
 // token and email happen on the recovery worker after the response, so the
 // response does the same work on every path (no enumeration by content or

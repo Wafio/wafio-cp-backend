@@ -382,7 +382,7 @@ func TestMailSettingsValidation(t *testing.T) {
 	}
 }
 
-// A storage error: no saved settings are used, the configuration still is —
+// A storage error: no saved settings are used, the configuration still is:
 // a configured mail server keeps sending; recovery (which may need the
 // saved base URL) stays off.
 func TestMailSettingsStorageError(t *testing.T) {

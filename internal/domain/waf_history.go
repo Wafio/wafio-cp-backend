@@ -35,7 +35,7 @@ func secretConfigKey(key string) string {
 
 // RedactWAFConfigSecrets blanks every credential-bearing value of raw (see
 // wafConfigSecretKeys) and reports which were set. Everything else is kept.
-// A document that is not JSON is returned as {} — never unredacted.
+// A document that is not JSON is returned as {}: never unredacted.
 func RedactWAFConfigSecrets(raw []byte) ([]byte, WAFConfigSecrets) {
 	var doc any
 	if json.Unmarshal(raw, &doc) != nil {

@@ -67,7 +67,7 @@ func listPrefixDeadlines(entries []listEntryState, now time.Time) (map[netip.Pre
 }
 
 // checkListNesting refuses a list in which some address is covered by more
-// than ListWalkMax entries whose ListWalkMax longest may all not decide —
+// than ListWalkMax entries whose ListWalkMax longest may all not decide:
 // they expire, or (allowlist) they are scoped to ports, so they never decide
 // for ICMP or other ports: the XDP walk (longest prefix first, one level
 // shorter after each entry that does not decide) gives up before it reaches

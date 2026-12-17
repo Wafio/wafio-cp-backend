@@ -62,7 +62,11 @@ func TestRuleRegexReviewPatterns(t *testing.T) {
 				t.Errorf("%q on 4 KiB %s: %v, want < %v", p, name, small, ceiling)
 			}
 			// Linearity: 4× the input within 8× the time (+1 ms for timer
-			// noise on sub-millisecond matches).
+			// noise on sub-millisecond matches). Under the race detector the
+			// ratio measures its instrumentation; the plain test run checks it.
+			if raceEnabled {
+				continue
+			}
 			if large := bestOf(re, strings.Repeat(in, 4)); large > 8*small+time.Millisecond {
 				t.Errorf("%q on 16 KiB %s: %v vs %v on 4 KiB, not linear", p, name, large, small)
 			}

@@ -123,7 +123,7 @@ type ServerConfig struct {
 	RateLimitEnrollExpirationSec int    `mapstructure:"rate_limit_enroll_expiration_sec"`
 	LoginMaxAttempts             int    `mapstructure:"login_max_attempts"`
 	LoginLockMinutes             int    `mapstructure:"login_lock_minutes"`
-	BaseURL                      string `mapstructure:"base_url"`      // e.g. https://app.wafio.io — used for invite links
+	BaseURL                      string `mapstructure:"base_url"`      // e.g. https://app.wafio.io, used for invite links
 	FrontendPath                 string `mapstructure:"frontend_path"` // path to static frontend files (default: "frontend")
 	// TrustedProxies lists the reverse proxies (IP addresses or CIDRs, at
 	// most 64, none wider than an IPv4 /8 or IPv6 /16) allowed to name the

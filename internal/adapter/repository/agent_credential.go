@@ -257,7 +257,7 @@ func (r *AgentGRPCRepo) ListAgentCredentials(ctx context.Context, projectID stri
 }
 
 // ListAllAgentCredentials returns every agent_grpc credential across all
-// projects. Internal use only (cert-expiry monitor) — never exposed via an
+// projects. Internal use only (cert-expiry monitor); never exposed via an
 // HTTP route, which remain project-scoped.
 func (r *AgentGRPCRepo) ListAllAgentCredentials(ctx context.Context) ([]MTLSCredential, error) {
 	rows, err := r.pool.Query(ctx,

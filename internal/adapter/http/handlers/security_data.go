@@ -412,7 +412,7 @@ func (h *SecurityDataHandler) Update(c fiber.Ctx) error {
 		}
 
 		// Always broadcast to agents any component that agents also use (GeoIP, JA3,
-		// UA, FireHOL) — regardless of the requested profile, because agents
+		// UA, FireHOL), regardless of the requested profile, because agents
 		// need these files too.  filterAgentFetchSteps filters out CP-only steps.
 		if h.AgentSrv != nil {
 			broadcast := filterAgentFetchSteps(fetchSteps)

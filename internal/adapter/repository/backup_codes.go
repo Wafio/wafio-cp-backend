@@ -34,7 +34,7 @@ func (r *BackupCodeRepo) ReplaceBackupCodes(ctx context.Context, userID string, 
 }
 
 // ConsumeBackupCode marks a matching unused code as used. Returns true if one
-// was consumed. Atomic — a code cannot be used twice even under concurrency.
+// was consumed. Atomic: a code cannot be used twice even under concurrency.
 func (r *BackupCodeRepo) ConsumeBackupCode(ctx context.Context, userID, codeHash string) (bool, error) {
 	var id int64
 	err := r.pool.QueryRow(ctx,

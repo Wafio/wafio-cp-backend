@@ -80,7 +80,7 @@ type bundleAppLite struct {
 }
 
 // LoadBundle returns the bundle for a specific agent. Only apps assigned to
-// that agent (via waf_agent_apps) are included — so each agent only opens
+// that agent (via waf_agent_apps) are included, so each agent only opens
 // the ports that belong to it.
 func (l *projectBundleLoader) LoadBundle(ctx context.Context, projectID, agentName string) ([]byte, int64, error) {
 	if projectID == "" {

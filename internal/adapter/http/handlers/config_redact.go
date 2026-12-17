@@ -10,8 +10,8 @@ import (
 )
 
 // configForReader prepares a WAF rules JSON for a config read.
-// Callers below member (viewers) get the credential-bearing fields —
-// siem.webhook_url, challenge.secret_key, path-exception AES keys — blanked;
+// Callers below member (viewers) get the credential-bearing fields
+// (siem.webhook_url, challenge.secret_key, path-exception AES keys) blanked;
 // members and owners, who may edit and save the config, get it unchanged.
 // The returned map carries "secrets_redacted" and "<field>_set" flags, so a
 // viewer still sees whether a webhook, captcha secret or AES key is set.

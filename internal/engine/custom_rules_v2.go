@@ -1,6 +1,6 @@
 package engine
 
-// Custom Rules v2 shared types. Data contracts only — evaluation and parsing
+// Custom Rules v2 shared types. Data contracts only: evaluation and parsing
 // live in custom_rules.go / parsed_body.go / transforms.go / tuning.go.
 
 // ParsedBody is the content-type-aware parse of a request body, computed once

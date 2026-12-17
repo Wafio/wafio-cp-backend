@@ -36,15 +36,12 @@ func BuiltinCorrelationRules() []*CorrelationRule {
 			},
 		},
 		{
-			// Stage 0 is a read of a root-only secret by a process that is
-			// not part of the authentication stack; stage 1 is egress to a
-			// routable address. /etc/passwd is world-readable and read by
-			// nearly every process through NSS, and local DNS (127.0.0.53),
-			// syslog (AF_UNIX) or LAN peers are normal follow-ups, so none
-			// of them counts (2026-10-16). Process names are set by the
-			// process itself: a dumper running under one of the excluded
-			// names is missed by this chain (the per-event rules still see
-			// its shadow read).
+			// Stage 0 is a read of a root-only secret by a process outside the authentication
+			// stack; stage 1 is egress to a routable address. /etc/passwd is world-readable and
+			// read by nearly every process through NSS, and local DNS (127.0.0.53), syslog
+			// (AF_UNIX) or LAN peers are normal follow-ups, so none of them counts. Process names
+			// are set by the process itself: a dumper running under an excluded name is missed by
+			// this chain (the per-event rules still see its shadow read).
 			ID:        "cred-dump-exfil-chain",
 			Name:      "Credential_Dump_Exfiltration_Chain",
 			Entity:    CorrelateByProcess,
@@ -114,8 +111,6 @@ func CanonicalBuiltinCorrelationRule(name string) *CorrelationRule {
 	cp.Stages = append([]CorrelationStage(nil), r.Stages...)
 	return &cp
 }
-
-// ── Per-project registry ─────────────────────────────────────────────────────
 
 // CorrelationRegistry holds one engine per project. Ingest evaluates through
 // it; CRUD handlers swap rule sets, which resets in-flight chain state for

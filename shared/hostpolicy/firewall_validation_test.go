@@ -334,7 +334,7 @@ func TestNeedsDataplaneExemptions(t *testing.T) {
 
 // Guard and dataplane read a rule's expiry the same way.
 // `22/any` allow + `22/tcp` drop whose expires_at has passed: the guard
-// accepts because the drop no longer decides — and AddPortPolicy empties
+// accepts because the drop no longer decides, and AddPortPolicy empties
 // the drop's slot instead of writing it permanent (PortPolicyDeadline).
 func TestPortPolicyDeadlineSharedByGuardAndDataplane(t *testing.T) {
 	now := time.Date(2026, 9, 28, 12, 0, 0, 0, time.UTC)

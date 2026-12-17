@@ -12,7 +12,7 @@ const maxUsedOneTimeIDs = 200_000
 
 // OneTimeIDs remembers spent token IDs (jti) until the token expires, so a
 // token can be exchanged once (the pre-auth token of the 2FA login).
-// In process only — the control plane runs as a single instance; after a
+// In process only: the control plane runs as a single instance; after a
 // restart a pre-auth token issued before it could be exchanged once more,
 // which still needs a fresh TOTP step (users.totp_last_step is persistent).
 // Safe for concurrent use.

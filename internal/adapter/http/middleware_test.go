@@ -162,8 +162,8 @@ func TestRequireJWTResponseLeaksNothing(t *testing.T) {
 // Agent ingestion routes are registered before the JWT group
 // and are authenticated by the agent key only. If a registration-order
 // regression put them behind RequireJWT, every agent (which sends no JWT)
-// would get the JWT middleware's 401 — or, now that RequireJWT reads the
-// users table, its 503 — and the whole fleet would stop reporting.
+// would get the JWT middleware's 401 (or, now that RequireJWT reads the
+// users table, its 503) and the whole fleet would stop reporting.
 func TestIngestRoutesNotBehindJWT(t *testing.T) {
 	app := newTestFiberApp(t)
 	for _, rt := range []struct{ method, path string }{

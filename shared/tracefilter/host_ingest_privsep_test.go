@@ -47,7 +47,7 @@ func TestApplyLineageContext_PrivilegeNamesPreserveRootAttempt(t *testing.T) {
 }
 
 // An UNKNOWN binary doing setuid(0) is a genuine privilege-escalation signal and
-// must stay critical — the downgrade only applies to known privilege binaries.
+// must stay critical: the downgrade only applies to known privilege binaries.
 func TestApplyLineageContext_UnknownBinarySetuidStaysCritical(t *testing.T) {
 	ev := &TraceEventPayload{
 		EventName: "setuid", Comm: "totally-evil-bin",

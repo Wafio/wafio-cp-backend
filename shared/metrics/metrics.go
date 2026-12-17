@@ -9,8 +9,8 @@
 // the subset of OpenMetrics 1.0 we emit: counter, gauge and histogram
 // families, label escaping and the terminating "# EOF".
 //
-// The listener (Listen / Serve) binds a loopback IP literal only — the same
-// rule as WAFIO_PPROF_ADDR — and is not part of the public API.
+// The listener (Listen / Serve) binds a loopback IP literal only (the same
+// rule as WAFIO_PPROF_ADDR) and is not part of the public API.
 package metrics
 
 import (

@@ -46,7 +46,7 @@ var (
 	// would cut SSH replies and the control-plane stream.
 	// ErrEgressDenyUnpinned is agent-side only: egress Deny All without a
 	// permanent DNS allow while the control plane is configured by name and
-	// not yet pinned in the dataplane — the agent could not reach it again.
+	// not yet pinned in the dataplane: the agent could not reach it again.
 	ErrEgressDenyUnpinned = errors.New("egress Deny All without a DNS (53/udp) ALLOW rule needs the control-plane address pinned in the dataplane first; it is not yet")
 	// ErrNoControlPlaneMap: the attached XDP object has no wafio_cp_endpoints.
 	ErrNoControlPlaneMap        = errors.New("attached eBPF objects have no control-plane endpoint map")
@@ -57,7 +57,7 @@ var (
 	// broad drops: it needs connection tracking (replies to connections this
 	// host opens, and the inbound sessions already open, pass through it), at
 	// least one country, and an explicit acknowledgement that sources
-	// outside the list — possibly the operator's own — are dropped.
+	// outside the list, possibly the operator's own, are dropped.
 	ErrGeoModeInvalid         = errors.New(`geo mode must be "block" or "allow"`)
 	ErrGeoCountryInvalid      = errors.New("country codes must be ISO 3166-1 alpha-2 (two letters)")
 	ErrGeoAllowNeedsConntrack = errors.New("connection tracking must be enabled before geo allow mode; replies to connections this host opens and the sessions already open would otherwise be dropped")
@@ -232,7 +232,7 @@ func ValidatePortPolicyRule(p PortPolicyAPI) error {
 // PortPolicyDeadline is the one reading of a rule's expiry, shared by the
 // lockout guard and Manager.AddPortPolicy so both agree:
 // the earlier of now+ttl_ms and expires_at. expired: the deadline has
-// passed — the dataplane then leaves the slot empty.
+// passed: the dataplane then leaves the slot empty.
 func PortPolicyDeadline(p PortPolicyAPI, now time.Time) (deadline time.Time, expiring, expired bool) {
 	if p.TTLMs > 0 {
 		deadline = now.Add(time.Duration(p.TTLMs) * time.Millisecond)
@@ -586,7 +586,7 @@ func liveEgressIPs(entries []EgressBlocklistEntry, now time.Time) []string {
 }
 
 // wildcardFamilies returns 4 and/or 6 for entries the dataplane stores as
-// the family-wide /0 entry — whatever their spelling (0.0.0.0/0, 1.2.3.4/0,
+// the family-wide /0 entry, whatever their spelling (0.0.0.0/0, 1.2.3.4/0,
 // 0.0.0.0-255.255.255.255, ::ffff:0:0/96, 0::0/0): the guard reads entries
 // through the same IPListPrefixes the agent stores them with. An entry
 // that does not parse is skipped here; the representability check refuses

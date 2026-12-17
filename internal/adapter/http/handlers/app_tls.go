@@ -65,8 +65,6 @@ const (
 	tlsCodeBundleSize  = "TLS_BUNDLE_TOO_LARGE"
 )
 
-// ── Views ─────────────────────────────────────────────────────────────────
-
 type tlsCertificateView struct {
 	ID         string    `json:"id"`
 	Source     string    `json:"source"`
@@ -233,8 +231,6 @@ func (h *AppTLSHandler) read(ctx context.Context, projectID, appID string) (tlsR
 	return r, err
 }
 
-// ── Answers ───────────────────────────────────────────────────────────────
-
 func tlsAnswer(c fiber.Ctx, status int, code, text string, extra fiber.Map) error {
 	body := fiber.Map{"error": text, "code": code}
 	for k, v := range extra {
@@ -314,8 +310,6 @@ func (h *AppTLSHandler) audit(c fiber.Ctx, action, projectID, appID string, meta
 		MetadataJSON: meta,
 	})
 }
-
-// ── Settings ──────────────────────────────────────────────────────────────
 
 // Get returns the TLS settings of the application, its current certificate without the key, and what
 // the agent last reported.
@@ -401,8 +395,6 @@ func (h *AppTLSHandler) answerState(c fiber.Ctx, projectID, appID string, dnsHos
 	}
 	return c.JSON(v)
 }
-
-// ── DNS hint ──────────────────────────────────────────────────────────────
 
 var carrierGradeNAT = netip.MustParsePrefix("100.64.0.0/10")
 
@@ -513,8 +505,6 @@ start:
 	return out
 }
 
-// ── ACME ──────────────────────────────────────────────────────────────────
-
 // RequestACME asks the agent to order a certificate, or to try again.
 //
 //	POST /api/projects/:id/apps/:appId/tls/acme
@@ -530,8 +520,6 @@ func (h *AppTLSHandler) RequestACME(c fiber.Ctx) error {
 	})
 	return h.answerState(c, projectID, appID, nil)
 }
-
-// ── Uploaded certificate ──────────────────────────────────────────────────
 
 // certRefusal answers an upload that is refused with the code and the reason, never with the
 // input.

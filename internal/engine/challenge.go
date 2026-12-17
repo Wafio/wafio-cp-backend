@@ -51,7 +51,7 @@ type ChallengeConfig struct {
 	IPRepBlockLevel1 bool `json:"ip_rep_block_level1"` // true=block level1 IPs (default); false=challenge instead
 	IPRepBlockLevel2 bool `json:"ip_rep_block_level2"` // true=block level2 IPs; false=challenge instead (default)
 
-	// Good bot allowlist — UA patterns (substring or regex) that bypass the challenge entirely.
+	// Good bot allowlist: UA patterns (substring or regex) that bypass the challenge entirely.
 	// Pre-populated with major search engine crawlers. Add custom patterns as needed.
 	GoodBotAllowlist []string `json:"good_bot_allowlist"`
 
@@ -90,7 +90,7 @@ type ChallengeConfig struct {
 	CustomGeoBlockXML    string `json:"custom_geo_block_xml,omitempty"`
 	CustomIPRepBlockXML  string `json:"custom_ip_rep_block_xml,omitempty"`
 
-	// compiled regexes — built by PrepareChallengeCfg, not serialised.
+	// compiled regexes: built by PrepareChallengeCfg, not serialised.
 	goodBotRegex []*regexp.Regexp
 }
 
@@ -463,8 +463,6 @@ const DefaultCustomGeoBlockHTML = `<!DOCTYPE html>
 </body>
 </html>`
 
-// ── Default JSON response templates ─────────────────────────────────────────
-
 // DefaultWAFBlockJSON is the default JSON response body for WAF block (format=json).
 // Tokens: {{WAFIO_SCORE}}, {{WAFIO_CATEGORIES}}, {{WAFIO_METHOD}}, {{WAFIO_DETAIL}},
 // {{WAFIO_CWE}}, {{WAFIO_MESSAGE}}.
@@ -503,8 +501,6 @@ const DefaultIPRepBlockJSON = `{
   "ip": "{{WAFIO_IP}}",
   "message": "Access denied: your IP address has been flagged by the WAFio threat intelligence system."
 }`
-
-// ── Default XML response templates ──────────────────────────────────────────
 
 // DefaultWAFBlockXML is the default XML response body for WAF block (format=xml).
 // Tokens: {{WAFIO_SCORE}}, {{WAFIO_CATEGORIES}}, {{WAFIO_METHOD}}, {{WAFIO_DETAIL}},

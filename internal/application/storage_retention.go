@@ -18,7 +18,7 @@ import (
 //
 // Where retention runs:
 //   - "policy": the table is a hypertable and TimescaleDB ≥ 2.0 runs under
-//     its community license — a TimescaleDB retention policy (migrations
+//     its community license - a TimescaleDB retention policy (migrations
 //     000048–000051 install the defaults) drops old chunks. A save replaces
 //     the policy in one transaction with the saved value; boot and the
 //     hourly pass re-apply a saved value the live policy no longer matches.
@@ -34,7 +34,7 @@ import (
 //
 // A saved value is re-checked at every use (status, reconcile, pass): one
 // outside the table's range (manual SQL, a restore, a bug) is never applied
-// and never clamped — the table is skipped with a warning and shown as not
+// and never clamped; the table is skipped with a warning and shown as not
 // active until a valid value is saved. Clamping would turn a corrupt 0 into
 // the minimum and delete what a 3650-day setting meant to keep.
 //
@@ -305,6 +305,25 @@ func (s *Storage) loadBudget(ctx context.Context) (int64, error) {
 	return rec.BudgetBytes, nil
 }
 
+// savedRetention is the retention an operator saved for a table, if any.
+type savedRetention struct {
+	days    int
+	isSaved bool
+	// invalid: the saved days are outside what the table accepts, so they are not applied.
+	invalid bool
+}
+
+// usable reports whether there are saved days to apply.
+func (r savedRetention) usable() bool { return r.isSaved && !r.invalid }
+
+// orDefault returns the saved days when usable, else def.
+func (r savedRetention) orDefault(def int) int {
+	if r.usable() {
+		return r.days
+	}
+	return def
+}
+
 // tableView builds one table's row from its statistics.
 func (s *Storage) tableView(t domain.RetentionTable, ts domain.TimescaleInfo, st domain.TableStorageStats, saved map[string]int, now time.Time) TableRetentionView {
 	v := TableRetentionView{
@@ -315,7 +334,7 @@ func (s *Storage) tableView(t domain.RetentionTable, ts domain.TimescaleInfo, st
 	v.Mode, v.InactiveReason = retentionMode(ts, st)
 	savedDays, isSaved := saved[t.Name]
 	v.Saved = isSaved
-	badSaved := isSaved && !validDays(t, savedDays)
+	sr := savedRetention{days: savedDays, isSaved: isSaved, invalid: isSaved && !validDays(t, savedDays)}
 	if st.Exists {
 		b := st.TotalBytes
 		v.TotalBytes = &b
@@ -323,67 +342,90 @@ func (s *Storage) tableView(t domain.RetentionTable, ts domain.TimescaleInfo, st
 
 	switch v.Mode {
 	case RetentionModePolicy:
-		pol := st.Retention
-		if pol.Exists {
-			ld := round2(days(pol.DropAfter))
-			v.LiveDays = &ld
-			v.LastRunAt = pol.LastSuccess
-		}
-		switch {
-		case isSaved && !badSaved:
-			v.RetentionDays = savedDays
-		case pol.Exists:
-			v.RetentionDays = int(math.Round(days(pol.DropAfter)))
-		default:
-			v.RetentionDays = t.DefaultDays
-		}
-		switch {
-		case badSaved:
-			v.InactiveReason = invalidSavedReason(t, savedDays)
-		case !pol.Exists:
-			v.InactiveReason = "No TimescaleDB retention policy exists on this table (removed outside Wafio). Save a retention to create one."
-		case !pol.Scheduled:
-			v.InactiveReason = "The TimescaleDB retention job is paused."
-		case pol.LastStatus == "Failed":
-			v.InactiveReason = "The last run of the TimescaleDB retention job failed; check the database log."
-		case isSaved && pol.DropAfter != time.Duration(savedDays)*24*time.Hour:
-			v.InactiveReason = fmt.Sprintf("The live policy (%g days) differs from the saved retention; it is re-applied within the hour.", round2(days(pol.DropAfter)))
-		default:
-			v.Active = true
-		}
+		v.applyPolicy(t, st.Retention, sr)
 	case RetentionModeDropChunks, RetentionModeDelete:
-		v.RetentionDays = t.DefaultDays
-		if isSaved && !badSaved {
-			v.RetentionDays = savedDays
-		}
-		v.Active = true
-		s.state.Lock()
-		p, ran := s.passes[t.Name]
-		notBefore := s.notBefore
-		s.state.Unlock()
-		if ran {
-			at, n := p.At, p.Deleted
-			v.LastRunAt, v.LastRunDeleted = &at, &n
-		}
-		switch {
-		case badSaved:
-			v.Active = false
-			v.InactiveReason = invalidSavedReason(t, savedDays)
-		case ran && p.Failed:
-			v.Active = false
-			v.InactiveReason = "The last control-plane retention run failed; check the control-plane log."
-		case !ran && now.Before(notBefore):
-			v.Active = false
-			v.InactiveReason = fmt.Sprintf("Retention starts at %s UTC: the first control-plane run waits an hour after the upgrade, so the retention can be raised before anything is deleted.",
-				notBefore.UTC().Format("2006-01-02 15:04"))
-		}
+		s.applyControlPlaneRetention(&v, t, sr, now)
 	default:
-		v.RetentionDays = t.DefaultDays
-		if isSaved && !badSaved {
-			v.RetentionDays = savedDays
-		}
+		v.RetentionDays = sr.orDefault(t.DefaultDays)
 	}
 
+	v.applyStorage(st)
+
+	ingest, span := estimateIngest(st, now)
+	v.IngestBytesPerDay = ingest
+	switch {
+	case !v.Active || v.Mode == RetentionModeNone:
+		v.remainingDays = math.Inf(1)
+	default:
+		v.remainingDays = math.Max(0, float64(v.RetentionDays)-span)
+	}
+	return v
+}
+
+// applyPolicy fills the retention of a table that TimescaleDB runs through a policy: the days
+// follow the saved retention, else the live policy, and the table is active only while the live
+// policy matches and its job runs.
+func (v *TableRetentionView) applyPolicy(t domain.RetentionTable, pol domain.RetentionPolicy, saved savedRetention) {
+	if pol.Exists {
+		ld := round2(days(pol.DropAfter))
+		v.LiveDays = &ld
+		v.LastRunAt = pol.LastSuccess
+	}
+	switch {
+	case saved.usable():
+		v.RetentionDays = saved.days
+	case pol.Exists:
+		v.RetentionDays = int(math.Round(days(pol.DropAfter)))
+	default:
+		v.RetentionDays = t.DefaultDays
+	}
+	switch {
+	case saved.invalid:
+		v.InactiveReason = invalidSavedReason(t, saved.days)
+	case !pol.Exists:
+		v.InactiveReason = "No TimescaleDB retention policy exists on this table (removed outside Wafio). Save a retention to create one."
+	case !pol.Scheduled:
+		v.InactiveReason = "The TimescaleDB retention job is paused."
+	case pol.LastStatus == "Failed":
+		v.InactiveReason = "The last run of the TimescaleDB retention job failed; check the database log."
+	case saved.isSaved && pol.DropAfter != time.Duration(saved.days)*24*time.Hour:
+		v.InactiveReason = fmt.Sprintf("The live policy (%g days) differs from the saved retention; it is re-applied within the hour.", round2(days(pol.DropAfter)))
+	default:
+		v.Active = true
+	}
+}
+
+// applyControlPlaneRetention fills the retention of a table that the control plane trims itself:
+// the days are the saved retention or the default, and the table is active unless the saved value
+// is invalid, the last run failed, or the first run is still held back.
+func (s *Storage) applyControlPlaneRetention(v *TableRetentionView, t domain.RetentionTable, saved savedRetention, now time.Time) {
+	v.RetentionDays = saved.orDefault(t.DefaultDays)
+	v.Active = true
+	s.state.Lock()
+	p, ran := s.passes[t.Name]
+	notBefore := s.notBefore
+	s.state.Unlock()
+	if ran {
+		at, n := p.At, p.Deleted
+		v.LastRunAt, v.LastRunDeleted = &at, &n
+	}
+	switch {
+	case saved.invalid:
+		v.Active = false
+		v.InactiveReason = invalidSavedReason(t, saved.days)
+	case ran && p.Failed:
+		v.Active = false
+		v.InactiveReason = "The last control-plane retention run failed; check the control-plane log."
+	case !ran && now.Before(notBefore):
+		v.Active = false
+		v.InactiveReason = fmt.Sprintf("Retention starts at %s UTC: the first control-plane run waits an hour after the upgrade, so the retention can be raised before anything is deleted.",
+			notBefore.UTC().Format("2006-01-02 15:04"))
+	}
+}
+
+// applyStorage fills what is read from the table itself: the chunks and compression of a
+// hypertable, or the oldest row of a plain table.
+func (v *TableRetentionView) applyStorage(st domain.TableStorageStats) {
 	if st.Hypertable {
 		n := len(st.Chunks)
 		v.ChunkCount = &n
@@ -408,16 +450,6 @@ func (s *Storage) tableView(t domain.RetentionTable, ts domain.TimescaleInfo, st
 		o := *st.OldestRow
 		v.OldestAt, v.OldestKind = &o, "row"
 	}
-
-	ingest, span := estimateIngest(st, now)
-	v.IngestBytesPerDay = ingest
-	switch {
-	case !v.Active || v.Mode == RetentionModeNone:
-		v.remainingDays = math.Inf(1)
-	default:
-		v.remainingDays = math.Max(0, float64(v.RetentionDays)-span)
-	}
-	return v
 }
 
 // estimateIngest estimates a hypertable's stored bytes per day from its

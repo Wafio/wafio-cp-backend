@@ -1,6 +1,6 @@
 package engine
 
-// Save-time validation for Custom Rules v2 — exported for the HTTP layer.
+// Save-time validation for Custom Rules v2: exported for the HTTP layer.
 // The engine itself never fails closed on a malformed rule (unknown fields,
 // operators and transforms are ignored at eval time); this module is what the
 // API handlers call BEFORE persisting a rule so bad payloads are rejected

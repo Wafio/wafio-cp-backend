@@ -22,8 +22,6 @@ type WAFRepo struct {
 	pool *pgxpool.Pool
 }
 
-// ── Models ────────────────────────────────────────────────────────────────
-
 type WAFBundleAppRow struct {
 	AppID       string
 	ListenHost  string
@@ -47,8 +45,6 @@ type WAFBundleAppRow struct {
 	// the bundle carries one only while its enabled is true.
 	Compression, StaticFiles, Cache []byte
 }
-
-// ── Assignment ────────────────────────────────────────────────────────────
 
 // AssignApp binds an app to a WAF agent. Enforces one enabled assignment
 // per app via the uq_waf_agent_apps_enabled partial unique index. The app row and the bundle of the
@@ -261,8 +257,6 @@ func (r *WAFRepo) BumpBundleForApp(ctx context.Context, appID string) error {
 	return rows.Err()
 }
 
-// ── Per-app config ────────────────────────────────────────────────────────
-
 // AppConfig is the per-application WAF configuration (migration 000023).
 type AppConfig struct {
 	AppID       string
@@ -302,8 +296,6 @@ func (r *WAFRepo) UpsertAppConfig(ctx context.Context, appID string, rulesJSON [
 	return r.BumpBundleForApp(ctx, appID)
 }
 
-// ── Bundle generation ─────────────────────────────────────────────────────
-
 func (r *WAFRepo) bumpBundleGeneration(ctx context.Context, agentID string) error {
 	_, err := r.pool.Exec(ctx, `
 		INSERT INTO waf_agent_bundles (agent_id, generation, updated_at)
@@ -329,8 +321,6 @@ func (r *WAFRepo) GetBundleGeneration(ctx context.Context, agentID string) (int6
 func (r *WAFRepo) BumpBundleGeneration(ctx context.Context, agentID string) error {
 	return r.bumpBundleGeneration(ctx, agentID)
 }
-
-// ── Decisions ingest ──────────────────────────────────────────────────────
 
 type WAFDecision struct {
 	ProjectID      string
@@ -466,7 +456,7 @@ func ForeignAppDecisionsRejected() int64 { return foreignAppDecisions.Load() }
 
 // dropForeignAppDecisions removes every decision whose app_id names an app
 // outside the decision's project (the reporting agent's, set by the ingest
-// path from the authenticated credential — never by the agent), including an
+// path from the authenticated credential; never by the agent), including an
 // app that does not exist. An agent or host key of project A that knows an
 // app UUID of project B could otherwise write rows into B's app widgets,
 // which filter on app_id. A non-UUID app_id is stored as NULL by
@@ -574,7 +564,7 @@ func dropGoneAgentDecisions(ctx context.Context, q dbtx, rows []WAFDecision) ([]
 	return kept, nil
 }
 
-// looksLikeUUID is a cheap syntactic check — good enough to keep bad payloads
+// looksLikeUUID is a cheap syntactic check: good enough to keep bad payloads
 // from the agent from breaking a COPY batch. The full pgx UUID parser will
 // still run and reject anything that sneaks past this.
 func looksLikeUUID(s string) bool {
@@ -595,8 +585,6 @@ func looksLikeUUID(s string) bool {
 	}
 	return true
 }
-
-// ── Read models for UI ─────────────────────────────────────────────────────
 
 type WAFDecisionRow struct {
 	ID             int64             `json:"id"`
@@ -686,7 +674,7 @@ type AppWAFSummary struct {
 	SemanticTriggers int64   `json:"semantic_triggers"`
 	OtherTriggers    int64   `json:"other_triggers"`
 	// WebSocket breakdown (derived from waf_decisions
-	// SQL — method = 'WEBSOCKET' OR match_source LIKE 'ws:%'; no new
+	// SQL, method = 'WEBSOCKET' OR match_source LIKE 'ws:%'; no new
 	// telemetry streams). Active connections are NOT derivable from
 	// waf_decisions and are intentionally omitted.
 	WSMessagesBlocked   int64 `json:"ws_messages_blocked"`
@@ -721,8 +709,6 @@ func (r *WAFRepo) SummarizeApp(ctx context.Context, projectID, appID string, sin
 	s.Window = fmt.Sprintf("%dm", sinceMinutes)
 	return s, nil
 }
-
-// ── App-scoped aggregates (used by the per-app Overview dashboard) ───────
 
 // TimelineForApp returns request/block buckets over time for a single app. The window and the
 // buckets are on recorded_at, as the rollups are. Minute rows make a bucket of whole minutes: the
@@ -789,8 +775,6 @@ func (r *WAFRepo) GetAppConfigForProject(ctx context.Context, projectID, appID s
 	return &c, nil
 }
 
-// ── Project-scoped aggregates (used by the Overview dashboard) ────────────
-//
 // All queries below attribute decisions to a project by joining
 // `waf_decisions.agent_id` → `agents.project_id` (agents includes both eBPF
 // and WAF rows keyed by `kind`). This covers both
@@ -1075,7 +1059,7 @@ func (r *WAFRepo) ListDecisionsForProject(ctx context.Context, projectID, action
 
 // recentActionFilter maps the ?action filter of the recent-decisions list
 // (agent vocabulary) onto the stored actions it selects. "log" also selects
-// "monitor" (a block downgraded by monitor mode) — both are LOG verdicts —
+// "monitor" (a block downgraded by monitor mode), both are LOG verdicts,
 // while "monitor" stays exact so a caller can still single those rows out.
 func recentActionFilter(action string) []string {
 	if action == "log" {
@@ -1084,8 +1068,6 @@ func recentActionFilter(action string) []string {
 	return []string{action}
 }
 
-// ── Legacy dashboard adapters (waf_decisions → dashboard package shapes) ──
-//
 // The /projects/:id/dashboard/* endpoints aggregate directly from `waf_decisions`.
 // These methods provide those aggregates in the shapes the dashboard package consumes.
 
@@ -1203,7 +1185,7 @@ type dashboardSummaryExp struct {
 
 // DecisionsByCategory returns top attack categories (UNNEST'd) in the window.
 // Every verdict other than allow counts: block, log, monitor (a block
-// downgraded by monitor mode) and challenge — a challenged request carrying
+// downgraded by monitor mode) and challenge; a challenged request carrying
 // categories was a detection the client was asked to clear, not a pass.
 func (r *WAFRepo) DecisionsByCategory(
 	ctx context.Context, projectID string, fromTS, toTS int64, limit int,

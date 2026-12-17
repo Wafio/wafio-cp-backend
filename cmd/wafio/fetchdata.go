@@ -151,7 +151,7 @@ func runFetchData(_ *cobra.Command, _ []string) error {
 // controlPlaneMalwareKey returns the MalwareBazaar auth key the control plane
 // would use and where it came from: WAFIO_MALWARE_AUTH_KEY, else the key saved
 // in the dashboard (system_settings, decrypted with totp.enc_key, read with
-// the database settings of config.yaml). "" when none is available — no
+// the database settings of config.yaml). "" when none is available: no
 // config or database yet (a fresh install fetches before it writes the
 // config), or nothing saved. The key is never printed.
 func controlPlaneMalwareKey(ctx context.Context) (key, source string) {

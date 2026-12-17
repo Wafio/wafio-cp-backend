@@ -82,7 +82,7 @@ func TestPutConfigNormalisesDormantStoredState(t *testing.T) {
 	}
 }
 
-// trackedGeo: conntrack and geo filtering on — allow mode in force.
+// trackedGeo: conntrack and geo filtering on, allow mode in force.
 func trackedGeo() *hostpolicy.FullConfigAPI {
 	return &hostpolicy.FullConfigAPI{Global: hostpolicy.GlobalConfigAPI{EnableConntrack: true, EnableGeoblock: true}}
 }

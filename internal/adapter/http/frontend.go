@@ -30,7 +30,7 @@ const (
 // staticAssetExt lists the extensions that mark a request as one for a file,
 // not for a client-side route. A missing file with one of these answers 404:
 // serving index.html as a script or stylesheet renders a blank page. The list
-// is closed on purpose — route parameters (host names, tokens) may contain
+// is closed on purpose, route parameters (host names, tokens) may contain
 // dots, so "has an extension" alone is not enough.
 var staticAssetExt = map[string]struct{}{
 	".js": {}, ".mjs": {}, ".cjs": {}, ".css": {}, ".map": {}, ".json": {},
@@ -94,7 +94,7 @@ var frontendIndexRescan = 10 * time.Second
 // reaches the static handlers, so a request never makes the control plane
 // stat or open a path the client chose: behind nginx `/%2e%2e/etc/shadow`
 // arrives as `/etc/shadow`, has no hidden segment, and used to be looked up
-// as <root>/etc/shadow — the same "control plane reads a credential path"
+// as <root>/etc/shadow; the same "control plane reads a credential path"
 // event as /.aws/credentials. The set is read at start; a miss on a path
 // under /_app/ or with an asset extension rescans root (at most once per
 // frontendIndexRescan), so a frontend copied in without a restart is served.

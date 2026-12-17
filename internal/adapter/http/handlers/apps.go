@@ -18,7 +18,7 @@ import (
 // response (404/400) was already written and the caller should just return.
 var errResponseSent = errors.New("response sent")
 
-// AppsHandler serves Application CRUD — a drastically slimmer model than the
+// AppsHandler serves Application CRUD: a drastically slimmer model than the
 // legacy PaaS deployer. An "application" is now a pure WAF target:
 // (name, host_header, upstream_url) + a WAF Key issued to authorise the
 // customer's self-hosted WAF agent to serve that target.
@@ -28,8 +28,6 @@ type AppsHandler struct {
 	// Bundles measures the bundle of an agent; nil when no agent can connect.
 	Bundles BundleSizer
 }
-
-// ── List ──────────────────────────────────────────────────────────────────
 
 // List returns the project's applications, paged with ?limit= (≤ 100;
 // omitted = up to 100) and ?offset=.
@@ -58,8 +56,6 @@ func (h *AppsHandler) List(c fiber.Ctx) error {
 	}
 	return c.JSON(fiber.Map{"apps": out, "total": len(apps), "limit": page.Limit, "offset": page.Offset})
 }
-
-// ── Create ────────────────────────────────────────────────────────────────
 
 // createAppBody is the JSON request for POST /projects/:id/apps.
 //
@@ -137,8 +133,6 @@ func (h *AppsHandler) Create(c fiber.Ctx) error {
 	return c.Status(fiber.StatusCreated).JSON(fiber.Map{"app": created})
 }
 
-// ── Get ───────────────────────────────────────────────────────────────────
-
 func (h *AppsHandler) Get(c fiber.Ctx) error {
 	app, err := h.ownerApp(c)
 	if err != nil {
@@ -147,8 +141,6 @@ func (h *AppsHandler) Get(c fiber.Ctx) error {
 	appForReader(c, app)
 	return c.JSON(fiber.Map{"app": app})
 }
-
-// ── Update ────────────────────────────────────────────────────────────────
 
 type updateAppBody struct {
 	Name        string `json:"name"         validate:"omitempty,min=2,max=64"`
@@ -242,8 +234,6 @@ func (h *AppsHandler) Update(c fiber.Ctx) error {
 	return c.JSON(fiber.Map{"app": fresh})
 }
 
-// ── Delete ────────────────────────────────────────────────────────────────
-
 func (h *AppsHandler) Delete(c fiber.Ctx) error {
 	userID := c.Locals(auth.UserIDKey).(string)
 	app, fErr := h.ownerApp(c)
@@ -269,8 +259,6 @@ func (h *AppsHandler) Delete(c fiber.Ctx) error {
 	})
 	return c.JSON(fiber.Map{"deleted": true})
 }
-
-// ── Helpers ──────────────────────────────────────────────────────────────
 
 func (h *AppsHandler) ownerApp(c fiber.Ctx) (*repository.App, error) {
 	projectID := c.Params("id")
