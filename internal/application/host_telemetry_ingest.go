@@ -1,9 +1,5 @@
 package application
 
-// HostTelemetryIngest stores the telemetry an eBPF host agent pushes, over
-// the agent gRPC stream or the legacy HTTP ingest route (moved from
-// internal/adapter/http/handlers/host_ingest.go).
-
 import (
 	"context"
 	"encoding/json"
@@ -21,8 +17,8 @@ import (
 // policy replays for the same agent.
 var resyncInFlight sync.Map // map[string]struct{}
 
-// HostTelemetryIngest writes one agent telemetry batch through the domain
-// ports. Every store field is required. Policies is the live agent gRPC
+// HostTelemetryIngest writes one agent telemetry batch, pushed over the agent gRPC stream or the
+// legacy HTTP ingest route, through the domain ports. Every store field is required. Policies is the live agent gRPC
 // server; nil makes the trace-policy resync log a warning instead.
 type HostTelemetryIngest struct {
 	Telemetry    domain.HostTelemetryStore

@@ -1,8 +1,5 @@
 package application
 
-// ProjectOverview computes the project Overview dashboard (moved from
-// WAFAgentHandler.computeOverview in internal/adapter/http/handlers).
-
 import (
 	"context"
 	"encoding/json"

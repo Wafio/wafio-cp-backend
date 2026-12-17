@@ -63,13 +63,9 @@ func ApplySecurityMiddleware(app *fiber.App, cfg *config.Config) {
 			// CSP whitelists exactly the external origins the dashboard uses:
 			//   - Google Fonts (fonts.googleapis.com / fonts.gstatic.com)
 			//   - Map tiles: OpenStreetMap + CARTO basemaps; Leaflet CSS (unpkg)
-			// The dashboard loads no analytics (Google Analytics removed
-			// 2026-10-16), so scripts and connections are same-origin only.
-			// 'unsafe-inline' is required for SvelteKit's hydration script/styles
-			// and the theme and chunk-reload bootstraps in app.html; external
-			// script origins are locked down, so injected third-party
-			// <script src> is blocked. Tighten to nonces if SvelteKit CSP nonce
-			// support is wired later.
+			// Scripts and connections are same-origin only. 'unsafe-inline' is required for
+			// SvelteKit's hydration script/styles and the bootstraps in app.html; external
+			// script origins stay locked down, so an injected third-party <script src> is blocked.
 			ContentSecurityPolicy: "default-src 'self'; " +
 				"script-src 'self' 'unsafe-inline'; " +
 				"style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://unpkg.com; " +

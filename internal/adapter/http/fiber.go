@@ -194,15 +194,8 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	app.Use(logger.New(accessLogConfig(nil)))
 	ApplySecurityMiddleware(app, cfg)
 
-	// The browser-driven setup wizard was removed. It ran unauthenticated, kept
-	// running after installation, and GET /api/setup/config returned the JWT
-	// signing secret and the database password to anyone who could reach the
-	// port. First-run bootstrap now happens on the host, through
-	// the control plane installer (install-controlplane.sh of wafio-release):
-	//
-	//	wafio migrate up
-	//	wafio admin create --email you@example.com --name "Your Name"
-	//
+	// There is no browser setup wizard: it ran unauthenticated and exposed the JWT secret and the
+	// database password. First-run bootstrap is `wafio migrate up` and `wafio admin create`.
 	// runServe refuses to start without a database, so repo is never nil here.
 
 	// Persistent DB-backed lockout survives restarts.
@@ -266,15 +259,12 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	app.Post("/api/auth/forgot-password", rateForgotByIP, recoveryH.ForgotPassword)
 	app.Post("/api/auth/reset-password", rateResetByIP, recoveryH.ResetPassword)
 
-	// Host-key enrollment: the host's
-	// installer sends a CSR with its host key and gets a client certificate
-	// bound to that host and one agent. Public (no JWT, not under
-	// RequireAgentKey, which accepts the previous key and creates agent
-	// rows); its own limiter counts failed requests per IP and stops them
-	// before the argon2id key check.
-	//
-	// Must not run rateAgentByIP and RequireAgentKey of the /api/internal/host
-	// group below (TestEnrollRouteNotBehindIngestGroup).
+	// Host-key enrollment: the host's installer sends a CSR with its host key and gets a client
+	// certificate bound to that host and one agent. Public (no JWT, and not under
+	// RequireAgentKey, which accepts the previous key and creates agent rows). Its own limiter
+	// counts failed requests per IP and stops them before the argon2id key check.
+	// It must not run behind rateAgentByIP and RequireAgentKey of the /api/internal/host group
+	// below (TestEnrollRouteNotBehindIngestGroup).
 	rateEnrollByIP := RateLimitEnrollByIP(cfg)
 	enrollment := &application.HostEnrollment{
 		Store:          repo.HostEnroll,
@@ -741,19 +731,10 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "Not found.", "code": "NOT_FOUND"})
 	})
 
-	// Static frontend (SPA, frontend.go). Unmatched routes return index.html
-	// so SvelteKit's client-side router handles a full page reload; a missing
-	// file (anything under /_app/, a known asset extension) is a 404.
-	//
-	// This used to read index.html on every request and splice a <script> into
-	// <head> that monkey-patched window.fetch, rewriting absolute
-	// http://localhost:<port> URLs to same-origin. That existed for bundles
-	// built with VITE_API_BASE_URL=http://localhost:9087. Current builds do not
-	// need it: getBase() in web/src/lib/api.ts returns '' in the browser, so
-	// requests are already same-origin, and the only localhost string left in
-	// the bundle is the server-side-render fallback. Serving the file untouched
-	// removes a per-request read, a per-request string rewrite, and one of the
-	// reasons 'unsafe-inline' is still in the script-src CSP directive.
+	// Static frontend (SPA, frontend.go). Unmatched routes return index.html so SvelteKit's
+	// client-side router handles a full page reload; a missing file (anything under /_app/, a
+	// known asset extension) is a 404. The file is served untouched: the bundle already calls
+	// the API same-origin, so no script is spliced into index.html.
 	frontendPath := cfg.Server.FrontendPath
 	if frontendPath == "" {
 		frontendPath = "frontend"

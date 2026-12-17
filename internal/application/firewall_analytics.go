@@ -1,9 +1,5 @@
 package application
 
-// FirewallAnalytics computes and caches the Firewall dashboard analytics and
-// keeps them warm (moved from HostPolicyHandler in
-// internal/adapter/http/handlers/host_firewall_analytics.go).
-
 import (
 	"context"
 	"encoding/json"
