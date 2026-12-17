@@ -1,0 +1,344 @@
+package handlers
+
+import (
+	"bytes"
+	"encoding/json"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/gofiber/fiber/v3"
+	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
+	"github.com/wafio/wafio-cp-backend/internal/agentserver"
+	"github.com/wafio/wafio-cp-backend/shared/hostpolicy"
+)
+
+// GetTraceStatus returns the latest trace status from status snapshot.
+//
+//	GET /api/ebpf/trace/status
+func (h *HostPolicyHandler) GetTraceStatus(c fiber.Ctx) error {
+	agentID, err := h.resolveAgentID(c)
+	if err != nil {
+		return err
+	}
+	requestLiveStatus(h.GRPCSrv, c.Params("id"), agentID)
+
+	// Compute agent liveness (same window as GetStatus).
+	const agentLivenessWindow = 90 * time.Second
+	agentOnline := false
+	agent, agentErr := h.Repo.EBPF.GetAgentByID(c.Context(), agentID)
+	if agentErr == nil && agent != nil && agent.LastSeen != nil {
+		agentOnline = time.Since(*agent.LastSeen) <= agentLivenessWindow
+	}
+	if !agentOnline {
+		if hostLastSeen, err := h.Repo.Host.GetAgentHostLastSeen(c.Context(), agentID); err == nil && hostLastSeen != nil {
+			if time.Since(*hostLastSeen) <= agentLivenessWindow {
+				agentOnline = true
+			}
+		}
+	}
+
+	payload, _, err := h.Repo.EBPF.LatestStatus(c.Context(), agentID)
+	if err != nil {
+		resp := fiber.Map{"running": false, "agent_online": agentOnline, "never_reported": true}
+		if agentErr == nil && agent != nil {
+			resp["agent_id"] = agent.ID
+			resp["agent_name"] = agent.Name
+			if agent.LastSeen != nil {
+				resp["agent_last_seen"] = agent.LastSeen
+			}
+		}
+		return c.JSON(resp)
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &m); err != nil {
+		return c.JSON(fiber.Map{"running": false, "agent_online": agentOnline})
+	}
+	if traceRaw, ok := m["trace"]; ok {
+		// Inject agent_online so the UI can render liveness without a separate call.
+		var traceMap map[string]interface{}
+		if json.Unmarshal(traceRaw, &traceMap) == nil {
+			traceMap["agent_online"] = agentOnline
+			if reader, ok := h.GRPCSrv.(interface {
+				HostBundleStatus(string, string) map[string]agentserver.HostBundleApplyStatus
+			}); ok && agent != nil {
+				traceMap["bundle_status"] = reader.HostBundleStatus(agentID, agent.ProjectID)
+				traceMap["ingestion"] = h.Repo.EBPF.IngestionStatus(agentID)
+			}
+			if agentErr == nil && agent != nil && agent.LastSeen != nil {
+				traceMap["agent_last_seen"] = agent.LastSeen
+			}
+			return c.JSON(traceMap)
+		}
+	}
+	return c.JSON(fiber.Map{"running": false, "agent_online": agentOnline})
+}
+
+// GetTraceEvents returns recent trace events. ?limit= defaults to 500 and is
+// capped at 1000.
+//
+//	GET /api/projects/:id/host/trace/events?agent_id=<uuid>&limit=500
+func (h *HostPolicyHandler) GetTraceEvents(c fiber.Ctx) error {
+	agentID, err := h.resolveAgentID(c)
+	if err != nil {
+		return err
+	}
+	limit := boundedLimit(c, 500)
+	sinceMinutes, _ := strconv.Atoi(c.Query("since_minutes", "0"))
+	minSeverityStr := strings.ToLower(c.Query("min_severity", ""))
+	minSeverity := severityNameToInt(minSeverityStr)
+
+	var events []repository.TraceEventRow
+	if sinceMinutes > 0 {
+		since := time.Now().Add(-time.Duration(sinceMinutes) * time.Minute)
+		// Pass minSeverity so DB filters in-DB rather than over-fetching.
+		events, err = h.Repo.EBPF.RecentTraceEventsSince(c.Context(), agentID, since, limit, minSeverity)
+	} else {
+		// No time window — fetch more rows so in-memory severity filter has candidates.
+		fetchLimit := limit
+		if minSeverity > 0 {
+			fetchLimit = limit * 10
+			if fetchLimit > 5000 {
+				fetchLimit = 5000
+			}
+		}
+		events, err = h.Repo.EBPF.RecentTraceEvents(c.Context(), agentID, fetchLimit)
+	}
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
+	}
+	if events == nil {
+		events = []repository.TraceEventRow{}
+	}
+
+	// For non-sinceMinutes path only: apply in-memory severity filter and cap.
+	if sinceMinutes == 0 && minSeverity > 0 {
+		filtered := events[:0]
+		for _, e := range events {
+			if e.Severity >= minSeverity {
+				filtered = append(filtered, e)
+				if len(filtered) >= limit {
+					break
+				}
+			}
+		}
+		events = filtered
+	} else if len(events) > limit {
+		events = events[:limit]
+	}
+
+	return c.JSON(events)
+}
+
+// GetTraceEventsByCategory returns trace events filtered by category.
+// ?limit= defaults to 500 and is capped at 1000.
+//
+//	GET /api/projects/:id/host/trace/events/:category?agent_id=<uuid>&limit=500
+func (h *HostPolicyHandler) GetTraceEventsByCategory(c fiber.Ctx) error {
+	agentID, err := h.resolveAgentID(c)
+	if err != nil {
+		return err
+	}
+	category := c.Params("category")
+	limit := boundedLimit(c, 500)
+	events, err := h.Repo.EBPF.RecentTraceEventsByCategory(c.Context(), agentID, category, limit)
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
+	}
+	if events == nil {
+		events = []repository.TraceEventRow{}
+	}
+	return c.JSON(events)
+}
+
+// GetTraceStats returns latest trace stats.
+//
+//	GET /api/ebpf/trace/stats?agent_id=<uuid>
+func (h *HostPolicyHandler) GetTraceStats(c fiber.Ctx) error {
+	agentID, err := h.resolveAgentID(c)
+	if err != nil {
+		return err
+	}
+	requestLiveStatus(h.GRPCSrv, c.Params("id"), agentID)
+	payload, _, err := h.Repo.EBPF.LatestTraceStats(c.Context(), agentID)
+	if err != nil {
+		return c.JSON(fiber.Map{})
+	}
+	return sendStoredJSONObject(c, payload)
+}
+
+// sendStoredJSONObject answers a JSON object an agent reported and the
+// control plane stored as is. An agent that never reported has no row value
+// (NULL, a nil payload without an error), which used to go out as an empty
+// body with a JSON content type; it and a stored JSON null answer {}.
+func sendStoredJSONObject(c fiber.Ctx, payload []byte) error {
+	trimmed := bytes.TrimSpace(payload)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return c.JSON(fiber.Map{})
+	}
+	c.Set("Content-Type", "application/json")
+	return c.Send(payload)
+}
+
+// GetTraceConfig returns the trace config from the desired state.
+// Falls back to sensible defaults if never configured.
+//
+//	GET /api/ebpf/trace/config
+func (h *HostPolicyHandler) GetTraceConfig(c fiber.Ctx) error {
+	agentID, err := h.resolveAgentID(c)
+	if err != nil {
+		return err
+	}
+	s, stateErr := h.readState(c.Context(), agentID)
+	if stateErr != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "desired state unavailable", "code": "STATE_UNAVAILABLE"})
+	}
+	if s.TraceConfig != nil {
+		return c.JSON(s.TraceConfig)
+	}
+	return c.JSON(fiber.Map{
+		"enabled":      true,
+		"filter_self":  true,
+		"min_severity": "info",
+		"event_types":  []string{},
+	})
+}
+
+// PutTraceConfig updates the trace config in the desired state and pushes to agent.
+//
+//	PUT /api/ebpf/trace/config
+func (h *HostPolicyHandler) PutTraceConfig(c fiber.Ctx) error {
+	agentID, projectID, err := h.resolveAgentAndProject(c)
+	if err != nil {
+		return err
+	}
+	var cfg hostpolicy.TraceConfigAPI
+	if err := json.Unmarshal(c.Body(), &cfg); err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid trace config body", "code": "BAD_REQUEST"})
+	}
+	s, stateErr := h.readState(c.Context(), agentID)
+	if stateErr != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "desired state unavailable", "code": "STATE_UNAVAILABLE"})
+	}
+	if err := hostpolicy.ValidateTraceConfig(cfg); err != nil {
+		return invalidInput(c, "BAD_REQUEST", err)
+	}
+	s.TraceConfig = &cfg
+	if _, err := h.writeState(c.Context(), agentID, projectID, s); err != nil {
+		return desiredStateWriteError(c, err)
+	}
+	tcUserID, _ := c.Locals("user_id").(string)
+	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
+		ProjectID: projectID, ActorUserID: tcUserID,
+		Action: repository.AuditTraceConfigUpdated, TargetType: "agent", TargetID: agentID,
+		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
+		MetadataJSON: map[string]any{"config": cfg},
+	})
+	return c.JSON(cfg)
+}
+
+// GetEnforcementLog returns recent enforcement log entries. ?limit= defaults
+// to 500 and is capped at 1000.
+//
+//	GET /api/projects/:id/host/trace/enforcement?agent_id=<uuid>&limit=500
+func (h *HostPolicyHandler) GetEnforcementLog(c fiber.Ctx) error {
+	agentID, err := h.resolveAgentID(c)
+	if err != nil {
+		return err
+	}
+	limit := boundedLimit(c, 500)
+	sinceMinutes, _ := strconv.Atoi(c.Query("since_minutes", "0"))
+
+	var entries []repository.EnforcementLogRow
+	if sinceMinutes > 0 {
+		since := time.Now().Add(-time.Duration(sinceMinutes) * time.Minute)
+		entries, err = h.Repo.EBPF.RecentEnforcementLogSince(c.Context(), agentID, since, limit)
+	} else {
+		entries, err = h.Repo.EBPF.RecentEnforcementLog(c.Context(), agentID, limit)
+	}
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
+	}
+	if entries == nil {
+		entries = []repository.EnforcementLogRow{}
+	}
+	return c.JSON(entries)
+}
+
+// GetTraceTypes returns the static list of all trace event types.
+//
+//	GET /api/ebpf/trace/types
+func (h *HostPolicyHandler) GetTraceTypes(c fiber.Ctx) error {
+	type eventTypeInfo struct {
+		ID          uint32 `json:"id"`
+		Name        string `json:"name"`
+		Category    string `json:"category"`
+		Description string `json:"description"`
+	}
+	var types []eventTypeInfo
+	for id := uint32(1); id <= hostpolicy.TraceEventMax; id++ {
+		info := hostpolicy.TraceEventTypes[id]
+		var catParts []string
+		if info.Category&hostpolicy.CatProcess != 0 {
+			catParts = append(catParts, "process")
+		}
+		if info.Category&hostpolicy.CatFile != 0 {
+			catParts = append(catParts, "file")
+		}
+		if info.Category&hostpolicy.CatNetwork != 0 {
+			catParts = append(catParts, "network")
+		}
+		if info.Category&hostpolicy.CatSecurity != 0 {
+			catParts = append(catParts, "security")
+		}
+		if info.Category&hostpolicy.CatContainer != 0 {
+			catParts = append(catParts, "container")
+		}
+		cat := "unknown"
+		if len(catParts) > 0 {
+			cat = catParts[0]
+			for i := 1; i < len(catParts); i++ {
+				cat += "," + catParts[i]
+			}
+		}
+		types = append(types, eventTypeInfo{
+			ID:          id,
+			Name:        info.Name,
+			Category:    cat,
+			Description: info.Description,
+		})
+	}
+	return c.JSON(types)
+}
+
+// ClearEnforcementLog deletes all stored enforcement log entries of the
+// agent.
+//
+// Only the stored rows are cleared: agents have no HTTP callback (migration
+// 000031), so an agent may still send entries it buffered before the clear;
+// cleared_at lets the dashboard hide those.
+//
+//	DELETE /api/ebpf/trace/enforcement-log
+func (h *HostPolicyHandler) ClearEnforcementLog(c fiber.Ctx) error {
+	agentID, projectID, err := h.resolveAgentAndProject(c)
+	if err != nil {
+		return err
+	}
+
+	// Take the clear time before deleting, so the dashboard can hide
+	// entries that arrive late.
+	clearedAt := time.Now().UTC()
+
+	// Delete + VACUUM the DB rows.
+	if err := h.Repo.EBPF.ClearEnforcementLog(c.Context(), agentID); err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
+	}
+	clearUserID, _ := c.Locals("user_id").(string)
+	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
+		ProjectID: projectID, ActorUserID: clearUserID,
+		Action: repository.AuditFirewallLogCleared, TargetType: "agent", TargetID: agentID,
+		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
+		MetadataJSON: map[string]any{"cleared_at": clearedAt.Format(time.RFC3339)},
+	})
+	return c.JSON(fiber.Map{"status": "cleared", "cleared_at": clearedAt.Format(time.RFC3339Nano)})
+}
