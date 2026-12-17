@@ -90,8 +90,7 @@ func (s *ProjectOverview) Compute(projectID, hostID, wafAgentID string, minutes,
 		{"host-trace-stats", q.hostTraceStats},
 		{"host-trace-events+hosts", q.hostTraceEventsAndHosts},
 	} {
-		wg.Add(1)
-		q.goTimed(&wg, w.name, func() { w.run(ctx) })
+		wg.Go(func() { q.timed(w.name, func() { w.run(ctx) }) })
 	}
 	wg.Wait()
 	return &q.res, nil
@@ -170,16 +169,13 @@ func (q *overviewQuery) status(key string, err error, empty bool) {
 	q.mu.Unlock()
 }
 
-// goTimed launches fn in a goroutine and logs if it exceeds 200ms.
-func (q *overviewQuery) goTimed(wg *sync.WaitGroup, name string, fn func()) {
-	go func() {
-		defer wg.Done()
-		t0 := time.Now()
-		fn()
-		if elapsed := time.Since(t0); elapsed > 200*time.Millisecond {
-			log.Printf("[overview-timing] %s took %s (minutes=%d)", name, elapsed.Round(time.Millisecond), q.minutes)
-		}
-	}()
+// timed runs fn and logs if it exceeds 200ms.
+func (q *overviewQuery) timed(name string, fn func()) {
+	t0 := time.Now()
+	fn()
+	if elapsed := time.Since(t0); elapsed > 200*time.Millisecond {
+		log.Printf("[overview-timing] %s took %s (minutes=%d)", name, elapsed.Round(time.Millisecond), q.minutes)
+	}
 }
 
 // wafSummary reads the current and previous window; both queries share fixed window boundaries.
