@@ -44,6 +44,22 @@ func (f *tlsDB) edgeFlags(agentID string) [4]*bool {
 	return out
 }
 
+// pathUpstreamsFlag is what the agent said in Hello about paths with their own backend.
+func (f *tlsDB) pathUpstreamsFlag(agentID string) string {
+	f.t.Helper()
+	var v *bool
+	if err := f.repo.DB.QueryRow(context.Background(), `SELECT path_upstreams FROM agents WHERE id = $1`, agentID).Scan(&v); err != nil {
+		f.t.Fatal(err)
+	}
+	switch {
+	case v == nil:
+		return "null"
+	case *v:
+		return "true"
+	}
+	return "false"
+}
+
 func flags(v [4]*bool) string {
 	var parts []string
 	for _, p := range v {
@@ -123,12 +139,12 @@ func TestDBHelloStoresTheEdgeFeaturesAndTheBundleCarriesTheParts(t *testing.T) {
 	}
 	f.exec(`UPDATE apps SET proxy_config = '{"strip_path_prefix":"/shop"}' WHERE id = $1`, app)
 
-	if got := flags(f.edgeFlags(a.id)); got != "null,null,null,null" {
-		t.Fatalf("flags before the agent connects: %s", got)
+	if got := flags(f.edgeFlags(a.id)); got != "null,null,null,null" || f.pathUpstreamsFlag(a.id) != "null" {
+		t.Fatalf("flags before the agent connects: %s, paths %s", got, f.pathUpstreamsFlag(a.id))
 	}
 	ds := f.connect(a.cert, a.name, engine.FeatureTLSCertificates, engine.FeatureEdgeRedirects, engine.FeatureEdgeCompression, engine.FeatureEdgeStaticFiles, engine.FeatureEdgeCache)
-	if got := flags(f.edgeFlags(a.id)); got != "true,true,true,true" {
-		t.Fatalf("flags after Hello with all four: %s", got)
+	if got := flags(f.edgeFlags(a.id)); got != "true,true,true,true" || f.pathUpstreamsFlag(a.id) != "false" {
+		t.Fatalf("flags after Hello with all four: %s, paths %s", got, f.pathUpstreamsFlag(a.id))
 	}
 	var bundle struct {
 		Apps []map[string]any `json:"apps"`
@@ -170,6 +186,14 @@ func TestDBHelloStoresTheEdgeFeaturesAndTheBundleCarriesTheParts(t *testing.T) {
 	f.connect(a.cert, a.name, engine.FeatureScriptRules)
 	if got := flags(f.edgeFlags(a.id)); got != "false,false,false,false" {
 		t.Fatalf("flags after a Hello with none of them: %s", got)
+	}
+	f.connect(a.cert, a.name, engine.FeaturePathUpstreams)
+	if got := f.pathUpstreamsFlag(a.id); got != "true" {
+		t.Fatalf("paths after a Hello with path_upstreams: %s", got)
+	}
+	f.connect(a.cert, a.name, engine.FeatureEdgeCache)
+	if got := f.pathUpstreamsFlag(a.id); got != "false" {
+		t.Fatalf("paths after a Hello without it: %s", got)
 	}
 }
 

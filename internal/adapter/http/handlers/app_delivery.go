@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -44,10 +45,11 @@ const (
 
 // edgePartLabels name the parts in the sentences of the API.
 var edgePartLabels = map[string]string{
-	repository.EdgeRedirects:   "the main host name or path prefix",
-	repository.EdgeCompression: "compression",
-	repository.EdgeStaticFiles: "files from a folder",
-	repository.EdgeCache:       "the cache",
+	repository.EdgeRedirects:     "the main host name or path prefix",
+	repository.EdgeCompression:   "compression",
+	repository.EdgeStaticFiles:   "files from a folder",
+	repository.EdgeCache:         "the cache",
+	repository.EdgePathUpstreams: "backends by path",
 }
 
 func joinLabels(parts []string) string {
@@ -418,21 +420,39 @@ func stripPrefixOf(raw json.RawMessage) string {
 	return pc.StripPathPrefix
 }
 
-// requireRedirectsForPrefix refuses a proxy_config that sets a path prefix that is new, when the
-// agent that serves the application reported that it does not apply one (*repository.AgentTooOldError).
-// A prefix that is empty, or the stored one again, always passes, so an application whose agent is
-// older keeps saving. stored is the proxy_config now, patch the one the request carries.
-func requireRedirectsForPrefix(ctx context.Context, repo *repository.Repository, projectID, appID string, stored, patch json.RawMessage) error {
-	next := stripPrefixOf(patch)
-	if next == "" || next == stripPrefixOf(stored) {
+// pathUpstreamsOf reads proxy_config.path_upstreams, nil when there is none or the object does not parse.
+func pathUpstreamsOf(raw json.RawMessage) []domain.PathUpstream {
+	pc, err := domain.ParseProxyConfig(raw)
+	if err != nil {
+		return nil
+	}
+	return pc.PathUpstreams
+}
+
+// requireAgentParts refuses a proxy_config that sets a path prefix or a list of paths with their own
+// backend that is new, when the agent that serves the application reported that it does not apply it
+// (*repository.AgentTooOldError, naming the part). A prefix or list that is empty, or the stored one
+// again, always passes, so an application whose agent is older keeps saving. stored is the
+// proxy_config now, patch the one the request carries.
+func requireAgentParts(ctx context.Context, repo *repository.Repository, projectID, appID string, stored, patch json.RawMessage) error {
+	var parts []string
+	if next := stripPrefixOf(patch); next != "" && next != stripPrefixOf(stored) {
+		parts = append(parts, repository.EdgeRedirects)
+	}
+	if next := pathUpstreamsOf(patch); len(next) > 0 && !slices.Equal(next, pathUpstreamsOf(stored)) {
+		parts = append(parts, repository.EdgePathUpstreams)
+	}
+	if len(parts) == 0 {
 		return nil
 	}
 	agent, err := repo.Edge.AppEdgeAgent(ctx, projectID, appID)
 	if err != nil || agent == nil {
 		return err
 	}
-	if agent.Lacks(repository.EdgeRedirects) {
-		return &repository.AgentTooOldError{Feature: repository.EdgeRedirects, Agent: agent.Name}
+	for _, part := range parts {
+		if agent.Lacks(part) {
+			return &repository.AgentTooOldError{Feature: part, Agent: agent.Name}
+		}
 	}
 	return nil
 }

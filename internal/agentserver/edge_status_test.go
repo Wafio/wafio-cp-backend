@@ -23,7 +23,7 @@ const (
 // fakeEdgeStore stands in for the edge repository and records what it was asked.
 type fakeEdgeStore struct {
 	mu        sync.Mutex
-	features  [][4]bool
+	features  [][5]bool
 	reports   []repository.EdgeStatusReport
 	upsertErr error
 	// pending is what PendingCachePurges returns for the project and agent of the test stream.
@@ -34,10 +34,10 @@ type fakeEdgeStore struct {
 
 type finishedPurge struct{ id, state, code string }
 
-func (f *fakeEdgeStore) UpdateEdgeFeatures(_ context.Context, projectID, agentID string, redirects, compression, staticFiles, cache bool) error {
+func (f *fakeEdgeStore) UpdateEdgeFeatures(_ context.Context, projectID, agentID string, redirects, compression, staticFiles, cache, pathUpstreams bool) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.features = append(f.features, [4]bool{redirects, compression, staticFiles, cache})
+	f.features = append(f.features, [5]bool{redirects, compression, staticFiles, cache, pathUpstreams})
 	return nil
 }
 
@@ -283,12 +283,14 @@ func TestStoreEdgeFeatures(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		features []string
-		want     [4]bool
+		want     [5]bool
 	}{
-		{"an agent that sends none", []string{engine.FeatureScriptRules, engine.FeatureTLSCertificates}, [4]bool{}},
-		{"all four", allEdgeFeatures(), [4]bool{true, true, true, true}},
-		{"the cache alone", []string{engine.FeatureEdgeCache}, [4]bool{false, false, false, true}},
-		{"no list at all", nil, [4]bool{}},
+		{"an agent that sends none", []string{engine.FeatureScriptRules, engine.FeatureTLSCertificates}, [5]bool{}},
+		{"all four", allEdgeFeatures(), [5]bool{true, true, true, true, false}},
+		{"the cache alone", []string{engine.FeatureEdgeCache}, [5]bool{false, false, false, true, false}},
+		{"paths with their own backend alone", []string{engine.FeaturePathUpstreams}, [5]bool{false, false, false, false, true}},
+		{"a current agent", append(allEdgeFeatures(), engine.FeaturePathUpstreams), [5]bool{true, true, true, true, true}},
+		{"no list at all", nil, [5]bool{}},
 	} {
 		s, store, _ := edgeServer()
 		s.storeEdgeFeatures(e2eProject, e2eAgentID, tc.features)

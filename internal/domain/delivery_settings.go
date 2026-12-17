@@ -2,6 +2,8 @@ package domain
 
 import (
 	"fmt"
+	"net/netip"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -48,6 +50,11 @@ const (
 	CacheActionBypass = "bypass"
 
 	StripPathPrefixMaxBytes = 256
+
+	PathUpstreamsMax            = 32
+	PathUpstreamURLMaxBytes     = 512
+	PathUpstreamDocRootMaxBytes = 512
+	PathUpstreamIndexMaxBytes   = 128
 )
 
 // DeliveryFieldError is a rejected field of a delivery object. Field is the JSON key, with the
@@ -80,6 +87,14 @@ const (
 	msgRuleAction        = `Choose "Keep for a time" or "Never keep".`
 	msgCanonicalHost     = "Choose one of the host names above."
 	msgStripPathPrefix   = "Enter a path that starts with /, such as /shop, without spaces, ?, #, % or . and .. parts, up to 256 characters."
+
+	msgPathUpstreamsMax    = "Up to 32 paths."
+	msgPathUpstreamOnce    = "Each path can be used once."
+	msgPathUpstreamURL     = "Enter http://host:port, https://host:port, unix:/path/to.sock, http://unix:/path/to.sock: or, for FastCGI, fcgi://host:port or fcgi:unix:/path/to.sock. No user name, path, ? or #, up to 512 characters."
+	msgPathUpstreamWS      = "Write http:// or https:// for a WebSocket backend. The upgrade works on it."
+	msgPathUpstreamPort    = "Enter a port from 1 to 65535."
+	msgPathUpstreamDocRoot = "Enter a full path that starts with /, such as /srv/blog, up to 512 characters, without control characters."
+	msgPathUpstreamIndex   = "Enter a file name such as index.php, up to 128 characters, without a leading /, spaces, ?, #, % or . and .. parts."
 )
 
 // fillInt sets *v to def when the value was left out.
@@ -392,6 +407,151 @@ func CheckStripPathPrefix(p string) string {
 		}
 	}
 	return ""
+}
+
+// CheckPathUpstreams returns the first refused field of proxy_config.path_upstreams, or nil. The
+// field is named with its position, path_upstreams[1].upstream_url; a list that is too long is
+// refused as path_upstreams, and a path used twice at the later entry. nil and an empty list are no
+// list. The path follows the rule of CheckStripPathPrefix and may not be empty.
+func CheckPathUpstreams(list []PathUpstream) *DeliveryFieldError {
+	if len(list) > PathUpstreamsMax {
+		return &DeliveryFieldError{Field: "path_upstreams", Msg: msgPathUpstreamsMax}
+	}
+	seen := make(map[string]bool, len(list))
+	for i, e := range list {
+		bad := func(key, msg string) *DeliveryFieldError {
+			return &DeliveryFieldError{Field: fmt.Sprintf("path_upstreams[%d].%s", i, key), Msg: msg}
+		}
+		switch {
+		case e.Path == "" || CheckStripPathPrefix(e.Path) != "":
+			return bad("path", msgStripPathPrefix)
+		case seen[e.Path]:
+			return bad("path", msgPathUpstreamOnce)
+		}
+		seen[e.Path] = true
+		if msg := checkPathUpstreamURL(e.UpstreamURL); msg != "" {
+			return bad("upstream_url", msg)
+		}
+		if e.FCGIDocRoot != "" && (e.FCGIDocRoot[0] != '/' || len(e.FCGIDocRoot) > PathUpstreamDocRootMaxBytes || hasControl(e.FCGIDocRoot)) {
+			return bad("fcgi_doc_root", msgPathUpstreamDocRoot)
+		}
+		if e.FCGIIndex != "" && (len(e.FCGIIndex) > PathUpstreamIndexMaxBytes || CheckStripPathPrefix("/"+e.FCGIIndex) != "") {
+			return bad("fcgi_index", msgPathUpstreamIndex)
+		}
+	}
+	return nil
+}
+
+// hasControl says whether s holds an ASCII control character.
+func hasControl(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < ' ' || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+// checkPathUpstreamURL returns why u is not a backend of a path, or "". The forms: unix:/socket,
+// http://unix:/socket:, fcgi:unix:/socket, and http://, https:// or fcgi:// with a host and an
+// optional port 1 to 65535, with no user name and no path but /. The scheme is in lower case.
+func checkPathUpstreamURL(u string) string {
+	if len(u) > PathUpstreamURLMaxBytes {
+		return msgPathUpstreamURL
+	}
+	for i := 0; i < len(u); i++ {
+		if c := u[i]; c <= ' ' || c > '~' || c == '?' || c == '#' {
+			return msgPathUpstreamURL
+		}
+	}
+	if l := strings.ToLower(u); strings.HasPrefix(l, "ws://") || strings.HasPrefix(l, "wss://") {
+		return msgPathUpstreamWS
+	}
+	for _, p := range []string{"unix:", "fcgi:unix:"} {
+		if sock, ok := strings.CutPrefix(u, p); ok {
+			if sock == "" || sock[0] != '/' {
+				return msgPathUpstreamURL
+			}
+			return ""
+		}
+	}
+	// http://unix:/socket: names a socket. Any other host called unix followed by a colon is refused by checkHostPort.
+	if sock, ok := strings.CutPrefix(u, "http://unix:/"); ok {
+		if !strings.HasSuffix(sock, ":") {
+			return msgPathUpstreamURL
+		}
+		return ""
+	}
+	for _, scheme := range []string{"http://", "https://", "fcgi://"} {
+		if auth, ok := strings.CutPrefix(u, scheme); ok {
+			return checkHostPort(auth)
+		}
+	}
+	return msgPathUpstreamURL
+}
+
+// checkHostPort checks the part of an address after the scheme: host or [IPv6], then :port, then
+// nothing or a single /. A host is A-Z a-z 0-9 . - _, or an IPv6 address in brackets without a zone,
+// as the agent reads it. The host unix with a colon after it is refused: the agent reads it as the
+// start of a socket path.
+func checkHostPort(auth string) string {
+	if i := strings.IndexByte(auth, '/'); i >= 0 {
+		if auth[i:] != "/" {
+			return msgPathUpstreamURL
+		}
+		auth = auth[:i]
+	}
+	if strings.Contains(auth, "@") {
+		return msgPathUpstreamURL
+	}
+	host, port, hasPort, bracketed := auth, "", false, false
+	if strings.HasPrefix(auth, "[") {
+		end := strings.IndexByte(auth, ']')
+		if end < 0 {
+			return msgPathUpstreamURL
+		}
+		host, bracketed = auth[1:end], true
+		if rest := auth[end+1:]; rest != "" {
+			if rest[0] != ':' {
+				return msgPathUpstreamURL
+			}
+			port, hasPort = rest[1:], true
+		}
+	} else if i := strings.IndexByte(auth, ':'); i >= 0 {
+		host, port, hasPort = auth[:i], auth[i+1:], true
+	}
+	switch {
+	case !validPathUpstreamHost(host, bracketed), !bracketed && hasPort && strings.EqualFold(host, "unix"):
+		return msgPathUpstreamURL
+	case hasPort && !validPort(port):
+		return msgPathUpstreamPort
+	}
+	return ""
+}
+
+// validPathUpstreamHost says whether host, the text between the brackets when bracketed, is a host
+// name or an IPv4 address of A-Z a-z 0-9 . - _, or an IPv6 address.
+func validPathUpstreamHost(host string, bracketed bool) bool {
+	if bracketed {
+		a, err := netip.ParseAddr(host)
+		return err == nil && a.Is6() && a.Zone() == ""
+	}
+	if host == "" {
+		return false
+	}
+	for i := 0; i < len(host); i++ {
+		c := host[i]
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '.' && c != '-' && c != '_' {
+			return false
+		}
+	}
+	return true
+}
+
+// validPort says whether p is written as a port from 1 to 65535.
+func validPort(p string) bool {
+	n, err := strconv.Atoi(p)
+	return err == nil && len(p) <= 5 && p[0] != '+' && p[0] != '-' && n >= 1 && n <= 65535
 }
 
 // CheckCanonicalHost returns why host is not a valid main host name among hosts, or "". "" is no

@@ -8540,7 +8540,7 @@ paths:
                   created_at: '2026-10-01T09:30:00Z'
                   updated_at: '2026-10-02T11:00:00Z'
         '400':
-          description: 'Invalid body or value. Codes: VALIDATION_FAILED, INVALID_HOST, INVALID_UPSTREAM, INVALID_PROXY_CONFIG, INVALID_REFERENCE (and a message without code for an unparsable body).'
+          description: 'Invalid body or value. Codes: VALIDATION_FAILED, INVALID_HOST, INVALID_UPSTREAM, INVALID_PROXY_CONFIG (an entry of path_upstreams adds field), INVALID_REFERENCE (and a message without code for an unparsable body).'
           content:
             application/json:
               schema:
@@ -8564,7 +8564,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '409':
-          description: 'Name already used in the project (CONFLICT), listen address already used by another application on the same WAF agent (LISTEN_HOST_TAKEN), or the application is in maintenance mode and the change gives it a listen port and an upstream for the first time, which brings its maintenance page into the bundle of its WAF agent, and that bundle would be larger than the 4,193,280 bytes an agent accepts (MAINTENANCE_BUNDLE_TOO_LARGE), or the application is in gateway mode and the change gives it a listen port and an upstream for the first time, which brings its TLS entry (up to 100 hosts) into that bundle, and the bundle would be larger than an agent accepts (TLS_BUNDLE_TOO_LARGE), or a new listen address is used by an HTTPS or redirect listener of another application on the agent, or by the HTTPS listener of this one (LISTEN_CONFLICT; field is listen_port), or proxy_config sets a strip_path_prefix that is not empty and differs from the stored one while the WAF agent reported that it does not apply redirects (AGENT_TOO_OLD; the answer carries feature and agent). A save that sends the listen host and port the application already has is not checked again. Nothing is saved.'
+          description: 'Name already used in the project (CONFLICT), listen address already used by another application on the same WAF agent (LISTEN_HOST_TAKEN), or the application is in maintenance mode and the change gives it a listen port and an upstream for the first time, which brings its maintenance page into the bundle of its WAF agent, and that bundle would be larger than the 4,193,280 bytes an agent accepts (MAINTENANCE_BUNDLE_TOO_LARGE), or the application is in gateway mode and the change gives it a listen port and an upstream for the first time, which brings its TLS entry (up to 100 hosts) into that bundle, and the bundle would be larger than an agent accepts (TLS_BUNDLE_TOO_LARGE), or a new listen address is used by an HTTPS or redirect listener of another application on the agent, or by the HTTPS listener of this one (LISTEN_CONFLICT; field is listen_port), or proxy_config sets a strip_path_prefix that is not empty and differs from the stored one while the WAF agent reported that it does not apply redirects (AGENT_TOO_OLD; the answer carries feature and agent), or proxy_config sets a path_upstreams list that is not empty and differs from the stored one while the WAF agent reported that it lacks path_upstreams (AGENT_TOO_OLD, feature path_upstreams). A save that sends the listen host and port the application already has is not checked again. Nothing is saved.'
           content:
             application/json:
               schema:
@@ -16199,7 +16199,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '409':
-          description: 'Codes: CONFLICT (an application with this name exists in the project), LISTEN_HOST_TAKEN (another application on this agent uses the listen address), LISTEN_CONFLICT (the listen address is used by an HTTPS or redirect listener of another application on this agent; field is listen_port), FEATURE_UNSUPPORTED (proxy_config sets a strip_path_prefix and the agent reported that it does not apply redirects; the answer carries agent and parts). Nothing is created.'
+          description: 'Codes: CONFLICT (an application with this name exists in the project), LISTEN_HOST_TAKEN (another application on this agent uses the listen address), LISTEN_CONFLICT (the listen address is used by an HTTPS or redirect listener of another application on this agent; field is listen_port), FEATURE_UNSUPPORTED (proxy_config sets a strip_path_prefix and the agent reported that it does not apply redirects, or sets path_upstreams and the agent reported that it lacks path_upstreams; the answer carries agent and parts). Nothing is created.'
           content:
             application/json:
               schema:
@@ -16223,7 +16223,7 @@ paths:
         INVALID_PORT: listen_port is outside 1-65535 (required on create).
         INVALID_HOST: listen_host is not an IP address.
         INVALID_UPSTREAM: 'upstream is not an http(s) URL with a host, a unix: socket or an fcgi: address.'
-        INVALID_PROXY_CONFIG: proxy_config failed parsing or validation (ranges, header rules, host header mode, trusted_proxies entries).
+        INVALID_PROXY_CONFIG: proxy_config failed parsing or validation (ranges, header rules, host header mode, trusted_proxies entries, path_upstreams entries; for a path_upstreams entry the answer also carries field, such as path_upstreams[1].upstream_url).
   /api/projects/{id}/agents/{agentId}/routes/{appId}:
     put:
       operationId: WAFAgentHandler_UpdateAgentRoute
@@ -16314,7 +16314,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '409':
-          description: 'Codes: CONFLICT (name taken), LISTEN_HOST_TAKEN, MAINTENANCE_BUNDLE_TOO_LARGE (the application is in maintenance mode and the change gives it a listen port and an upstream for the first time, which brings its maintenance page into the bundle of the agent, and that bundle would be larger than the 4,193,280 bytes an agent accepts), TLS_BUNDLE_TOO_LARGE (the same for an application in gateway mode, whose TLS entry comes into the bundle), LISTEN_CONFLICT (the new listen address is used by an HTTPS or redirect listener of another application on the agent, or by the HTTPS listener of this one; field is listen_port), AGENT_TOO_OLD (proxy_config sets a strip_path_prefix that is not empty and differs from the stored one, and the agent reported that it does not apply redirects; the answer carries feature and agent). A save that sends the listen host and port the route already has is not checked again. Nothing is saved.'
+          description: 'Codes: CONFLICT (name taken), LISTEN_HOST_TAKEN, MAINTENANCE_BUNDLE_TOO_LARGE (the application is in maintenance mode and the change gives it a listen port and an upstream for the first time, which brings its maintenance page into the bundle of the agent, and that bundle would be larger than the 4,193,280 bytes an agent accepts), TLS_BUNDLE_TOO_LARGE (the same for an application in gateway mode, whose TLS entry comes into the bundle), LISTEN_CONFLICT (the new listen address is used by an HTTPS or redirect listener of another application on the agent, or by the HTTPS listener of this one; field is listen_port), AGENT_TOO_OLD (proxy_config sets a strip_path_prefix that is not empty and differs from the stored one, and the agent reported that it does not apply redirects, or sets a path_upstreams list that is not empty and differs from the stored one, and the agent reported that it lacks path_upstreams; the answer carries feature and agent). A save that sends the listen host and port the route already has is not checked again. Nothing is saved.'
           content:
             application/json:
               schema:
@@ -16337,7 +16337,7 @@ paths:
         INVALID_PORT: listen_port is outside 1-65535 (required on create).
         INVALID_HOST: listen_host is not an IP address.
         INVALID_UPSTREAM: 'upstream is not an http(s) URL with a host, a unix: socket or an fcgi: address.'
-        INVALID_PROXY_CONFIG: proxy_config failed parsing or validation (ranges, header rules, host header mode, trusted_proxies entries).
+        INVALID_PROXY_CONFIG: proxy_config failed parsing or validation (ranges, header rules, host header mode, trusted_proxies entries, path_upstreams entries; for a path_upstreams entry the answer also carries field, such as path_upstreams[1].upstream_url).
     delete:
       operationId: WAFAgentHandler_DeleteAgentRoute
       summary: Delete a route and its application
@@ -29908,6 +29908,43 @@ components:
           type: string
           maxLength: 256
           description: 'For an application that lives under a path. With /shop, a request for /shop/cart reaches the application as /cart. A path that is not /shop and does not continue it with / (/shopping is not under /shop) is answered 404 by the agent, a WebSocket handshake included, and never reaches the application. Empty or absent removes nothing. The agent still inspects and logs the full path. It is / and segments, with no empty, . or .. segment (so no trailing /), printable ASCII without space, ?, #, % or backslash, at most 256 bytes; anything else answers 400 INVALID_PROXY_CONFIG. A prefix that is not empty and differs from the stored one is refused with 409 AGENT_TOO_OLD when the WAF agent reported that it does not apply redirects (edge_redirects false); clearing it, and saving the stored one again, always pass. Links the application writes must include the prefix.'
+        path_upstreams:
+          type:
+            - array
+            - 'null'
+          maxItems: 32
+          description: 'Sends the requests under some paths to another backend, such as a WebSocket server, a Node or Python service or a PHP socket. Absent, null or empty means none; at most 32 entries (400 INVALID_PROXY_CONFIG, naming the entry and the key, for example path_upstreams[1].upstream_url). The list is passed to the agent as saved. A path covers itself and everything below it (/app covers /app/x, not /apple); the longest matching path wins, whatever the order. The WAF agent inspects the request first, under its public path, as for any request: rules, exceptions, events and rate limits. The backend gets the public path unless strip_path is true. strip_path_prefix is for the main backend only, and a path of this list may lie outside it. A WebSocket handshake works on a path whose backend is HTTP, also when the main backend is FastCGI. The static folder never answers for such a path. A list that is not empty and differs from the stored one is refused with 409 AGENT_TOO_OLD (feature path_upstreams) when the WAF agent reported that it lacks path_upstreams; clearing it, and saving the stored one again, always pass. Assigning an application that has a list to such an agent is refused with 409 FEATURE_UNSUPPORTED.'
+          items:
+            type: object
+            properties:
+              path:
+                type: string
+                maxLength: 256
+                description: 'Required. The rule of strip_path_prefix, and not empty: starts with /, no trailing /, no empty, . or .. segment, printable ASCII without space, ?, #, % or backslash, at most 256 bytes. A path may appear once (exact text).'
+              upstream_url:
+                type: string
+                maxLength: 512
+                description: 'Required. Printable ASCII without ? and #, at most 512 bytes, with its scheme in lower case, in one of these forms: unix:/path/to.sock; http://unix:/path/to.sock: (HTTP over a unix socket); fcgi:unix:/path/to.sock; fcgi://host[:port]; http://host[:port]; https://host[:port]. No user name or password, no path other than / on the host forms, a port from 1 to 65535. A host is one or more of A-Z a-z 0-9 . - _, or an IPv6 address in brackets without a zone, such as [::1]:3000; the host unix followed by a colon is refused, because http://unix: starts a socket path. ws:// and wss:// are refused: write http:// or https://, the upgrade works on it.'
+              strip_path:
+                type: boolean
+                description: 'Default false. When true the backend sees /users for /api/users.'
+              fcgi_doc_root:
+                type: string
+                maxLength: 512
+                description: 'Default empty. Empty or an absolute path with no control character. Read for a fcgi: backend only.'
+              fcgi_index:
+                type: string
+                maxLength: 128
+                description: 'Default empty, which means index.php. Empty or a relative path: with / in front it follows the rule of path. Read for a fcgi: backend only.'
+              fcgi_keep_conn:
+                type: boolean
+                description: 'Default false. Keeps the FastCGI connection open between requests, as fcgi_keep_conn of the application. Read for a fcgi: backend only.'
+            required:
+              - path
+              - upstream_url
+            example:
+              path: /app
+              upstream_url: http://127.0.0.1:8080
       additionalProperties: true
     ProxyWarning:
       type: object

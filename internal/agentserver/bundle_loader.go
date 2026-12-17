@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 	"github.com/wafio/wafio-cp-backend/internal/engine"
@@ -122,6 +123,16 @@ func (s *Server) BundleBytes(ctx context.Context, projectID, agentID string, edi
 	return sizer.BundleBytes(ctx, projectID, agentID, edit)
 }
 
+// bundleUpstream writes a FastCGI address over TCP as fcgi://host:port. The dashboard stored it
+// without the slashes up to v2.3.0, and an agent of those versions refuses the whole bundle for it.
+func bundleUpstream(upstream string) string {
+	addr, fcgi := strings.CutPrefix(upstream, "fcgi:")
+	if !fcgi || addr == "" || strings.HasPrefix(addr, "unix:") || strings.HasPrefix(addr, "/") {
+		return upstream
+	}
+	return "fcgi://" + addr
+}
+
 // build makes the bundle of the agent with this id, and returns it with its generation. An empty
 // agentID gives the empty bundle of an agent that is not registered yet.
 func (l *projectBundleLoader) build(ctx context.Context, projectID, agentID string, edit func([]repository.WAFBundleAppRow) []repository.WAFBundleAppRow) ([]byte, int64, error) {
@@ -158,7 +169,7 @@ func (l *projectBundleLoader) build(ctx context.Context, projectID, agentID stri
 			AppID:        a.AppID,
 			ListenHost:   a.ListenHost,
 			ListenPort:   a.ListenPort,
-			Upstream:     a.Upstream,
+			Upstream:     bundleUpstream(a.Upstream),
 			Mode:         a.Mode,
 			FCGIDocRoot:  a.FCGIDocRoot,
 			FCGIIndex:    a.FCGIIndex,

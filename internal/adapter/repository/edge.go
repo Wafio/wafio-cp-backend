@@ -22,15 +22,18 @@ type EdgeRepo struct {
 }
 
 // The parts of the edge settings, as the agent names them in EdgeStatus. "redirects" is the main host
-// name and the path prefix, which are stored with the TLS settings and the route.
+// name and the path prefix, which are stored with the TLS settings and the route. EdgePathUpstreams
+// is the list of paths with their own backend in the route; the agent says nothing about it in
+// EdgeStatus, only in Hello, so it is not in agentserver's list of reported parts.
 const (
-	EdgeRedirects   = "redirects"
-	EdgeCompression = "compression"
-	EdgeStaticFiles = "static_files"
-	EdgeCache       = "cache"
+	EdgeRedirects     = "redirects"
+	EdgeCompression   = "compression"
+	EdgeStaticFiles   = "static_files"
+	EdgeCache         = "cache"
+	EdgePathUpstreams = "path_upstreams"
 )
 
-var edgeParts = []string{EdgeRedirects, EdgeCompression, EdgeStaticFiles, EdgeCache}
+var edgeParts = []string{EdgeRedirects, EdgeCompression, EdgeStaticFiles, EdgeCache, EdgePathUpstreams}
 
 // AgentTooOldError says that the agent that serves the application reported that it lacks Feature,
 // so the change that needs it is refused.
@@ -55,8 +58,8 @@ func (e *FeatureUnsupportedError) Error() string {
 type EdgeAgent struct {
 	ID, Name string
 	LastSeen *time.Time
-	// The four flags are what the agent said in Hello: nil when it never did.
-	Redirects, Compression, StaticFiles, Cache *bool
+	// The flags are what the agent said in Hello: nil when it never did.
+	Redirects, Compression, StaticFiles, Cache, PathUpstreams *bool
 }
 
 // Flag returns what the agent reported for one part, nil when unknown.
@@ -70,6 +73,8 @@ func (a EdgeAgent) Flag(part string) *bool {
 		return a.StaticFiles
 	case EdgeCache:
 		return a.Cache
+	case EdgePathUpstreams:
+		return a.PathUpstreams
 	}
 	return nil
 }
@@ -82,9 +87,9 @@ func (a EdgeAgent) Lacks(part string) bool {
 
 func readEdgeAgent(ctx context.Context, q queryer, projectID, agentID string) (EdgeAgent, error) {
 	a := EdgeAgent{ID: agentID}
-	err := q.QueryRow(ctx, `SELECT name, last_seen, edge_redirects, edge_compression, edge_static_files, edge_cache
+	err := q.QueryRow(ctx, `SELECT name, last_seen, edge_redirects, edge_compression, edge_static_files, edge_cache, path_upstreams
 		FROM agents WHERE id = $1 AND project_id = $2 AND kind = 'waf' AND deleted_at IS NULL`, agentID, projectID).
-		Scan(&a.Name, &a.LastSeen, &a.Redirects, &a.Compression, &a.StaticFiles, &a.Cache)
+		Scan(&a.Name, &a.LastSeen, &a.Redirects, &a.Compression, &a.StaticFiles, &a.Cache, &a.PathUpstreams)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return EdgeAgent{ID: agentID}, nil
 	}
@@ -124,25 +129,31 @@ func (r *EdgeRepo) AppEdgeAgent(ctx context.Context, projectID, appID string) (*
 }
 
 // admitEdgeMove checks that the agent an application moves to applies every part the application
-// uses: a part that is switched on, a main host name, a path prefix. An agent that never said passes.
+// uses: a part that is switched on, a main host name, a path prefix, paths with their own backend. An
+// agent that never said passes.
 // It returns *FeatureUnsupportedError. The caller holds the row of the application.
 func admitEdgeMove(ctx context.Context, q queryer, projectID, appID, agentID string) error {
-	var comp, static, cache, canonical, prefix bool
+	var comp, static, cache, canonical bool
+	var proxy json.RawMessage
 	err := q.QueryRow(ctx, `SELECT COALESCE((compression->>'enabled')::boolean, FALSE),
 		COALESCE((static_files->>'enabled')::boolean, FALSE), COALESCE((cache->>'enabled')::boolean, FALSE),
-		tls_canonical_host <> '', COALESCE(proxy_config->>'strip_path_prefix', '') <> ''
-		FROM apps WHERE id = $1 AND project_id = $2`, appID, projectID).Scan(&comp, &static, &cache, &canonical, &prefix)
+		tls_canonical_host <> '', COALESCE(proxy_config, '{}'::jsonb)
+		FROM apps WHERE id = $1 AND project_id = $2`, appID, projectID).Scan(&comp, &static, &cache, &canonical, &proxy)
 	if err != nil {
 		return err
 	}
-	if !comp && !static && !cache && !canonical && !prefix {
+	// The keys are read the way the bundle reads them (a key in another case counts), not with SQL.
+	// A stored object that does not parse was never saved by a write, and counts for what it holds.
+	pc, _ := domain.ParseProxyConfig(proxy)
+	prefix, paths := pc.StripPathPrefix != "", len(pc.PathUpstreams) > 0
+	if !comp && !static && !cache && !canonical && !prefix && !paths {
 		return nil
 	}
 	agent, err := readEdgeAgent(ctx, q, projectID, agentID)
 	if err != nil {
 		return err
 	}
-	used := map[string]bool{EdgeRedirects: canonical || prefix, EdgeCompression: comp, EdgeStaticFiles: static, EdgeCache: cache}
+	used := map[string]bool{EdgeRedirects: canonical || prefix, EdgeCompression: comp, EdgeStaticFiles: static, EdgeCache: cache, EdgePathUpstreams: paths}
 	var lacking []string
 	for _, part := range edgeParts {
 		if used[part] && agent.Lacks(part) {
@@ -156,13 +167,14 @@ func admitEdgeMove(ctx context.Context, q queryer, projectID, appID, agentID str
 }
 
 // UpdateEdgeFeatures stores what the WAF agent reported in Hello: whether it applies each part of the
-// edge settings. Written on every connect, so an agent replaced by an older build goes back to false.
-func (r *EdgeRepo) UpdateEdgeFeatures(ctx context.Context, projectID, agentID string, redirects, compression, staticFiles, cache bool) error {
+// edge settings and paths with their own backend. Written on every connect, so an agent replaced by an
+// older build goes back to false.
+func (r *EdgeRepo) UpdateEdgeFeatures(ctx context.Context, projectID, agentID string, redirects, compression, staticFiles, cache, pathUpstreams bool) error {
 	if r == nil || r.pool == nil {
 		return nil
 	}
-	_, err := r.pool.Exec(ctx, `UPDATE agents SET edge_redirects = $3, edge_compression = $4, edge_static_files = $5, edge_cache = $6
-		WHERE deleted_at IS NULL AND id = $1 AND project_id = $2`, agentID, projectID, redirects, compression, staticFiles, cache)
+	_, err := r.pool.Exec(ctx, `UPDATE agents SET edge_redirects = $3, edge_compression = $4, edge_static_files = $5, edge_cache = $6, path_upstreams = $7
+		WHERE deleted_at IS NULL AND id = $1 AND project_id = $2`, agentID, projectID, redirects, compression, staticFiles, cache, pathUpstreams)
 	return err
 }
 

@@ -4,12 +4,14 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/gofiber/fiber/v3"
 
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
+	"github.com/wafio/wafio-cp-backend/internal/domain"
 )
 
 func TestJoinLabels(t *testing.T) {
@@ -22,6 +24,7 @@ func TestJoinLabels(t *testing.T) {
 		{[]string{"compression", "cache"}, "compression and the cache"},
 		{[]string{"redirects", "compression", "cache"}, "the main host name or path prefix, compression and the cache"},
 		{[]string{"redirects", "compression", "static_files", "cache"}, "the main host name or path prefix, compression, files from a folder and the cache"},
+		{[]string{"cache", "path_upstreams"}, "the cache and backends by path"},
 	} {
 		if got := joinLabels(tc.parts); got != tc.want {
 			t.Errorf("%v: %q, want %q", tc.parts, got, tc.want)
@@ -36,6 +39,18 @@ func TestStripPrefixOf(t *testing.T) {
 	} {
 		if got := stripPrefixOf(json.RawMessage(raw)); got != want {
 			t.Errorf("%q: %q, want %q", raw, got, want)
+		}
+	}
+}
+
+func TestPathUpstreamsOf(t *testing.T) {
+	one := []domain.PathUpstream{{Path: "/app", UpstreamURL: "http://127.0.0.1:8080"}}
+	for raw, want := range map[string][]domain.PathUpstream{
+		"": nil, `{}`: nil, `null`: nil, `[1]`: nil, `{"path_upstreams":null}`: nil, `{"path_upstreams":[]}`: {}, `{"path_upstreams":5}`: nil,
+		`{"path_upstreams":[{"path":"/app","upstream_url":"http://127.0.0.1:8080"}]}`: one,
+	} {
+		if got := pathUpstreamsOf(json.RawMessage(raw)); !slices.Equal(got, want) {
+			t.Errorf("%q: %v, want %v", raw, got, want)
 		}
 	}
 }
@@ -68,6 +83,12 @@ func TestEdgeRefused(t *testing.T) {
 	if !handled || status != fiber.StatusConflict || body["code"] != "AGENT_TOO_OLD" || body["feature"] != "static_files" || body["agent"] != "edge-1" ||
 		body["error"] != `The WAF agent "edge-1" is too old for files from a folder. Upgrade it to use this.` {
 		t.Errorf("AgentTooOldError: %d %v", status, body)
+	}
+
+	status, body, handled = answer(&repository.AgentTooOldError{Feature: repository.EdgePathUpstreams, Agent: "edge-1"})
+	if !handled || status != fiber.StatusConflict || body["feature"] != "path_upstreams" ||
+		body["error"] != `The WAF agent "edge-1" is too old for backends by path. Upgrade it to use this.` {
+		t.Errorf("AgentTooOldError for the paths: %d %v", status, body)
 	}
 
 	long := strings.Repeat("n", 100)

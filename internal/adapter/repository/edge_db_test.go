@@ -265,7 +265,7 @@ func TestDBEdgeFeaturesAndAgent(t *testing.T) {
 		t.Errorf("last seen %v for an agent that never connected", a.LastSeen)
 	}
 
-	if err := f.repo.Edge.UpdateEdgeFeatures(ctx, f.project, agent, true, false, false, true); err != nil {
+	if err := f.repo.Edge.UpdateEdgeFeatures(ctx, f.project, agent, true, false, false, true, true); err != nil {
 		t.Fatal(err)
 	}
 	a, _ = f.repo.Edge.AppEdgeAgent(ctx, f.project, app)
@@ -275,12 +275,22 @@ func TestDBEdgeFeaturesAndAgent(t *testing.T) {
 	if a.Lacks(EdgeRedirects) || !a.Lacks(EdgeCompression) || !a.Lacks(EdgeStaticFiles) || a.Lacks(EdgeCache) {
 		t.Error("Lacks disagrees with the flags")
 	}
+	if a.Flag(EdgePathUpstreams) == nil || !*a.PathUpstreams || a.Lacks(EdgePathUpstreams) {
+		t.Errorf("path_upstreams: %v", a.PathUpstreams)
+	}
 	// Another project's call changes nothing.
-	if err := f.repo.Edge.UpdateEdgeFeatures(ctx, f.second().project, agent, false, false, false, false); err != nil {
+	if err := f.repo.Edge.UpdateEdgeFeatures(ctx, f.second().project, agent, false, false, false, false, false); err != nil {
 		t.Fatal(err)
 	}
-	if a, _ = f.repo.Edge.AppEdgeAgent(ctx, f.project, app); !*a.Redirects {
+	if a, _ = f.repo.Edge.AppEdgeAgent(ctx, f.project, app); !*a.Redirects || !*a.PathUpstreams {
 		t.Error("another project wrote the flags of this agent")
+	}
+	// A later connect of an older build writes false again.
+	if err := f.repo.Edge.UpdateEdgeFeatures(ctx, f.project, agent, true, true, true, true, false); err != nil {
+		t.Fatal(err)
+	}
+	if a, _ = f.repo.Edge.AppEdgeAgent(ctx, f.project, app); !a.Lacks(EdgePathUpstreams) {
+		t.Error("an agent that connected again without the feature still has it")
 	}
 	// An agent that is gone serves nothing.
 	f.exec(`UPDATE agents SET deleted_at = NOW(), last_seen = NOW() WHERE id = $1`, agent)
@@ -370,6 +380,83 @@ func TestDBAssignmentChecksTheEdgeParts(t *testing.T) {
 	f.exec(`UPDATE apps SET compression = '{"enabled":false,"min_bytes":10}', cache = '{}', proxy_config = '{"strip_path_prefix":""}' WHERE id = $1`, off)
 	if err := f.repo.WAF.AssignApp(ctx, old, off, "block"); err != nil {
 		t.Fatalf("switched-off parts: %v", err)
+	}
+}
+
+// An application with a list of paths that have their own backend needs an agent that reported
+// path_upstreams; no list, an empty list and null do not count, and an agent that never said passes.
+func TestDBAssignmentChecksPathUpstreams(t *testing.T) {
+	f := newTLSDB(t)
+	ctx := context.Background()
+	old := f.agent(ptr(true))
+	f.exec(`UPDATE agents SET path_upstreams = FALSE WHERE id = $1`, old)
+	unknown := f.agent(ptr(true))
+	current := f.agent(ptr(true))
+	f.exec(`UPDATE agents SET path_upstreams = TRUE WHERE id = $1`, current)
+
+	for i, tc := range []struct {
+		name, config string
+		refused      bool
+	}{
+		{"a list", `{"path_upstreams":[{"path":"/app","upstream_url":"http://127.0.0.1:8080"}]}`, true},
+		{"an empty list", `{"path_upstreams":[]}`, false},
+		{"a null list", `{"path_upstreams":null}`, false},
+		{"a value that is no list", `{"path_upstreams":"x"}`, false},
+		{"no list", `{"strip_path_prefix":""}`, false},
+	} {
+		app := f.app("paths", "0.0.0.0", 8300+i)
+		f.exec(`UPDATE apps SET proxy_config = $2::jsonb WHERE id = $1`, app, tc.config)
+		err := f.repo.WAF.AssignApp(ctx, old, app, "block")
+		var unsupported *FeatureUnsupportedError
+		if !tc.refused {
+			if err != nil {
+				t.Errorf("%s: %v", tc.name, err)
+			}
+			continue
+		}
+		if !errors.As(err, &unsupported) || strings.Join(unsupported.Features, ",") != EdgePathUpstreams || unsupported.Agent == "" {
+			t.Fatalf("%s: assigned to an agent that lacks it: %v", tc.name, err)
+		}
+		if err := f.repo.WAF.AssignApp(ctx, unknown, app, "block"); err != nil {
+			t.Fatalf("an agent that never said: %v", err)
+		}
+		if err := f.repo.WAF.ReplaceAssignment(ctx, f.project, app, old, "block", nil); !errors.As(err, &unsupported) {
+			t.Fatalf("a move to the agent that lacks it: %v", err)
+		}
+		if err := f.repo.WAF.ReplaceAssignment(ctx, f.project, app, current, "block", nil); err != nil {
+			t.Fatalf("a move to an agent that has it: %v", err)
+		}
+	}
+}
+
+// Go and the agent read the keys of proxy_config in any case, so the check of an assignment must too:
+// a key in another case cannot put an application on an agent that lacks the part.
+func TestDBAssignmentReadsProxyConfigKeysInAnyCase(t *testing.T) {
+	f := newTLSDB(t)
+	ctx := context.Background()
+	old := f.agent(ptr(true))
+	f.edgeFlags(old, ptr(false), ptr(false), ptr(false), ptr(false))
+	f.exec(`UPDATE agents SET path_upstreams = FALSE WHERE id = $1`, old)
+	current := f.agent(ptr(true))
+	f.edgeFlags(current, ptr(true), ptr(true), ptr(true), ptr(true))
+	f.exec(`UPDATE agents SET path_upstreams = TRUE WHERE id = $1`, current)
+
+	for i, tc := range []struct{ name, config, part string }{
+		{"path prefix", `{"strip_path_prefix":"/shop"}`, EdgeRedirects},
+		{"path prefix in capitals", `{"Strip_Path_Prefix":"/shop"}`, EdgeRedirects},
+		{"paths", `{"path_upstreams":[{"path":"/app","upstream_url":"http://127.0.0.1:8080"}]}`, EdgePathUpstreams},
+		{"paths in another case", `{"Path_Upstreams":[{"path":"/app","upstream_url":"http://127.0.0.1:8080"}]}`, EdgePathUpstreams},
+		{"paths in capitals", `{"PATH_UPSTREAMS":[{"path":"/app","upstream_url":"http://127.0.0.1:8080"}]}`, EdgePathUpstreams},
+	} {
+		app := f.app("case", "0.0.0.0", 8400+i)
+		f.exec(`UPDATE apps SET proxy_config = $2::jsonb WHERE id = $1`, app, tc.config)
+		var unsupported *FeatureUnsupportedError
+		if err := f.repo.WAF.AssignApp(ctx, old, app, "block"); !errors.As(err, &unsupported) || strings.Join(unsupported.Features, ",") != tc.part {
+			t.Errorf("%s: assigned to an agent that lacks it: %v", tc.name, err)
+		}
+		if err := f.repo.WAF.AssignApp(ctx, current, app, "block"); err != nil {
+			t.Errorf("%s: an agent that has it: %v", tc.name, err)
+		}
 	}
 }
 

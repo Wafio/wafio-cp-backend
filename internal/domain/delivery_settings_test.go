@@ -2,6 +2,7 @@ package domain
 
 import (
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -312,6 +313,88 @@ func TestProxyConfigValidatesStripPathPrefix(t *testing.T) {
 		if err != nil && !strings.HasPrefix(err.Error(), "strip_path_prefix: ") {
 			t.Errorf("%s: message %q does not name the field", raw, err)
 		}
+	}
+}
+
+// The table of the fixture decides valid or refused; this one pins which field and which message.
+func TestCheckPathUpstreams(t *testing.T) {
+	const ok = "http://127.0.0.1:8080"
+	list := func(e ...PathUpstream) []PathUpstream { return e }
+	for _, tc := range []struct {
+		name  string
+		in    []PathUpstream
+		field string
+		msg   string
+	}{
+		{"no list", nil, "", ""},
+		{"the example of the contract", list(
+			PathUpstream{Path: "/app", UpstreamURL: ok},
+			PathUpstream{Path: "/api", UpstreamURL: "unix:/run/api.sock", StripPath: true},
+			PathUpstream{Path: "/blog", UpstreamURL: "fcgi:unix:/run/php/blog.sock", FCGIDocRoot: "/srv/blog", FCGIIndex: "index.php"}), "", ""},
+		{"an empty path", list(PathUpstream{UpstreamURL: ok}), "path_upstreams[0].path", msgStripPathPrefix},
+		{"a path with a trailing /", list(PathUpstream{Path: "/app", UpstreamURL: ok}, PathUpstream{Path: "/x/", UpstreamURL: ok}), "path_upstreams[1].path", msgStripPathPrefix},
+		{"a path twice", list(PathUpstream{Path: "/app", UpstreamURL: ok}, PathUpstream{Path: "/app", UpstreamURL: ok}), "path_upstreams[1].path", msgPathUpstreamOnce},
+		{"no upstream_url", list(PathUpstream{Path: "/app"}), "path_upstreams[0].upstream_url", msgPathUpstreamURL},
+		{"ws://", list(PathUpstream{Path: "/ws", UpstreamURL: "ws://127.0.0.1:8080"}), "path_upstreams[0].upstream_url", msgPathUpstreamWS},
+		{"wss://", list(PathUpstream{Path: "/ws", UpstreamURL: "wss://example.com"}), "path_upstreams[0].upstream_url", msgPathUpstreamWS},
+		{"a port of 0", list(PathUpstream{Path: "/app", UpstreamURL: "http://host:0"}), "path_upstreams[0].upstream_url", msgPathUpstreamPort},
+		{"a port that is text", list(PathUpstream{Path: "/app", UpstreamURL: "http://[::1]:http"}), "path_upstreams[0].upstream_url", msgPathUpstreamPort},
+		{"the host unix with a port is a socket path to the agent", list(PathUpstream{Path: "/app", UpstreamURL: "http://unix:8080"}), "path_upstreams[0].upstream_url", msgPathUpstreamURL},
+		{"the host unix with a port, any scheme", list(PathUpstream{Path: "/app", UpstreamURL: "fcgi://unix:9000"}), "path_upstreams[0].upstream_url", msgPathUpstreamURL},
+		{"the host unix written in capitals", list(PathUpstream{Path: "/app", UpstreamURL: "https://UNIX:8080"}), "path_upstreams[0].upstream_url", msgPathUpstreamURL},
+		{"the host unix without a port", list(PathUpstream{Path: "/app", UpstreamURL: "http://unix"}), "", ""},
+		{"a host the agent cannot parse", list(PathUpstream{Path: "/app", UpstreamURL: "http://{backend}:3000"}), "path_upstreams[0].upstream_url", msgPathUpstreamURL},
+		{"an IPv4 address in brackets", list(PathUpstream{Path: "/app", UpstreamURL: "http://[127.0.0.1]:3000"}), "path_upstreams[0].upstream_url", msgPathUpstreamURL},
+		{"an IPv6 zone", list(PathUpstream{Path: "/app", UpstreamURL: "http://[::1%25eth0]:80"}), "path_upstreams[0].upstream_url", msgPathUpstreamURL},
+		{"a host is judged before its port", list(PathUpstream{Path: "/app", UpstreamURL: "http://a|b:99999"}), "path_upstreams[0].upstream_url", msgPathUpstreamURL},
+		{"underscore and dash in a host, IPv6 with a port", list(PathUpstream{Path: "/app", UpstreamURL: "http://my_host-1:80"}, PathUpstream{Path: "/v6", UpstreamURL: "https://[2001:db8::1]:443"}), "", ""},
+		{"a relative doc root", list(PathUpstream{Path: "/app", UpstreamURL: "fcgi://php:9000", FCGIDocRoot: "srv"}), "path_upstreams[0].fcgi_doc_root", msgPathUpstreamDocRoot},
+		{"a bad index", list(PathUpstream{Path: "/app", UpstreamURL: "fcgi://php:9000", FCGIIndex: "../x.php"}), "path_upstreams[0].fcgi_index", msgPathUpstreamIndex},
+		{"the path is judged before the address", list(PathUpstream{Path: "app", UpstreamURL: "ftp://x"}), "path_upstreams[0].path", msgStripPathPrefix},
+		{"33 entries", func() []PathUpstream {
+			l := make([]PathUpstream, 33)
+			for i := range l {
+				l[i] = PathUpstream{Path: fmt.Sprintf("/p%d", i), UpstreamURL: ok}
+			}
+			return l
+		}(), "path_upstreams", msgPathUpstreamsMax},
+	} {
+		fe := CheckPathUpstreams(tc.in)
+		switch {
+		case tc.field == "" && fe != nil:
+			t.Errorf("%s: refused: %v", tc.name, fe)
+		case tc.field != "" && (fe == nil || fe.Field != tc.field || fe.Msg != tc.msg):
+			t.Errorf("%s: got %v, want %s: %s", tc.name, fe, tc.field, tc.msg)
+		}
+	}
+}
+
+func TestProxyConfigValidatesPathUpstreams(t *testing.T) {
+	const entry = `{"path":"/app","upstream_url":"http://127.0.0.1:8080"}`
+	for _, tc := range []struct{ raw, want string }{
+		{`{}`, ""},
+		{`{"path_upstreams":null}`, ""},
+		{`{"path_upstreams":[]}`, ""},
+		{`{"path_upstreams":[{"path":"/app","upstream_url":"http://127.0.0.1:8080","strip_path":true}]}`, ""},
+		{`{"path_upstreams":[` + entry + `,` + entry + `]}`, "path_upstreams[1].path: "},
+		{`{"path_upstreams":[{"path":"/app","upstream_url":"ws://127.0.0.1:8080"}]}`, "path_upstreams[0].upstream_url: "},
+		{`{"path_upstreams":[null]}`, "path_upstreams[0].path: "},
+	} {
+		raw, want := tc.raw, tc.want
+		pc, err := ParseProxyConfig([]byte(raw))
+		if err != nil {
+			t.Fatalf("%s: %v", raw, err)
+		}
+		err = pc.Validate()
+		if (err == nil) != (want == "") || (err != nil && !strings.HasPrefix(err.Error(), want)) {
+			t.Errorf("%s: %v, want %q", raw, err, want)
+		}
+	}
+	if _, err := ParseProxyConfig([]byte(`{"path_upstreams":[{"path":5}]}`)); err == nil {
+		t.Error("a path that is not a string parsed")
+	}
+	if _, err := ParseProxyConfig([]byte(`{"path_upstreams":{"path":"/a"}}`)); err == nil {
+		t.Error("a list that is an object parsed")
 	}
 }
 

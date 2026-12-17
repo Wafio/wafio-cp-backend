@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/wafio/wafio-cp-backend/internal/application"
+	"github.com/wafio/wafio-cp-backend/internal/domain"
 
 	"github.com/go-playground/validator/v10"
 	"github.com/gofiber/fiber/v3"
@@ -262,6 +263,18 @@ func validationFailed(c fiber.Ctx, err error) error {
 // safe, and a generic message otherwise.
 func invalidInput(c fiber.Ctx, code string, err error) error {
 	return writeClientError(c, code, err, "The request contains an invalid value.")
+}
+
+// invalidProxyConfig answers a proxy_config that does not parse or does not pass Validate. A refused
+// field of a list (path_upstreams[1].upstream_url) carries a sentence written for the operator, which
+// may name a URL form that clientText would cut, so its text goes out as it is, with the field.
+func invalidProxyConfig(c fiber.Ctx, err error) error {
+	var fe *domain.DeliveryFieldError
+	if !errors.As(err, &fe) {
+		return invalidInput(c, "INVALID_PROXY_CONFIG", err)
+	}
+	slog.Info("request_rejected", "path", c.Path(), "status", fiber.StatusBadRequest, "code", "INVALID_PROXY_CONFIG", "err", fe)
+	return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": fe.Error(), "code": "INVALID_PROXY_CONFIG", "field": fe.Field})
 }
 
 // writeClientError logs err and writes a 400 with a caller-safe message.

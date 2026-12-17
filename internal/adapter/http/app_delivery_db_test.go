@@ -497,6 +497,119 @@ func TestDBAssigningAnAppThatUsesAnEdgePartToAnOlderAgent(t *testing.T) {
 	wantStatus(t, "a move with the parts off", tf.do(t, http.MethodPut, assign, "owner", map[string]any{"agent_id": older}), fiber.StatusOK, "")
 }
 
+// pathUpstreamsFlag sets what the agent said in Hello about paths with their own backend; nil is "never said".
+func (tf *tlsFixture) pathUpstreamsFlag(t *testing.T, v *bool) {
+	t.Helper()
+	tf.exec(t, `UPDATE agents SET path_upstreams = $2 WHERE id = $1`, tf.agentID, v)
+}
+
+// A list of paths with their own backend is checked on every save, and needs an agent that has not
+// reported that it lacks it; the stored list again and its removal always pass.
+func TestDBPathUpstreamsAndTheAgent(t *testing.T) {
+	tf := newTLSFixture(t)
+	appURL := "/api/projects/" + tf.project + "/apps/" + tf.appID
+	routeURL := "/api/projects/" + tf.project + "/agents/" + tf.agentID + "/routes/" + tf.appID
+	entry := func(path, url string) map[string]any { return map[string]any{"path": path, "upstream_url": url} }
+	withList := func(list ...map[string]any) map[string]any {
+		if list == nil {
+			list = []map[string]any{} // an empty list, not null
+		}
+		return map[string]any{"proxy_config": map[string]any{"path_upstreams": list}}
+	}
+	ws := entry("/app", "http://127.0.0.1:8080")
+	api := map[string]any{"path": "/api", "upstream_url": "unix:/run/api.sock", "strip_path": true}
+
+	for _, target := range []struct{ name, url string }{{"app", appURL}, {"route", routeURL}} {
+		t.Run(target.name, func(t *testing.T) {
+			put := func(body map[string]any) testResponse { return tf.do(t, http.MethodPut, target.url, "owner", body) }
+			tf.pathUpstreamsFlag(t, no())
+
+			r := put(withList(ws))
+			wantStatus(t, "a list for an older agent", r, fiber.StatusConflict, "AGENT_TOO_OLD")
+			if r.body["feature"] != "path_upstreams" || !strings.Contains(r.body["error"].(string), "backends by path") {
+				t.Errorf("answer: %s", r.raw)
+			}
+			wantStatus(t, "an empty list", put(withList()), fiber.StatusOK, "")
+			wantStatus(t, "a null list", put(map[string]any{"proxy_config": map[string]any{"path_upstreams": nil}}), fiber.StatusOK, "")
+			wantStatus(t, "no list", put(map[string]any{"proxy_config": map[string]any{}}), fiber.StatusOK, "")
+			r = put(withList(entry("/app", "ws://127.0.0.1:8080")))
+			wantStatus(t, "a ws:// backend", r, fiber.StatusBadRequest, "INVALID_PROXY_CONFIG")
+			if !strings.Contains(r.body["error"].(string), "path_upstreams[0].upstream_url: ") || !strings.Contains(r.body["error"].(string), "http://") {
+				t.Errorf("the answer does not name the field or say what to write: %s", r.raw)
+			}
+			wantStatus(t, "a second entry that is refused", put(withList(ws, entry("/app", "http://127.0.0.1:9"))), fiber.StatusBadRequest, "INVALID_PROXY_CONFIG")
+
+			tf.pathUpstreamsFlag(t, nil)
+			wantStatus(t, "an agent that never said", put(withList(ws, api)), fiber.StatusOK, "")
+			pc := tf.bundleApp(t)["proxy_config"].(map[string]any)
+			list, _ := pc["path_upstreams"].([]any)
+			if len(list) != 2 || list[0].(map[string]any)["upstream_url"] != "http://127.0.0.1:8080" || list[1].(map[string]any)["strip_path"] != true {
+				t.Errorf("the bundle: %v", pc)
+			}
+
+			tf.pathUpstreamsFlag(t, no())
+			wantStatus(t, "the stored list again", put(withList(ws, api)), fiber.StatusOK, "")
+			wantStatus(t, "a changed list", put(withList(ws, entry("/api", "http://127.0.0.1:9000"))), fiber.StatusConflict, "AGENT_TOO_OLD")
+			wantStatus(t, "one entry more", put(withList(ws, api, entry("/blog", "fcgi:unix:/run/php.sock"))), fiber.StatusConflict, "AGENT_TOO_OLD")
+			wantStatus(t, "removing the list", put(map[string]any{"proxy_config": map[string]any{"timeouts": map[string]any{"connect_ms": 5000}}}), fiber.StatusOK, "")
+			if pc := tf.bundleApp(t)["proxy_config"].(map[string]any); pc["path_upstreams"] != nil {
+				t.Errorf("a removed list is in the bundle: %v", pc)
+			}
+			tf.pathUpstreamsFlag(t, yes())
+			wantStatus(t, "an agent that has it", put(withList(ws)), fiber.StatusOK, "")
+			wantStatus(t, "clearing it again", put(withList()), fiber.StatusOK, "")
+		})
+	}
+	// A body without a proxy_config touches no list.
+	tf.pathUpstreamsFlag(t, yes())
+	wantStatus(t, "a list", tf.do(t, http.MethodPut, appURL, "owner", withList(ws)), fiber.StatusOK, "")
+	tf.pathUpstreamsFlag(t, no())
+	wantStatus(t, "a rename", tf.do(t, http.MethodPut, appURL, "owner", map[string]any{"name": "renamed-" + uuid.NewString()[:6]}), fiber.StatusOK, "")
+}
+
+// A route that is created with a list, and an application that has a list that moves, need an agent
+// that has not reported that it lacks the feature.
+func TestDBPathUpstreamsOnCreateAndMove(t *testing.T) {
+	tf := newTLSFixture(t)
+	list := []map[string]any{{"path": "/app", "upstream_url": "http://127.0.0.1:8080"}}
+	older := tf.newAgent(t)
+	tf.exec(t, `UPDATE agents SET tls_certificates = TRUE, path_upstreams = FALSE WHERE id = $1`, older)
+	create := func(agentID string, port int) testResponse {
+		return call(t, tf.app, http.MethodPost, "/api/projects/"+tf.project+"/agents/"+agentID+"/routes", tf.tokens["owner"], map[string]any{
+			"name": "paths-" + uuid.NewString()[:6], "listen_host": "0.0.0.0", "listen_port": port, "upstream": "http://10.0.0.7:3000",
+			"proxy_config": map[string]any{"path_upstreams": list}})
+	}
+	r := create(older, 8411)
+	wantStatus(t, "a new route with a list for an older agent", r, fiber.StatusConflict, "FEATURE_UNSUPPORTED")
+	if parts := strs(r.body["parts"]); len(parts) != 1 || parts[0] != "path_upstreams" {
+		t.Errorf("answer: %s", r.raw)
+	}
+	if n := tf.count(t, `SELECT count(*) FROM apps WHERE project_id = $1 AND listen_port = 8411`, tf.project); n != 0 {
+		t.Errorf("a refused route left %d application rows", n)
+	}
+	wantStatus(t, "a route for an agent that has it", create(tf.agentID, 8412), fiber.StatusCreated, "")
+
+	// An application with a list moves only to an agent that does not lack the feature.
+	tf.pathUpstreamsFlag(t, yes())
+	appURL := "/api/projects/" + tf.project + "/apps/" + tf.appID
+	wantStatus(t, "a list", tf.do(t, http.MethodPut, appURL, "owner", map[string]any{"proxy_config": map[string]any{"path_upstreams": list}}), fiber.StatusOK, "")
+	assign := appURL + "/waf-agent"
+	r = tf.do(t, http.MethodPut, assign, "owner", map[string]any{"agent_id": older})
+	wantStatus(t, "a move to an older agent", r, fiber.StatusConflict, "FEATURE_UNSUPPORTED")
+	if parts := strs(r.body["parts"]); len(parts) != 1 || parts[0] != "path_upstreams" || !strings.Contains(r.body["error"].(string), "backends by path") {
+		t.Errorf("answer: %s", r.raw)
+	}
+	if got := tf.do(t, http.MethodGet, assign, "viewer", nil); got.body["agent_id"] != tf.agentID {
+		t.Errorf("a refused move changed the assignment: %s", got.raw)
+	}
+	tf.exec(t, `UPDATE agents SET path_upstreams = NULL WHERE id = $1`, older)
+	wantStatus(t, "an agent that never said", tf.do(t, http.MethodPut, assign, "owner", map[string]any{"agent_id": older}), fiber.StatusOK, "")
+	tf.exec(t, `UPDATE agents SET path_upstreams = FALSE WHERE id = $1`, older)
+	wantStatus(t, "back", tf.do(t, http.MethodPut, assign, "owner", map[string]any{"agent_id": tf.agentID}), fiber.StatusOK, "")
+	wantStatus(t, "the list removed", tf.do(t, http.MethodPut, appURL, "owner", map[string]any{"proxy_config": map[string]any{}}), fiber.StatusOK, "")
+	wantStatus(t, "a move without a list", tf.do(t, http.MethodPut, assign, "owner", map[string]any{"agent_id": older}), fiber.StatusOK, "")
+}
+
 func (tf *tlsFixture) purgeURL() string {
 	return "/api/projects/" + tf.project + "/apps/" + tf.appID + "/cache/purge"
 }

@@ -85,7 +85,9 @@ func TestAgentEdgeFeatures(t *testing.T) {
 		{"a build with the cache sends all four", []string{FeatureEdgeRedirects, FeatureEdgeCompression, FeatureEdgeStaticFiles, FeatureEdgeCache},
 			EdgeFeatures{Redirects: true, Compression: true, StaticFiles: true, Cache: true}, true},
 		{"the cache alone, with its directory unusable", []string{FeatureEdgeCache}, EdgeFeatures{Cache: true}, true},
-		{"a name that only contains one", []string{"edge_cache_v2", "xedge_redirects"}, EdgeFeatures{}, false},
+		{"a name that only contains one", []string{"edge_cache_v2", "xedge_redirects", "path_upstreams_v2"}, EdgeFeatures{}, false},
+		{"paths with their own backend are no edge part", []string{FeaturePathUpstreams}, EdgeFeatures{PathUpstreams: true}, false},
+		{"a current build", []string{FeatureEdgeCache, FeaturePathUpstreams}, EdgeFeatures{Cache: true, PathUpstreams: true}, true},
 	} {
 		got := AgentEdgeFeatures(tc.features)
 		if got != tc.want || got.Any() != tc.any {
