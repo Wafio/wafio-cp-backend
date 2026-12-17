@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
-	"math"
 	"net/http"
 	"strconv"
 	"time"
@@ -267,14 +266,11 @@ func findStoredPolicy(rows []repository.TracePolicyRow, pid int) *repository.Tra
 // parsePolicyID reads a trace policy id from the path: a positive decimal
 // integer that fits the agent's uint32 ids.
 func parsePolicyID(s string) (int, bool) {
-	if s == "" || s[0] < '0' || s[0] > '9' {
+	n, err := strconv.ParseUint(s, 10, 32)
+	if err != nil || n == 0 {
 		return 0, false
 	}
-	n, err := strconv.Atoi(s)
-	if err != nil || n < 1 || int64(n) > math.MaxUint32 {
-		return 0, false
-	}
-	return n, true
+	return int(n), true
 }
 
 func invalidPolicyID(c fiber.Ctx) error {
