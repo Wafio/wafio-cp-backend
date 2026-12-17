@@ -442,7 +442,7 @@ var defaultCategories = sync.OnceValue(func() CategoryConfig {
 // does not decode is skipped, as it always was.
 func categoriesWithDefaults(user map[string]json.RawMessage, strict bool) (CategoryConfig, error) {
 	defaults := defaultCategories()
-	out := make(CategoryConfig, len(defaults)+len(user))
+	out := make(CategoryConfig, len(defaults))
 	for name, meta := range defaults {
 		out[name] = meta
 	}
