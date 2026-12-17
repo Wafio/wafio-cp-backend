@@ -586,407 +586,6 @@ func LoadRuleMapFromJSON(data []byte) (*LoadResult, error) {
 	return parseRuleMapJSON(data)
 }
 
-func parseRuleMapJSON(data []byte) (*LoadResult, error) {
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return nil, err
-	}
-
-	blockThresh := DefaultBlockThreshold
-	logThresh := DefaultLogThreshold
-	var ignored []ignoredValue
-	var requestBodyLimit, requestBodyInMemoryLimit, responseBodyLimit int
-	if t, ok := raw["thresholds"]; ok {
-		blockThresh, logThresh = parseThresholds(t)
-		delete(raw, "thresholds")
-	}
-	if v, ok := raw["request_body_limit"]; ok {
-		requestBodyLimit = parseByteSizeFromJSON(v)
-		delete(raw, "request_body_limit")
-	}
-	if v, ok := raw["request_body_in_memory_limit"]; ok {
-		requestBodyInMemoryLimit = parseByteSizeFromJSON(v)
-		delete(raw, "request_body_in_memory_limit")
-	}
-	if v, ok := raw["response_body_limit"]; ok {
-		responseBodyLimit = parseByteSizeFromJSON(v)
-		delete(raw, "response_body_limit")
-	}
-	var siemCfg *SIEMConfig
-	if v, ok := raw["siem"]; ok {
-		var s SIEMConfig
-		if err := json.Unmarshal(v, &s); err == nil {
-			siemCfg = &s
-		}
-		delete(raw, "siem")
-	}
-	var blockPolicy *BlockPolicyConfig
-	if v, ok := raw["block_policy"]; ok {
-		var b BlockPolicyConfig
-		if err := json.Unmarshal(v, &b); err == nil {
-			blockPolicy = &b
-			// Normalize key: key_fields (array) overrides key_field (string); default remote_addr
-			if len(blockPolicy.KeyFields) == 0 {
-				if blockPolicy.KeyField != "" {
-					blockPolicy.KeyFields = []string{strings.TrimSpace(blockPolicy.KeyField)}
-				} else {
-					blockPolicy.KeyFields = []string{"remote_addr"}
-				}
-			}
-			if blockPolicy.BlockAfterNBlocks <= 0 {
-				blockPolicy.BlockAfterNBlocks = 5
-			}
-			if blockPolicy.BlockDurationSec <= 0 {
-				blockPolicy.BlockDurationSec = 3600
-			}
-			if blockPolicy.Target == "" {
-				blockPolicy.Target = BlockTargetWAF
-			}
-		}
-		delete(raw, "block_policy")
-	}
-	var ssrfBlocklist *SSRFBlocklistConfig
-	for _, key := range []string{"ssrf", "fast_scan"} {
-		if v, ok := raw[key]; ok {
-			var f SSRFBlocklistConfig
-			if err := json.Unmarshal(v, &f); err == nil {
-				ssrfBlocklist = &f
-			}
-			delete(raw, key)
-			break
-		}
-	}
-	var geo *GeoConfig
-	if v, ok := raw["geo"]; ok {
-		var g GeoConfig
-		if err := json.Unmarshal(v, &g); err == nil {
-			geo = &g
-		}
-		delete(raw, "geo")
-	}
-	var l7Flood *L7FloodConfig
-	if v, ok := raw["l7_flood"]; ok {
-		var f L7FloodConfig
-		if err := json.Unmarshal(v, &f); err == nil {
-			l7Flood = &f
-			if len(l7Flood.KeyFields) == 0 && l7Flood.KeyField != "" {
-				l7Flood.KeyFields = []string{strings.TrimSpace(l7Flood.KeyField)}
-			}
-			if len(l7Flood.KeyFields) == 0 {
-				l7Flood.KeyFields = []string{"remote_addr"}
-			}
-			// An invalid entry is dropped, not fatal: an agent keeps serving
-			// the bundle (ValidateRulesJSONForSave rejects it).
-			var valid []string
-			for i, entry := range l7Flood.AllowIPs {
-				if validIPOrCIDR(entry) {
-					valid = append(valid, entry)
-					continue
-				}
-				ignored = append(ignored, ignoredValue{
-					key: fmt.Sprintf("l7_flood.allow_ips[%d]", i), value: strconv.Quote(entry),
-					want: "an IP or CIDR (e.g. 1.2.3.4, 10.0.0.0/8)", fallback: "the entry exempts no client",
-				})
-			}
-			l7Flood.AllowIPs = valid
-		}
-		delete(raw, "l7_flood")
-	}
-	var botProtection *BotProtectionConfig
-	if v, ok := raw["bot_protection"]; ok {
-		var b BotProtectionConfig
-		if err := json.Unmarshal(v, &b); err == nil {
-			if b.Mode == "" {
-				b.Mode = "log"
-			}
-			if b.BaseScore <= 0 {
-				b.BaseScore = 100
-			}
-			// UA blocklist = default (security-data/user-agents/bot.txt) + user entries. Always include default, then add user list.
-			defaultUA := DefaultBadBotUABlocklist()
-			seenUA := make(map[string]struct{})
-			for _, p := range defaultUA {
-				seenUA[p] = struct{}{}
-			}
-			outUA := append([]string{}, defaultUA...)
-			for _, p := range b.UABlocklist {
-				if p == "" {
-					continue
-				}
-				if _, ok := seenUA[p]; !ok {
-					seenUA[p] = struct{}{}
-					outUA = append(outUA, p)
-				}
-			}
-			b.UABlocklist = outUA
-			// JA4 blocklist = default (security-data/ja4/ja4.txt or built-in) + user entries.
-			defaultJA4 := DefaultJA4Blocklist()
-			seenJA4 := make(map[string]struct{})
-			for _, h := range defaultJA4 {
-				seenJA4[h] = struct{}{}
-			}
-			outJA4 := append([]string{}, defaultJA4...)
-			for _, h := range b.JA4Blocklist {
-				hl := strings.TrimSpace(strings.ToLower(h))
-				if hl == "" {
-					continue
-				}
-				if _, ok := seenJA4[hl]; !ok {
-					seenJA4[hl] = struct{}{}
-					outJA4 = append(outJA4, hl)
-				}
-			}
-			b.JA4Blocklist = outJA4
-
-			// JA3 blocklist = default (security-data/ja3/ja3.txt) + user entries. Always include default, then add user list.
-			defaultJA3 := DefaultJA3Blocklist()
-			seenJA3 := make(map[string]struct{})
-			for _, h := range defaultJA3 {
-				seenJA3[h] = struct{}{}
-			}
-			outJA3 := append([]string{}, defaultJA3...)
-			for _, h := range b.JA3Blocklist {
-				hl := strings.TrimSpace(strings.ToLower(h))
-				if hl == "" {
-					continue
-				}
-				if _, ok := seenJA3[hl]; !ok {
-					seenJA3[hl] = struct{}{}
-					outJA3 = append(outJA3, hl)
-				}
-			}
-			b.JA3Blocklist = outJA3
-			botProtection = &b
-			PrepareBotProtection(botProtection)
-		}
-		delete(raw, "bot_protection")
-	}
-
-	var semanticPolicies *SemanticPoliciesConfig
-	if v, ok := raw["semantic_policies"]; ok {
-		var policies map[string]json.RawMessage
-		if err := json.Unmarshal(v, &policies); err != nil {
-			return nil, fmt.Errorf("semantic_policies: %w", err)
-		}
-		var sp SemanticPoliciesConfig
-		if err := json.Unmarshal(v, &sp); err != nil {
-			return nil, fmt.Errorf("semantic_policies: %w", err)
-		}
-		ignored = append(ignored, dropOutOfRangeBaseScores("semantic_policies", sp.SQL, sp.XSS, sp.CMD, sp.PHP, sp.Python, sp.LFI, sp.SSRF, sp.Java)...)
-		ignored = append(ignored, dropOutOfRangeDetectorBaseScores("semantic_policies", sp.JWT, sp.GraphQL)...)
-		ignored = append(ignored, dropUnknownActions("semantic_policies", sp.engineEntries())...)
-		switch sp.OnUninspected {
-		case "", OnUninspectedLog, OnUninspectedBlock:
-		default:
-			ignored = append(ignored, ignoredValue{
-				key: "semantic_policies.on_uninspected", value: strconv.Quote(sp.OnUninspected),
-				want: `"log" or "block"`, fallback: "log",
-			})
-			sp.OnUninspected = ""
-		}
-		semanticPolicies = &sp
-		delete(raw, "semantic_policies")
-	}
-	var challenge *ChallengeConfig
-	if v, ok := raw["challenge"]; ok {
-		var c ChallengeConfig
-		if err := json.Unmarshal(v, &c); err == nil {
-			// Any other value (empty, "js", a typo) is served and verified as the
-			// JS challenge by the agent's default branches; make that explicit so
-			// the stage-2 puzzle check (== ChallengeTypeJS) agrees with them.
-			switch c.Type {
-			case ChallengeTypeTurnstile, ChallengeTypeHCaptcha, ChallengeTypeClickPuzzle, ChallengeTypeAdaptive:
-			default:
-				c.Type = ChallengeTypeJS
-			}
-			if c.CookieTTLSec <= 0 {
-				c.CookieTTLSec = 3600
-			}
-			if c.Trigger == "" {
-				c.Trigger = "always"
-			}
-			if len(c.GoodBotAllowlist) == 0 {
-				c.GoodBotAllowlist = DefaultGoodBotAllowlist
-			}
-			if c.CustomJSChallengeHTML == "" {
-				c.CustomJSChallengeHTML = DefaultCustomJSChallengeHTML
-			}
-			if c.CustomClickPuzzleHTML == "" {
-				c.CustomClickPuzzleHTML = DefaultCustomClickPuzzleHTML
-			}
-			if c.CustomIPRepBlockHTML == "" {
-				c.CustomIPRepBlockHTML = DefaultCustomIPRepBlockHTML
-			}
-			if c.CustomBlockHTML == "" {
-				c.CustomBlockHTML = DefaultCustomBlockHTML
-			}
-			if c.CustomPolicyBlockHTML == "" {
-				c.CustomPolicyBlockHTML = DefaultCustomPolicyBlockHTML
-			}
-			if c.CustomGeoBlockHTML == "" {
-				c.CustomGeoBlockHTML = DefaultCustomGeoBlockHTML
-			}
-			// JSON templates
-			if c.CustomWAFBlockJSON == "" {
-				c.CustomWAFBlockJSON = DefaultWAFBlockJSON
-			}
-			if c.CustomPolicyBlockJSON == "" {
-				c.CustomPolicyBlockJSON = DefaultPolicyBlockJSON
-			}
-			if c.CustomGeoBlockJSON == "" {
-				c.CustomGeoBlockJSON = DefaultGeoBlockJSON
-			}
-			if c.CustomIPRepBlockJSON == "" {
-				c.CustomIPRepBlockJSON = DefaultIPRepBlockJSON
-			}
-			// XML templates
-			if c.CustomWAFBlockXML == "" {
-				c.CustomWAFBlockXML = DefaultWAFBlockXML
-			}
-			if c.CustomPolicyBlockXML == "" {
-				c.CustomPolicyBlockXML = DefaultPolicyBlockXML
-			}
-			if c.CustomGeoBlockXML == "" {
-				c.CustomGeoBlockXML = DefaultGeoBlockXML
-			}
-			if c.CustomIPRepBlockXML == "" {
-				c.CustomIPRepBlockXML = DefaultIPRepBlockXML
-			}
-			PrepareChallengeCfg(&c)
-			challenge = &c
-		}
-		delete(raw, "challenge")
-	}
-
-	var contentScan *ContentScanConfig
-	if v, ok := raw["content_scan"]; ok {
-		cs := *DefaultContentScanConfig()
-		cs.Enabled = false
-		if err := json.Unmarshal(v, &cs); err != nil {
-			return nil, fmt.Errorf("content_scan: %w", err)
-		}
-		if err := cs.prepare(); err != nil {
-			return nil, err
-		}
-		contentScan = &cs
-		delete(raw, "content_scan")
-	}
-
-	var pathExceptions []PathExceptionConfig
-	if v, ok := raw["path_exceptions"]; ok {
-		var arr []PathExceptionConfig
-		if err := json.Unmarshal(v, &arr); err != nil {
-			return nil, fmt.Errorf("path_exceptions: %w", err)
-		} else {
-			for i := range arr {
-				if arr[i].Match == "" {
-					arr[i].Match = "prefix"
-				}
-				if arr[i].Match == "regex" {
-					fold := arr[i].CaseInsensitiveMatch()
-					if re, err := regexp.Compile(pathExceptionRegexSource(arr[i].Path, fold)); err == nil {
-						arr[i].compiledRegex = re
-						arr[i].compiledRegexFold = fold
-					}
-					// Limits match case-insensitively.
-					if !fold && arr[i].hasLimits() && arr[i].limitCaseInsensitive() {
-						if re, err := regexp.Compile(pathExceptionRegexSource(arr[i].Path, true)); err == nil {
-							arr[i].compiledFoldRegex = re
-						}
-					}
-				}
-			}
-			// Sort by specificity: exact > prefix (longer first) > regex.
-			// This ensures more specific paths take priority over catch-all
-			// prefixes like "/" regardless of the order they were saved in.
-			sort.SliceStable(arr, func(i, j int) bool {
-				mi, mj := arr[i].Match, arr[j].Match
-				// exact always beats prefix and regex
-				if mi == "exact" && mj != "exact" {
-					return true
-				}
-				if mj == "exact" && mi != "exact" {
-					return false
-				}
-				// both prefix or both regex — longer path is more specific
-				return len(arr[i].Path) > len(arr[j].Path)
-			})
-			pathExceptions = arr
-		}
-		delete(raw, "path_exceptions")
-	}
-
-	var userCategories map[string]json.RawMessage
-	if v, ok := raw["categories"]; ok {
-		if err := json.Unmarshal(v, &userCategories); err != nil {
-			return nil, err
-		}
-		delete(raw, "categories")
-	}
-	var cfg CategoryConfig
-	if len(userCategories) > 0 {
-		var err error
-		if cfg, err = categoriesWithDefaults(userCategories, true); err != nil {
-			return nil, err
-		}
-	} else {
-		// Legacy format: category objects at the root (Method, LFI, XSS, ...).
-		// Malformed root keys were always ignored here, and still are.
-		cfg, _ = categoriesWithDefaults(raw, false)
-	}
-	for i := range pathExceptions {
-		exc := &pathExceptions[i]
-		at := fmt.Sprintf("path_exceptions[%d]", i)
-		if ov := exc.SemanticOverride; ov != nil {
-			ignored = append(ignored, dropOutOfRangeBaseScores(at+".semantic_override", ov.SQL, ov.XSS, ov.CMD, ov.PHP, ov.Python, ov.LFI, ov.SSRF, ov.Java)...)
-			ignored = append(ignored, dropOutOfRangeDetectorBaseScores(at+".semantic_override", ov.JWT, ov.GraphQL)...)
-			ignored = append(ignored, dropUnknownActions(at+".semantic_override", ov.engineEntries())...)
-		}
-		if ro := exc.RuleOverride; ro != nil {
-			ignored = append(ignored, sanitizeRuleOverride(at+".rule_override", ro, cfg)...)
-		}
-	}
-	out := make(RuleMap)
-	for prefix, catName := range prefixToCategory {
-		meta, ok := cfg[catName]
-		if !ok {
-			continue // unreachable: categoriesWithDefaults holds every default category
-		}
-		if meta.Disabled {
-			// "disabled": true leaves the category out of the RuleMap, and the engine that reads its
-			// base score keeps the default. An engine is switched off by base_score 0 or its own
-			// policy.
-			continue
-		}
-		out[prefix] = RuleMeta{
-			Category:    catName,
-			BaseScore:   meta.BaseScore,
-			Sensitivity: meta.Sensitivity,
-			Confidence:  meta.Confidence,
-		}
-	}
-	return &LoadResult{
-		RuleMap:                  out,
-		BlockThreshold:           blockThresh,
-		LogThreshold:             logThresh,
-		RequestBodyLimit:         requestBodyLimit,
-		RequestBodyInMemoryLimit: requestBodyInMemoryLimit,
-		ResponseBodyLimit:        responseBodyLimit,
-		SIEM:                     siemCfg,
-		BlockPolicy:              blockPolicy,
-		FastScan:                 ssrfBlocklist,
-		SSRFBlocklist:            ssrfBlocklist,
-		Geo:                      geo,
-		L7Flood:                  l7Flood,
-		BotProtection:            botProtection,
-		SemanticPolicies:         semanticPolicies,
-		PathExceptions:           pathExceptions,
-		Challenge:                challenge,
-		ContentScan:              contentScan,
-		ignored:                  ignored,
-	}, nil
-}
-
 // defaultCategoriesJSON holds the category scores the semantic engines still read through the rule map. The
 // default document does not carry them (a saved document holds no category score), so they live here.
 const defaultCategoriesJSON = `{"LFI":{"base_score":180},"PHP":{"base_score":190},"RCE":{"base_score":200},"SSRF":{"base_score":180},"XSS":{"base_score":150},"Java":{"base_score":190},"SQLi":{"base_score":180},"Python":{"base_score":190},"ProtocolAttack":{"base_score":100}}`
@@ -1476,41 +1075,88 @@ func validateRules(data []byte) (*LoadResult, error) {
 
 // validateLoadResult checks thresholds, block_policy, categories, body limits, geo, siem.
 func validateLoadResult(r *LoadResult, raw []byte) error {
-	const maxScore = 9999
-	const maxBodyBytes = 1024 * 1024 * 1024 // 1G
-
-	if r.LogThreshold < 0 || r.LogThreshold > maxScore {
-		return fmt.Errorf("thresholds.log must be 0–%d", maxScore)
+	if err := validateThresholds(r); err != nil {
+		return err
 	}
-	if r.BlockThreshold < 0 || r.BlockThreshold > maxScore {
-		return fmt.Errorf("thresholds.block must be 0–%d", maxScore)
+	if err := validateBlockPolicy(r.BlockPolicy); err != nil {
+		return err
+	}
+	if err := validateCategories(r.RuleMap); err != nil {
+		return err
+	}
+	if err := validateBodyLimits(r); err != nil {
+		return err
+	}
+	if err := validateBotProtection(r.BotProtection); err != nil {
+		return err
+	}
+	if err := validateGeo(r.Geo); err != nil {
+		return err
+	}
+	if err := validateL7Flood(r.L7Flood); err != nil {
+		return err
+	}
+	if err := validateSIEM(r.SIEM); err != nil {
+		return err
+	}
+	if err := validateSemanticPolicies(r.SemanticPolicies); err != nil {
+		return err
+	}
+	if err := validatePathExceptions(r.PathExceptions); err != nil {
+		return err
+	}
+	if err := validateContentScan(r.ContentScan); err != nil {
+		return err
+	}
+	// Validate raw body limits strings from raw JSON so we can reject invalid format
+	return validateBodyLimitsFromRaw(raw)
+}
+
+const (
+	maxThresholdScore = 9999
+	maxBodyBytes      = 1024 * 1024 * 1024 // 1G
+)
+
+func validateThresholds(r *LoadResult) error {
+	if r.LogThreshold < 0 || r.LogThreshold > maxThresholdScore {
+		return fmt.Errorf("thresholds.log must be 0–%d", maxThresholdScore)
+	}
+	if r.BlockThreshold < 0 || r.BlockThreshold > maxThresholdScore {
+		return fmt.Errorf("thresholds.block must be 0–%d", maxThresholdScore)
 	}
 	if r.LogThreshold > r.BlockThreshold {
 		return errors.New("thresholds.log must not be greater than thresholds.block")
 	}
+	return nil
+}
 
-	if r.BlockPolicy != nil {
-		if r.BlockPolicy.BlockAfterNBlocks < 1 || r.BlockPolicy.BlockAfterNBlocks > 999 {
-			return errors.New("block_policy.block_after_n_blocks must be 1–999")
+func validateBlockPolicy(p *BlockPolicyConfig) error {
+	if p == nil {
+		return nil
+	}
+	if p.BlockAfterNBlocks < 1 || p.BlockAfterNBlocks > 999 {
+		return errors.New("block_policy.block_after_n_blocks must be 1–999")
+	}
+	if p.BlockDurationSec < 1 || p.BlockDurationSec > 604800 {
+		return errors.New("block_policy.block_duration_sec must be 1–604800 (max 7 days)")
+	}
+	if t := p.Target; t != BlockTargetWAF && t != BlockTargetKernel {
+		return errors.New("block_policy.target must be waf or kernel")
+	}
+	for _, k := range p.KeyFields {
+		k = strings.TrimSpace(k)
+		if k == "" {
+			continue
 		}
-		if r.BlockPolicy.BlockDurationSec < 1 || r.BlockPolicy.BlockDurationSec > 604800 {
-			return errors.New("block_policy.block_duration_sec must be 1–604800 (max 7 days)")
-		}
-		if t := r.BlockPolicy.Target; t != BlockTargetWAF && t != BlockTargetKernel {
-			return errors.New("block_policy.target must be waf or kernel")
-		}
-		for _, k := range r.BlockPolicy.KeyFields {
-			k = strings.TrimSpace(k)
-			if k == "" {
-				continue
-			}
-			if !isAllowedBlockKeyField(k) {
-				return fmt.Errorf("block_policy.key_fields: field not supported: %q (allowed: remote_addr, user_agent, host, request_id, or header:Header-Name)", k)
-			}
+		if !isAllowedBlockKeyField(k) {
+			return fmt.Errorf("block_policy.key_fields: field not supported: %q (allowed: remote_addr, user_agent, host, request_id, or header:Header-Name)", k)
 		}
 	}
+	return nil
+}
 
-	for _, meta := range r.RuleMap {
+func validateCategories(rules RuleMap) error {
+	for _, meta := range rules {
 		if meta.BaseScore < 0 || meta.BaseScore > 999 {
 			return fmt.Errorf("categories.%s.base_score must be 0–999", meta.Category)
 		}
@@ -1521,7 +1167,10 @@ func validateLoadResult(r *LoadResult, raw []byte) error {
 			return fmt.Errorf("categories.%s.confidence must be 0–1", meta.Category)
 		}
 	}
+	return nil
+}
 
+func validateBodyLimits(r *LoadResult) error {
 	if r.RequestBodyLimit > 0 && r.RequestBodyLimit > maxBodyBytes {
 		return errors.New("request_body_limit max 1G")
 	}
@@ -1531,194 +1180,243 @@ func validateLoadResult(r *LoadResult, raw []byte) error {
 	if r.ResponseBodyLimit > 0 && r.ResponseBodyLimit > maxBodyBytes {
 		return errors.New("response_body_limit max 1G")
 	}
+	return nil
+}
 
-	if r.BotProtection != nil {
-		validMode := map[string]bool{"off": true, "log": true, "block": true, "score": true}
-		if !validMode[r.BotProtection.Mode] {
-			return fmt.Errorf("bot_protection.mode must be one of: off, log, block, score")
+func validateBotProtection(b *BotProtectionConfig) error {
+	if b == nil {
+		return nil
+	}
+	validMode := map[string]bool{"off": true, "log": true, "block": true, "score": true}
+	if !validMode[b.Mode] {
+		return fmt.Errorf("bot_protection.mode must be one of: off, log, block, score")
+	}
+	if b.BaseScore < 0 || b.BaseScore > 999 {
+		return errors.New("bot_protection.base_score must be 0–999")
+	}
+	return nil
+}
+
+func validateGeo(g *GeoConfig) error {
+	if g == nil {
+		return nil
+	}
+	for _, c := range g.BlockCountries {
+		c = strings.TrimSpace(c)
+		if c == "" {
+			continue
 		}
-		if r.BotProtection.BaseScore < 0 || r.BotProtection.BaseScore > 999 {
-			return errors.New("bot_protection.base_score must be 0–999")
+		if !geo.ValidCountryCode(c) {
+			return fmt.Errorf("geo.block_countries: invalid country code (ISO 3166-1 alpha-2): %q", c)
 		}
 	}
-
-	if r.Geo != nil {
-		for _, c := range r.Geo.BlockCountries {
-			c = strings.TrimSpace(c)
-			if c == "" {
-				continue
-			}
-			if !geo.ValidCountryCode(c) {
-				return fmt.Errorf("geo.block_countries: invalid country code (ISO 3166-1 alpha-2): %q", c)
-			}
+	for _, c := range g.AllowCountries {
+		c = strings.TrimSpace(c)
+		if c == "" {
+			continue
 		}
-		for _, c := range r.Geo.AllowCountries {
-			c = strings.TrimSpace(c)
-			if c == "" {
-				continue
-			}
-			if !geo.ValidCountryCode(c) {
-				return fmt.Errorf("geo.allow_countries: invalid country code (ISO 3166-1 alpha-2): %q", c)
-			}
-		}
-		for _, entry := range r.Geo.BlockIPs {
-			if !validIPOrCIDR(entry) {
-				return fmt.Errorf("geo.block_ips: not a valid IP or CIDR: %q (e.g. 1.2.3.4, 10.0.0.0/8)", entry)
-			}
-		}
-		for _, entry := range r.Geo.AllowIPs {
-			if !validIPOrCIDR(entry) {
-				return fmt.Errorf("geo.allow_ips: not a valid IP or CIDR: %q (e.g. 1.2.3.4, 10.0.0.0/8)", entry)
-			}
+		if !geo.ValidCountryCode(c) {
+			return fmt.Errorf("geo.allow_countries: invalid country code (ISO 3166-1 alpha-2): %q", c)
 		}
 	}
-
-	if r.L7Flood != nil && r.L7Flood.Enabled {
-		if r.L7Flood.MaxRequests < 1 || r.L7Flood.MaxRequests > 100000 {
-			return errors.New("l7_flood.max_requests must be 1–100000")
-		}
-		if r.L7Flood.WindowSec < 1 || r.L7Flood.WindowSec > 86400 {
-			return errors.New("l7_flood.window_sec must be 1–86400 (max 24 hours)")
-		}
-		for _, k := range r.L7Flood.KeyFields {
-			k = strings.TrimSpace(k)
-			if k == "" {
-				continue
-			}
-			if !isAllowedBlockKeyField(k) {
-				return fmt.Errorf("l7_flood.key_fields: field not supported: %q (allowed: remote_addr, user_agent, host, request_id, or header:Header-Name)", k)
-			}
+	for _, entry := range g.BlockIPs {
+		if !validIPOrCIDR(entry) {
+			return fmt.Errorf("geo.block_ips: not a valid IP or CIDR: %q (e.g. 1.2.3.4, 10.0.0.0/8)", entry)
 		}
 	}
-
-	if r.SIEM != nil {
-		if r.SIEM.WebhookURL != "" {
-			u, err := url.ParseRequestURI(r.SIEM.WebhookURL)
-			if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
-				return errors.New("siem.webhook_url must be a valid URL (http or https)")
-			}
+	for _, entry := range g.AllowIPs {
+		if !validIPOrCIDR(entry) {
+			return fmt.Errorf("geo.allow_ips: not a valid IP or CIDR: %q (e.g. 1.2.3.4, 10.0.0.0/8)", entry)
 		}
 	}
+	return nil
+}
 
-	if err := validateSemanticPolicies(r.SemanticPolicies); err != nil {
+func validateL7Flood(f *L7FloodConfig) error {
+	if f == nil || !f.Enabled {
+		return nil
+	}
+	if f.MaxRequests < 1 || f.MaxRequests > 100000 {
+		return errors.New("l7_flood.max_requests must be 1–100000")
+	}
+	if f.WindowSec < 1 || f.WindowSec > 86400 {
+		return errors.New("l7_flood.window_sec must be 1–86400 (max 24 hours)")
+	}
+	for _, k := range f.KeyFields {
+		k = strings.TrimSpace(k)
+		if k == "" {
+			continue
+		}
+		if !isAllowedBlockKeyField(k) {
+			return fmt.Errorf("l7_flood.key_fields: field not supported: %q (allowed: remote_addr, user_agent, host, request_id, or header:Header-Name)", k)
+		}
+	}
+	return nil
+}
+
+func validateSIEM(s *SIEMConfig) error {
+	if s == nil || s.WebhookURL == "" {
+		return nil
+	}
+	u, err := url.ParseRequestURI(s.WebhookURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return errors.New("siem.webhook_url must be a valid URL (http or https)")
+	}
+	return nil
+}
+
+func validateContentScan(c *ContentScanConfig) error {
+	if c == nil || !c.Enabled {
+		return nil
+	}
+	if c.Mode != "" && c.Mode != "block" && c.Mode != "log" && c.Mode != "disabled" {
+		return errors.New("content_scan.mode must be 'block', 'log', or 'disabled'")
+	}
+	if c.MaxScanSizeBytes < 0 {
+		return errors.New("content_scan.max_scan_size_bytes must be >= 0")
+	}
+	return nil
+}
+
+func validatePathExceptions(exceptions []PathExceptionConfig) error {
+	if len(exceptions) > 50 {
+		return fmt.Errorf("path_exceptions: max 50 exceptions allowed (got %d)", len(exceptions))
+	}
+	for i := range exceptions {
+		if err := validatePathException(i, &exceptions[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validatePathException(i int, exc *PathExceptionConfig) error {
+	if err := validatePathOverrides(i, exc); err != nil {
 		return err
 	}
-
-	// Validate path_exceptions
-	if len(r.PathExceptions) > 50 {
-		return fmt.Errorf("path_exceptions: max 50 exceptions allowed (got %d)", len(r.PathExceptions))
-	}
-	for i, exc := range r.PathExceptions {
-		if exc.SemanticOverride != nil {
-			encoded, err := json.Marshal(exc.SemanticOverride)
-			if err != nil {
-				return err
-			}
-			var policies SemanticPoliciesConfig
-			if err := json.Unmarshal(encoded, &policies); err != nil {
-				return err
-			}
-			if err := validateSemanticPolicies(&policies); err != nil {
-				return fmt.Errorf("path_exceptions[%d]: %w", i, err)
-			}
-		}
-		if exc.Tuning != nil {
-			// Path-rule tuning rejects scan_mode: the path's own
-			// inspection_off switch owns it.
-			if err := validateTuningEffect(exc.Tuning.Effect, exc.Tuning.Target, false); err != nil {
-				return fmt.Errorf("path_exceptions[%d].tuning: %w", i, err)
-			}
-		}
-		if exc.Path == "" {
-			return fmt.Errorf("path_exceptions[%d].path must not be empty", i)
-		}
-		if len(exc.Path) > 500 {
-			return fmt.Errorf("path_exceptions[%d].path too long (max 500 chars)", i)
-		}
-		switch exc.Match {
-		case "", "prefix", "exact":
-			// valid
-		case "regex":
-			if _, err := regexp.Compile(exc.Path); err != nil {
-				return fmt.Errorf("path_exceptions[%d].path invalid regex: %v", i, err)
-			}
-		default:
-			return fmt.Errorf("path_exceptions[%d].match must be 'prefix', 'exact', or 'regex' (got %q)", i, exc.Match)
-		}
-		if exc.IPRules != nil {
-			if exc.IPRules.Mode != "allowlist" && exc.IPRules.Mode != "blocklist" {
-				return fmt.Errorf("path_exceptions[%d].ip_rules.mode must be 'allowlist' or 'blocklist'", i)
-			}
-			if len(exc.IPRules.IPs) == 0 {
-				return fmt.Errorf("path_exceptions[%d].ip_rules.ips must not be empty when ip_rules is set", i)
-			}
-		}
-		if exc.Block != nil {
-			if exc.Block.Status != 0 && (exc.Block.Status < 400 || exc.Block.Status > 599) {
-				return fmt.Errorf("path_exceptions[%d].block.status must be 400..599 (default 403)", i)
-			}
-			if len(exc.Block.Message) > 200 {
-				return fmt.Errorf("path_exceptions[%d].block.message too long (max 200 chars)", i)
-			}
-		}
-		if exc.RateLimit != nil {
-			if exc.RateLimit.MaxRequests < 1 || exc.RateLimit.MaxRequests > 1_000_000 {
-				return fmt.Errorf("path_exceptions[%d].rate_limit.max_requests must be 1..1000000", i)
-			}
-			if exc.RateLimit.WindowSec < 1 || exc.RateLimit.WindowSec > 86400 {
-				return fmt.Errorf("path_exceptions[%d].rate_limit.window_sec must be 1..86400", i)
-			}
-		}
-		if exc.BodySizeLimit < 0 {
-			return fmt.Errorf("path_exceptions[%d].body_size_limit must be >= 0", i)
-		}
-		if exc.LoginProtection != nil && exc.LoginProtection.Enabled {
-			if exc.LoginProtection.MaxAttempts <= 0 {
-				return fmt.Errorf("path_exceptions[%d].login_protection.max_attempts must be > 0", i)
-			}
-			if exc.LoginProtection.WindowSec <= 0 {
-				return fmt.Errorf("path_exceptions[%d].login_protection.window_sec must be > 0", i)
-			}
-		}
-		for j, fr := range exc.FieldRules {
-			if fr.Field == "" {
-				return fmt.Errorf("path_exceptions[%d].field_rules[%d].field must not be empty", i, j)
-			}
-			if fr.Action != "mask" && fr.Action != "encrypt_aes" && fr.Action != "decrypt_aes" {
-				return fmt.Errorf("path_exceptions[%d].field_rules[%d].action must be 'mask', 'encrypt_aes', or 'decrypt_aes'", i, j)
-			}
-			if (fr.Action == "encrypt_aes" || fr.Action == "decrypt_aes") && len(fr.AESKey) != 64 {
-				return fmt.Errorf("path_exceptions[%d].field_rules[%d].aes_key must be 64 hex chars (AES-256)", i, j)
-			}
-		}
-		if exc.ResponseDecryptAES != "" && len(exc.ResponseDecryptAES) != 64 {
-			return fmt.Errorf("path_exceptions[%d].response_decrypt_aes must be 64 hex chars (AES-256)", i)
-		}
-		for j, rfr := range exc.ResponseFieldRules {
-			if rfr.Field == "" {
-				return fmt.Errorf("path_exceptions[%d].response_field_rules[%d].field must not be empty", i, j)
-			}
-			if rfr.Action != "decrypt_aes" {
-				return fmt.Errorf("path_exceptions[%d].response_field_rules[%d].action must be 'decrypt_aes'", i, j)
-			}
-			if len(rfr.AESKey) != 64 {
-				return fmt.Errorf("path_exceptions[%d].response_field_rules[%d].aes_key must be 64 hex chars (AES-256)", i, j)
-			}
-		}
-	}
-
-	if r.ContentScan != nil && r.ContentScan.Enabled {
-		if r.ContentScan.Mode != "" && r.ContentScan.Mode != "block" && r.ContentScan.Mode != "log" && r.ContentScan.Mode != "disabled" {
-			return errors.New("content_scan.mode must be 'block', 'log', or 'disabled'")
-		}
-		if r.ContentScan.MaxScanSizeBytes < 0 {
-			return errors.New("content_scan.max_scan_size_bytes must be >= 0")
-		}
-	}
-
-	// Validate raw body limits strings from raw JSON so we can reject invalid format
-	if err := validateBodyLimitsFromRaw(raw); err != nil {
+	if err := validatePathPattern(i, exc); err != nil {
 		return err
+	}
+	if err := validatePathAccessRules(i, exc); err != nil {
+		return err
+	}
+	return validatePathFieldRules(i, exc)
+}
+
+// validatePathOverrides checks the semantic override and the tuning of a path exception.
+func validatePathOverrides(i int, exc *PathExceptionConfig) error {
+	if exc.SemanticOverride != nil {
+		encoded, err := json.Marshal(exc.SemanticOverride)
+		if err != nil {
+			return err
+		}
+		var policies SemanticPoliciesConfig
+		if err := json.Unmarshal(encoded, &policies); err != nil {
+			return err
+		}
+		if err := validateSemanticPolicies(&policies); err != nil {
+			return fmt.Errorf("path_exceptions[%d]: %w", i, err)
+		}
+	}
+	if exc.Tuning != nil {
+		// Path-rule tuning rejects scan_mode: the path's own
+		// inspection_off switch owns it.
+		if err := validateTuningEffect(exc.Tuning.Effect, exc.Tuning.Target, false); err != nil {
+			return fmt.Errorf("path_exceptions[%d].tuning: %w", i, err)
+		}
+	}
+	return nil
+}
+
+// validatePathPattern checks the path and match type of a path exception.
+func validatePathPattern(i int, exc *PathExceptionConfig) error {
+	if exc.Path == "" {
+		return fmt.Errorf("path_exceptions[%d].path must not be empty", i)
+	}
+	if len(exc.Path) > 500 {
+		return fmt.Errorf("path_exceptions[%d].path too long (max 500 chars)", i)
+	}
+	switch exc.Match {
+	case "", "prefix", "exact":
+		// valid
+	case "regex":
+		if _, err := regexp.Compile(exc.Path); err != nil {
+			return fmt.Errorf("path_exceptions[%d].path invalid regex: %v", i, err)
+		}
+	default:
+		return fmt.Errorf("path_exceptions[%d].match must be 'prefix', 'exact', or 'regex' (got %q)", i, exc.Match)
+	}
+	return nil
+}
+
+// validatePathAccessRules checks the IP rules, block, rate limit, body size and login protection
+// of a path exception.
+func validatePathAccessRules(i int, exc *PathExceptionConfig) error {
+	if exc.IPRules != nil {
+		if exc.IPRules.Mode != "allowlist" && exc.IPRules.Mode != "blocklist" {
+			return fmt.Errorf("path_exceptions[%d].ip_rules.mode must be 'allowlist' or 'blocklist'", i)
+		}
+		if len(exc.IPRules.IPs) == 0 {
+			return fmt.Errorf("path_exceptions[%d].ip_rules.ips must not be empty when ip_rules is set", i)
+		}
+	}
+	if exc.Block != nil {
+		if exc.Block.Status != 0 && (exc.Block.Status < 400 || exc.Block.Status > 599) {
+			return fmt.Errorf("path_exceptions[%d].block.status must be 400..599 (default 403)", i)
+		}
+		if len(exc.Block.Message) > 200 {
+			return fmt.Errorf("path_exceptions[%d].block.message too long (max 200 chars)", i)
+		}
+	}
+	if exc.RateLimit != nil {
+		if exc.RateLimit.MaxRequests < 1 || exc.RateLimit.MaxRequests > 1_000_000 {
+			return fmt.Errorf("path_exceptions[%d].rate_limit.max_requests must be 1..1000000", i)
+		}
+		if exc.RateLimit.WindowSec < 1 || exc.RateLimit.WindowSec > 86400 {
+			return fmt.Errorf("path_exceptions[%d].rate_limit.window_sec must be 1..86400", i)
+		}
+	}
+	if exc.BodySizeLimit < 0 {
+		return fmt.Errorf("path_exceptions[%d].body_size_limit must be >= 0", i)
+	}
+	if exc.LoginProtection != nil && exc.LoginProtection.Enabled {
+		if exc.LoginProtection.MaxAttempts <= 0 {
+			return fmt.Errorf("path_exceptions[%d].login_protection.max_attempts must be > 0", i)
+		}
+		if exc.LoginProtection.WindowSec <= 0 {
+			return fmt.Errorf("path_exceptions[%d].login_protection.window_sec must be > 0", i)
+		}
+	}
+	return nil
+}
+
+// validatePathFieldRules checks the request field rules, the response decryption key and the
+// response field rules of a path exception.
+func validatePathFieldRules(i int, exc *PathExceptionConfig) error {
+	for j, fr := range exc.FieldRules {
+		if fr.Field == "" {
+			return fmt.Errorf("path_exceptions[%d].field_rules[%d].field must not be empty", i, j)
+		}
+		if fr.Action != "mask" && fr.Action != "encrypt_aes" && fr.Action != "decrypt_aes" {
+			return fmt.Errorf("path_exceptions[%d].field_rules[%d].action must be 'mask', 'encrypt_aes', or 'decrypt_aes'", i, j)
+		}
+		if (fr.Action == "encrypt_aes" || fr.Action == "decrypt_aes") && len(fr.AESKey) != 64 {
+			return fmt.Errorf("path_exceptions[%d].field_rules[%d].aes_key must be 64 hex chars (AES-256)", i, j)
+		}
+	}
+	if exc.ResponseDecryptAES != "" && len(exc.ResponseDecryptAES) != 64 {
+		return fmt.Errorf("path_exceptions[%d].response_decrypt_aes must be 64 hex chars (AES-256)", i)
+	}
+	for j, rfr := range exc.ResponseFieldRules {
+		if rfr.Field == "" {
+			return fmt.Errorf("path_exceptions[%d].response_field_rules[%d].field must not be empty", i, j)
+		}
+		if rfr.Action != "decrypt_aes" {
+			return fmt.Errorf("path_exceptions[%d].response_field_rules[%d].action must be 'decrypt_aes'", i, j)
+		}
+		if len(rfr.AESKey) != 64 {
+			return fmt.Errorf("path_exceptions[%d].response_field_rules[%d].aes_key must be 64 hex chars (AES-256)", i, j)
+		}
 	}
 	return nil
 }
