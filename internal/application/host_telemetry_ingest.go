@@ -207,6 +207,16 @@ func (h *AgentHostInfo) StoredJSON() []byte {
 	return b
 }
 
+// lastError keeps the most recent error of the sections of a batch, so a failing section does
+// not stop the ones after it.
+type lastError struct{ err error }
+
+func (l *lastError) keep(err error) {
+	if err != nil {
+		l.err = err
+	}
+}
+
 // ingestWithBody stores the decoded telemetry, using body for retry identity.
 func (s *HostTelemetryIngest) ingestWithBody(ctx context.Context, projectID, agentID, hostID string, p *HostTelemetryPayload, body []byte) error {
 	progress, release, err := s.Telemetry.BeginTelemetryBatch(ctx, projectID, agentID, p.BatchID, body)
@@ -214,9 +224,8 @@ func (s *HostTelemetryIngest) ingestWithBody(ctx context.Context, projectID, age
 		return err
 	}
 	defer release()
-	var lastErr error
+	var last lastError
 
-	// ── Resolve host_id if not provided (gRPC path without --host-key) ──
 	// When the agent connects via mTLS gRPC without a host key, hostID is
 	// populated from the agents.host_id DB column by validateHello. But for
 	// older code paths or race conditions where it's still empty, look it up
@@ -225,437 +234,259 @@ func (s *HostTelemetryIngest) ingestWithBody(ctx context.Context, projectID, age
 		hostID = s.Telemetry.GetAgentHostID(ctx, agentID)
 	}
 
-	// ── Touch host heartbeat — keeps status=online in the UI ──
-	// The first batch after a connect (or after a quiet spell) marks the
-	// host seen, so its card turns green at once even without an explicit
-	// host-key handshake; later batches at most every hostHeartbeatTouchEvery.
-	if hostID != "" {
-		if at, ok := s.claimHostTouch(hostID, time.Now()); ok {
-			if err := s.Hosts.TouchHeartbeat(ctx, projectID, hostID); err != nil {
-				s.hostTouch.CompareAndDelete(hostID, at) // retry on the next batch
-				log.Printf("[ingest] host heartbeat error: %v", err)
-			}
-		}
-	}
-
-	// ── Host info ──
+	s.touchHostHeartbeat(ctx, projectID, hostID)
 	if p.HostInfo != nil {
-		row := domain.AgentHostInfoRow{
-			Raw:         p.HostInfo.StoredJSON(),
-			Hostname:    p.HostInfo.Hostname,
-			OS:          p.HostInfo.OS,
-			OSVersion:   p.HostInfo.OSVersion,
-			Kernel:      p.HostInfo.KernelRel,
-			Arch:        p.HostInfo.Arch,
-			CPUCount:    p.HostInfo.CPUCount,
-			MemoryTotal: int64(p.HostInfo.MemoryTotal),
-			VirtType:    p.HostInfo.VirtType,
-			Version:     p.HostInfo.AgentVersion,
-			Kind:        p.HostInfo.AgentKind,
-			BootUnix:    p.HostInfo.BootTime,
-		}
-		if err := s.Telemetry.UpdateAgentHostInfo(ctx, projectID, agentID, row); err != nil {
-			log.Printf("[ingest] host info update error: %v", err)
-		}
-		// Propagate to parent host row whenever host_id is known (covers both
-		// HTTP host-key path and gRPC mTLS path resolved above).
-		if hostID != "" {
-			if err := s.Hosts.UpdateHostInfo(ctx, projectID, hostID, row); err != nil {
-				log.Printf("[ingest] host row host_info update error: %v", err)
-			}
-		}
+		s.storeHostInfo(ctx, projectID, agentID, hostID, p.HostInfo)
 	}
+	last.keep(s.storeStatus(ctx, projectID, agentID, p))
+	last.keep(s.storeMetrics(ctx, projectID, agentID, p.Metrics))
+	last.keep(s.storeFirewallEvents(ctx, agentID, p.Events, progress))
+	last.keep(s.storeConnections(ctx, agentID, p.Connections))
+	last.keep(s.storeBandwidth(ctx, agentID, p.Bandwidth))
 
-	// ── Status ──
-	if len(p.EBPFStatus) > 0 || len(p.TraceStatus) > 0 {
-		combined := make(map[string]json.RawMessage)
-		if len(p.EBPFStatus) > 0 {
-			combined["ebpf"] = withTelemetryDelivery(p.EBPFStatus, p.TelemetryDelivery, p.TelemetrySendFailures)
-		}
-		if len(p.TraceStatus) > 0 {
-			combined["trace"] = withTelemetryDelivery(p.TraceStatus, p.TelemetryDelivery, p.TelemetrySendFailures)
-		}
-		b, _ := json.Marshal(combined)
-		if err := s.Telemetry.InsertStatus(ctx, projectID, agentID, b); err != nil {
-			lastErr = err
-			log.Printf("[ingest] status insert error: %v", err)
-		}
+	var rules traceRuleSet
+	last.keep(s.storeTraceEvents(ctx, agentID, p, progress, &rules))
+	s.syncForwardFilter(ctx, projectID, agentID, p, &rules)
+	last.keep(s.storeTraceStats(ctx, projectID, agentID, p.TraceStats))
+	last.keep(s.storeEnforcement(ctx, agentID, p.Enforcement, progress))
 
-		// Auto-resync: if the agent reports fewer loaded policies than the
-		// server has persisted, replay each persisted policy to the agent.
-		// This recovers the in-memory PolicyEngine after an agent restart
-		// (BPF objects are pinned and survive, but PolicyEngine is not).
-		if len(p.TraceStatus) > 0 {
-			s.maybeResyncPolicies(agentID, p.TraceStatus)
-		}
-	}
-
-	// ── Metrics ──
-	if len(p.Metrics) > 0 {
-		var m metricsPayload
-		if err := json.Unmarshal(p.Metrics, &m); err == nil {
-			row := &domain.EBPFMetricsRow{
-				RxPackets:           m.RxPackets,
-				RxBytes:             m.RxBytes,
-				TxPackets:           m.TxPackets,
-				TxBytes:             m.TxBytes,
-				DroppedPackets:      m.DroppedPackets,
-				DroppedBytes:        m.DroppedBytes,
-				WouldDropPackets:    m.WouldDropPackets,
-				WouldDropBytes:      m.WouldDropBytes,
-				StateTableFull:      m.StateTableFull,
-				PacketParseFailures: m.PacketParseFailures,
-				RatelimitedPackets:  m.RatelimitedPackets,
-				SynfloodDrops:       m.SynfloodDrops,
-				BlocklistDrops:      m.BlocklistDrops,
-				AllowlistPasses:     m.AllowlistPasses,
-				GeoblockDrops:       m.GeoblockDrops,
-				ConntrackEntries:    m.ConntrackEntries,
-				PortScanDrops:       m.PortScanDrops,
-				PortPolicyDrops:     m.PortPolicyDrops,
-				EgressIPDrops:       m.EgressIPDrops,
-				PPS:                 int64(m.PPS + 0.5),
-				BPS:                 int64(m.BPS + 0.5),
-				DropRatePct:         m.DropRatePct,
-			}
-			if err := s.Telemetry.InsertMetrics(ctx, projectID, agentID, row); err != nil {
-				lastErr = err
-				log.Printf("[ingest] metrics insert error: %v", err)
-			}
-		}
-	}
-
-	// ── Events ──
-	if len(p.Events) > 0 && !progress.Done("firewall") {
-		var rows []domain.EBPFEventRow
-		for i := range p.Events {
-			e := &p.Events[i]
-			ts, _ := time.Parse(time.RFC3339Nano, e.Timestamp)
-			rows = append(rows, domain.EBPFEventRow{
-				SrcIP:     e.SrcIP,
-				DstIP:     e.DstIP,
-				SrcPort:   e.SrcPort,
-				DstPort:   e.DstPort,
-				Proto:     e.Proto,
-				Action:    e.Action,
-				Reason:    e.Reason,
-				TCPFlags:  e.TCPFlags,
-				PktLen:    e.PktLen,
-				RuleID:    e.RuleID,
-				EventTime: ts,
-			})
-		}
-		if err := s.Telemetry.InsertEvents(ctx, agentID, rows); err != nil {
-			lastErr = err
-			log.Printf("[ingest] events insert error (%d): %v", len(rows), err)
-		} else {
-			progress.Mark("firewall")
-		}
-	}
-
-	// ── Connections ──
-	if len(p.Connections) > 0 {
-		var rows []domain.EBPFConnectionRow
-		for i := range p.Connections {
-			c := &p.Connections[i]
-			fs, _ := time.Parse(time.RFC3339Nano, c.FirstSeen)
-			ls, _ := time.Parse(time.RFC3339Nano, c.LastSeen)
-			rows = append(rows, domain.EBPFConnectionRow{
-				SrcIP:     c.SrcIP,
-				DstIP:     c.DstIP,
-				SrcPort:   c.SrcPort,
-				DstPort:   c.DstPort,
-				Proto:     c.Proto,
-				State:     c.State,
-				FirstSeen: fs,
-				LastSeen:  ls,
-				Packets:   c.Packets,
-				Bytes:     c.Bytes,
-			})
-		}
-		if err := s.Telemetry.InsertConnections(ctx, agentID, rows); err != nil {
-			lastErr = err
-			log.Printf("[ingest] connections insert error: %v", err)
-		}
-	}
-
-	// ── Bandwidth ──
-	if len(p.Bandwidth) > 0 {
-		var rows []domain.EBPFBandwidthRow
-		for i := range p.Bandwidth {
-			b := &p.Bandwidth[i]
-			rows = append(rows, domain.EBPFBandwidthRow{
-				IP:             b.IP,
-				IngressBytes:   b.IngressBytes,
-				EgressBytes:    b.EgressBytes,
-				IngressPackets: b.IngressPackets,
-				EgressPackets:  b.EgressPackets,
-				IngressBPS:     b.IngressBPS,
-				EgressBPS:      b.EgressBPS,
-			})
-		}
-		if err := s.Telemetry.InsertBandwidth(ctx, agentID, rows); err != nil {
-			lastErr = err
-			log.Printf("[ingest] bandwidth insert error: %v", err)
-		}
-	}
-
-	// ── Trace events ──
-	// Filter noise: always keep process and security events (they are
-	// infrequent and diagnostically important). For file/network events,
-	// only keep severity >= medium (2) or enforced (action != 0).
-	// info=0, low=1, medium=2, high=3, critical=4; action monitor=0.
-	//
-	// A host agent with a forwarding filter does not send the
-	// events this loop would discard with no effect, and reports the rule
-	// hits they carried (p.TraceForward). Any new use of an event in this
-	// loop before storeTraceEvent, or a change to what decides it, must be
-	// reflected in TraceForwardFilter.decide with a TraceForwardRevision
-	// bump.
-	//
-	// Detection rules are loaded once for the whole batch (30s cached).
-	traceProjectID, traceHostID := "", ""
-	var detectionRules []domain.DetectionRule
-	var detectionRulesErr error
-	traceRulesLoaded := false
-	loadTraceRules := func() {
-		if traceRulesLoaded {
-			return
-		}
-		traceRulesLoaded = true
-		traceProjectID = s.Telemetry.GetAgentProjectID(ctx, agentID)
-		traceHostID = s.Telemetry.GetAgentHostID(ctx, agentID)
-		if traceProjectID != "" && traceHostID != "" {
-			detectionRules, detectionRulesErr = s.Rules.ListRules(ctx, traceProjectID, traceHostID)
-		}
-	}
-	forwardHits := p.TraceForward != nil && len(p.TraceForward.RuleHits) > 0
-	if (len(p.TraceEvents) > 0 || forwardHits) && !progress.Done("trace") {
-		loadTraceRules()
-		projectID := traceProjectID
-		evaluator := NewTraceRuleEvaluator(detectionRules)
-
-		var rows []domain.TraceEventRow
-		// ruleIDs[i] is the detection rule that matched rows[i], for the repeat cap.
-		var ruleIDs []string
-		// incident candidates aggregated per "technique\x00comm" for this batch
-		type incAgg struct {
-			technique, tactic, comm, sevName, sample string
-			severity                                 int
-			count                                    int64
-		}
-		incCandidates := map[string]*incAgg{}
-		detectionHits := map[string]int{}
-		// Hits of the events the agent's filter dropped.
-		for id, n := range forwardedRuleHits(p.TraceForward, evaluator) {
-			detectionHits[id] += n
-		}
-		for i := range p.TraceEvents {
-			t := &p.TraceEvents[i]
-			preRuleSeverity := t.Severity
-			matched := ""
-			if !t.OutcomeUpdate {
-				// Phases 0-2: paths, lineage context, detection rules.
-				suppressed, matchedID, pre := ClassifyTraceEvent(t, evaluator)
-				preRuleSeverity = pre
-				matched = matchedID
-				if suppressed {
-					if matchedID != "" {
-						if !t.OutcomeUpdate {
-							detectionHits[matchedID]++
-						}
-					}
-					continue // event suppressed by rule
-				} else if matchedID != "" {
-					if !t.OutcomeUpdate {
-						detectionHits[matchedID]++
-					}
-				}
-
-				// Multi-stage temporal correlation:
-				// a completed attack chain escalates this event to CRITICAL
-				// so the incident surfaces as an active compromise.
-				tsC, _ := time.Parse(time.RFC3339Nano, t.Timestamp)
-				ev := toCorrelationEvent(t, tsC)
-				ev.Host = agentID
-				if completed := Correlations().EvaluateRules(projectID, ev); len(completed) > 0 {
-					applyCorrelation(t, completed)
-				}
-			}
-			if !storeTraceEvent(t, preRuleSeverity) {
-				continue // drop info/low file/network noise
-			}
-			ts, _ := time.Parse(time.RFC3339Nano, t.Timestamp)
-			rows = append(rows, domain.TraceEventRow{
-				PID:          t.PID,
-				TID:          t.TID,
-				PPID:         t.PPID,
-				UID:          t.UID,
-				GID:          t.GID,
-				EventType:    t.EventType,
-				EventName:    t.EventName,
-				Category:     t.Category,
-				Severity:     t.Severity,
-				SeverityName: t.SeverityName,
-				Comm:         t.Comm,
-				Filename:     t.Filename,
-				Args:         t.Args,
-				Flags:        t.Flags,
-				RetVal:       t.RetVal,
-				Detail:       t.Detail,
-				Port:         t.Port,
-				AddrFamily:   t.AddrFamily,
-				Addr:         t.Addr,
-				Description:  t.Description,
-				Action:       t.Action,
-				ActionName:   t.ActionName,
-				EventID:      t.EventID, OutcomeUpdate: t.OutcomeUpdate, SignalOutcome: t.SignalOutcome, SignalError: t.SignalError, ActivityOutcome: t.ActivityOutcome, ProcessStartNS: t.ProcessStartNS,
-				PolicyID:        t.PolicyID,
-				EventTime:       ts,
-				ParentComm:      t.ParentComm,
-				GrandparentComm: t.GrandparentComm,
-				ContainerID:     t.ContainerID,
-				ContainerImage:  t.ContainerImage,
-				ContainerName:   t.ContainerName,
-				IsContainer:     t.IsContainer,
-				IsPrivileged:    t.IsPrivileged,
-				K8sPod:          t.K8sPod,
-				K8sNamespace:    t.K8sNamespace,
-			})
-			ruleIDs = append(ruleIDs, matched)
-			if t.Severity >= 3 && !t.OutcomeUpdate { // only initial event creates incident
-				tech, tac := incidentMITRE(t)
-				key := tech + "\x00" + t.Comm
-				ag := incCandidates[key]
-				if ag == nil {
-					ag = &incAgg{technique: tech, tactic: tac, comm: t.Comm,
-						severity: t.Severity, sevName: t.SeverityName, sample: t.Description}
-					incCandidates[key] = ag
-				}
-				ag.count++
-				if t.Severity > ag.severity {
-					ag.severity = t.Severity
-					ag.sevName = t.SeverityName
-					ag.sample = t.Description
-				}
-			}
-		}
-		// Rule hits and incidents above counted every event; the repeat cap
-		// bounds only what is stored.
-		repeat := s.repeatCap().begin(agentID, len(rows) > 0)
-		defer repeat.finish(false)
-		rows = repeat.apply(rows, ruleIDs)
-		traceErr := s.admitTrace(ctx, agentID, rows)
-		repeat.finish(traceErr == nil)
-		if traceErr != nil {
-			lastErr = traceErr
-			log.Printf("[ingest] trace events admission failed")
-		}
-		// Upsert incidents for high/critical events (best-effort; never fail
-		// telemetry storage on incident errors).
-		if traceErr == nil {
-			s.Rules.IncrementHitCounts(ctx, projectID, detectionHits)
-			if projectID != "" {
-				for _, ag := range incCandidates {
-					inc := domain.HostIncident{
-						ProjectID: projectID, AgentID: agentID,
-						TechniqueID: ag.technique, Tactic: ag.tactic, Comm: ag.comm,
-						Severity: ag.severity, SeverityName: ag.sevName, SampleDesc: ag.sample,
-					}
-					if err := s.Incidents.Upsert(ctx, inc, ag.count); err != nil {
-						log.Printf("[ingest] incident upsert error (tech=%s comm=%s): %v", ag.technique, ag.comm, err)
-					}
-				}
-			}
-			progress.Mark("trace")
-		}
-	} else if len(p.TraceEvents) == 0 && !forwardHits {
-		// An idle agent's status batch still closes the windows that ended.
-		s.flushTraceRepeats(ctx, agentID)
-	}
-
-	// ── Trace forwarding filter ──
-	if p.TraceForward != nil && s.ForwardFilters != nil {
-		loadTraceRules()
-		if detectionRulesErr == nil { // never a filter built from a failed read
-			s.syncTraceForwardFilter(projectID, agentID, traceProjectID, traceHostID, detectionRules, p.TraceForward.Digest)
-		}
-	}
-
-	// ── Trace stats ──
-	if len(p.TraceStats) > 0 {
-		if err := s.Telemetry.InsertTraceStats(ctx, projectID, agentID, p.TraceStats); err != nil {
-			lastErr = err
-			log.Printf("[ingest] trace stats insert error: %v", err)
-		}
-	}
-
-	// ── Enforcement log ──
-	if len(p.Enforcement) > 0 && !progress.Done("enforcement") {
-		var rows []domain.EnforcementLogRow
-		type policyHit struct {
-			name  string
-			delta int64
-		}
-		hitIncr := make(map[int]*policyHit)
-		for i := range p.Enforcement {
-			e := &p.Enforcement[i]
-			ts, _ := time.Parse(time.RFC3339Nano, e.Timestamp)
-			evtData, _ := gojson.Marshal(e.Event)
-			mode := e.Mode
-			if mode == "" {
-				mode = "userspace"
-			}
-			rows = append(rows, domain.EnforcementLogRow{
-				PolicyID:      e.PolicyID,
-				PolicyName:    e.PolicyName,
-				Action:        e.Action,
-				Success:       e.Success,
-				Mode:          mode,
-				FailureReason: e.FailureReason,
-				EventData:     evtData,
-				EventTime:     ts,
-				// MITRE denormalization — empty strings are fine, the
-				// repo stores them and the UI treats empty as "n/a".
-				MITRETechniqueID:   e.MITRETechniqueID,
-				MITRETechniqueName: e.MITRETechniqueName,
-				MITRETactic:        e.MITRETactic,
-				Severity:           e.Severity,
-				Tags:               e.Tags,
-			})
-			if e.PolicyID > 0 && e.Mode != "deferred_outcome" {
-				if h := hitIncr[e.PolicyID]; h == nil {
-					hitIncr[e.PolicyID] = &policyHit{name: e.PolicyName, delta: 1}
-				} else {
-					h.delta++
-				}
-			}
-		}
-		enforcementErr := s.admitEnforcement(ctx, agentID, rows)
-		if enforcementErr != nil {
-			lastErr = enforcementErr
-			log.Printf("[ingest] enforcement admission failed")
-		}
-		// Persist hit counts into ebpf_trace_policies so the UI shows live totals.
-		// Policy IDs are agent-assigned and can change across restarts, so we try
-		// to match by policy_id first and fall back to name-based matching which
-		// also resyncs the policy_id column for future lookups.
-		if enforcementErr == nil {
-			for pid, hit := range hitIncr {
-				if err := s.Telemetry.IncrementTracePolicyHitCount(ctx, agentID, pid, hit.name, hit.delta); err != nil {
-					log.Printf("[ingest] trace policy hit count increment error: %v", err)
-				}
-			}
-			progress.Mark("enforcement")
-		}
-	}
-
-	// ── Rule hit counts ──
 	if p.RuleStats != nil {
 		s.updateRuleHitCounts(ctx, projectID, agentID, p.RuleStats)
 	}
+	return last.err
+}
 
-	return lastErr
+// touchHostHeartbeat keeps status=online in the UI. The first batch after a connect (or after a
+// quiet spell) marks the host seen, so its card turns green at once even without an explicit
+// host-key handshake; later batches at most every hostHeartbeatTouchEvery.
+func (s *HostTelemetryIngest) touchHostHeartbeat(ctx context.Context, projectID, hostID string) {
+	if hostID == "" {
+		return
+	}
+	if at, ok := s.claimHostTouch(hostID, time.Now()); ok {
+		if err := s.Hosts.TouchHeartbeat(ctx, projectID, hostID); err != nil {
+			s.hostTouch.CompareAndDelete(hostID, at) // retry on the next batch
+			log.Printf("[ingest] host heartbeat error: %v", err)
+		}
+	}
+}
+
+func (s *HostTelemetryIngest) storeHostInfo(ctx context.Context, projectID, agentID, hostID string, info *AgentHostInfo) {
+	row := domain.AgentHostInfoRow{
+		Raw:         info.StoredJSON(),
+		Hostname:    info.Hostname,
+		OS:          info.OS,
+		OSVersion:   info.OSVersion,
+		Kernel:      info.KernelRel,
+		Arch:        info.Arch,
+		CPUCount:    info.CPUCount,
+		MemoryTotal: int64(info.MemoryTotal),
+		VirtType:    info.VirtType,
+		Version:     info.AgentVersion,
+		Kind:        info.AgentKind,
+		BootUnix:    info.BootTime,
+	}
+	if err := s.Telemetry.UpdateAgentHostInfo(ctx, projectID, agentID, row); err != nil {
+		log.Printf("[ingest] host info update error: %v", err)
+	}
+	// Propagate to parent host row whenever host_id is known (covers both
+	// HTTP host-key path and gRPC mTLS path resolved above).
+	if hostID != "" {
+		if err := s.Hosts.UpdateHostInfo(ctx, projectID, hostID, row); err != nil {
+			log.Printf("[ingest] host row host_info update error: %v", err)
+		}
+	}
+}
+
+func (s *HostTelemetryIngest) storeStatus(ctx context.Context, projectID, agentID string, p *HostTelemetryPayload) error {
+	if len(p.EBPFStatus) == 0 && len(p.TraceStatus) == 0 {
+		return nil
+	}
+	combined := make(map[string]json.RawMessage)
+	if len(p.EBPFStatus) > 0 {
+		combined["ebpf"] = withTelemetryDelivery(p.EBPFStatus, p.TelemetryDelivery, p.TelemetrySendFailures)
+	}
+	if len(p.TraceStatus) > 0 {
+		combined["trace"] = withTelemetryDelivery(p.TraceStatus, p.TelemetryDelivery, p.TelemetrySendFailures)
+	}
+	b, _ := json.Marshal(combined)
+	err := s.Telemetry.InsertStatus(ctx, projectID, agentID, b)
+	if err != nil {
+		log.Printf("[ingest] status insert error: %v", err)
+	}
+
+	// Auto-resync: if the agent reports fewer loaded policies than the
+	// server has persisted, replay each persisted policy to the agent.
+	// This recovers the in-memory PolicyEngine after an agent restart
+	// (BPF objects are pinned and survive, but PolicyEngine is not).
+	if len(p.TraceStatus) > 0 {
+		s.maybeResyncPolicies(agentID, p.TraceStatus)
+	}
+	return err
+}
+
+func (s *HostTelemetryIngest) storeMetrics(ctx context.Context, projectID, agentID string, raw json.RawMessage) error {
+	if len(raw) == 0 {
+		return nil
+	}
+	var m metricsPayload
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return nil // an undecodable snapshot is skipped
+	}
+	err := s.Telemetry.InsertMetrics(ctx, projectID, agentID, metricsRow(&m))
+	if err != nil {
+		log.Printf("[ingest] metrics insert error: %v", err)
+	}
+	return err
+}
+
+func (s *HostTelemetryIngest) storeFirewallEvents(ctx context.Context, agentID string, events []eventPayload, progress *domain.TelemetryProgress) error {
+	if len(events) == 0 || progress.Done("firewall") {
+		return nil
+	}
+	rows := firewallEventRows(events)
+	if err := s.Telemetry.InsertEvents(ctx, agentID, rows); err != nil {
+		log.Printf("[ingest] events insert error (%d): %v", len(rows), err)
+		return err
+	}
+	progress.Mark("firewall")
+	return nil
+}
+
+func (s *HostTelemetryIngest) storeConnections(ctx context.Context, agentID string, conns []connPayload) error {
+	if len(conns) == 0 {
+		return nil
+	}
+	err := s.Telemetry.InsertConnections(ctx, agentID, connectionRows(conns))
+	if err != nil {
+		log.Printf("[ingest] connections insert error: %v", err)
+	}
+	return err
+}
+
+func (s *HostTelemetryIngest) storeBandwidth(ctx context.Context, agentID string, entries []bwPayload) error {
+	if len(entries) == 0 {
+		return nil
+	}
+	err := s.Telemetry.InsertBandwidth(ctx, agentID, bandwidthRows(entries))
+	if err != nil {
+		log.Printf("[ingest] bandwidth insert error: %v", err)
+	}
+	return err
+}
+
+// traceRuleSet is what trace handling needs of the agent's project and host: the ids and the
+// detection rules, read on first use because many batches carry no trace events.
+type traceRuleSet struct {
+	projectID, hostID string
+	rules             []domain.DetectionRule
+	err               error
+	loaded            bool
+}
+
+// load reads the detection rules once for the whole batch (30s cached).
+func (r *traceRuleSet) load(ctx context.Context, s *HostTelemetryIngest, agentID string) {
+	if r.loaded {
+		return
+	}
+	r.loaded = true
+	r.projectID = s.Telemetry.GetAgentProjectID(ctx, agentID)
+	r.hostID = s.Telemetry.GetAgentHostID(ctx, agentID)
+	if r.projectID != "" && r.hostID != "" {
+		r.rules, r.err = s.Rules.ListRules(ctx, r.projectID, r.hostID)
+	}
+}
+
+func (s *HostTelemetryIngest) storeTraceEvents(ctx context.Context, agentID string, p *HostTelemetryPayload, progress *domain.TelemetryProgress, rules *traceRuleSet) error {
+	forwardHits := p.TraceForward != nil && len(p.TraceForward.RuleHits) > 0
+	if len(p.TraceEvents) == 0 && !forwardHits {
+		// An idle agent's status batch still closes the windows that ended.
+		s.flushTraceRepeats(ctx, agentID)
+		return nil
+	}
+	if progress.Done("trace") {
+		return nil
+	}
+	rules.load(ctx, s, agentID)
+	projectID := rules.projectID
+	batch := classifyTraceBatch(p, agentID, projectID, NewTraceRuleEvaluator(rules.rules))
+
+	// Rule hits and incidents above counted every event; the repeat cap
+	// bounds only what is stored.
+	repeat := s.repeatCap().begin(agentID, len(batch.rows) > 0)
+	defer repeat.finish(false)
+	stored := repeat.apply(batch.rows, batch.ruleIDs)
+	err := s.admitTrace(ctx, agentID, stored)
+	repeat.finish(err == nil)
+	if err != nil {
+		log.Printf("[ingest] trace events admission failed")
+		return err
+	}
+	// Upsert incidents for high/critical events (best-effort; never fail
+	// telemetry storage on incident errors).
+	s.Rules.IncrementHitCounts(ctx, projectID, batch.detectionHits)
+	if projectID != "" {
+		s.upsertIncidents(ctx, projectID, agentID, batch.incidents)
+	}
+	progress.Mark("trace")
+	return nil
+}
+
+func (s *HostTelemetryIngest) upsertIncidents(ctx context.Context, projectID, agentID string, candidates map[string]*incidentCandidate) {
+	for _, ag := range candidates {
+		inc := domain.HostIncident{
+			ProjectID: projectID, AgentID: agentID,
+			TechniqueID: ag.technique, Tactic: ag.tactic, Comm: ag.comm,
+			Severity: ag.severity, SeverityName: ag.sevName, SampleDesc: ag.sample,
+		}
+		if err := s.Incidents.Upsert(ctx, inc, ag.count); err != nil {
+			log.Printf("[ingest] incident upsert error (tech=%s comm=%s): %v", ag.technique, ag.comm, err)
+		}
+	}
+}
+
+// syncForwardFilter tells the agent which trace events to forward, from the rules of its host.
+func (s *HostTelemetryIngest) syncForwardFilter(ctx context.Context, projectID, agentID string, p *HostTelemetryPayload, rules *traceRuleSet) {
+	if p.TraceForward == nil || s.ForwardFilters == nil {
+		return
+	}
+	rules.load(ctx, s, agentID)
+	if rules.err == nil { // never a filter built from a failed read
+		s.syncTraceForwardFilter(projectID, agentID, rules.projectID, rules.hostID, rules.rules, p.TraceForward.Digest)
+	}
+}
+
+func (s *HostTelemetryIngest) storeTraceStats(ctx context.Context, projectID, agentID string, stats json.RawMessage) error {
+	if len(stats) == 0 {
+		return nil
+	}
+	err := s.Telemetry.InsertTraceStats(ctx, projectID, agentID, stats)
+	if err != nil {
+		log.Printf("[ingest] trace stats insert error: %v", err)
+	}
+	return err
+}
+
+func (s *HostTelemetryIngest) storeEnforcement(ctx context.Context, agentID string, entries []enforcementPayload, progress *domain.TelemetryProgress) error {
+	if len(entries) == 0 || progress.Done("enforcement") {
+		return nil
+	}
+	rows, hitIncr := enforcementRows(entries)
+	if err := s.admitEnforcement(ctx, agentID, rows); err != nil {
+		log.Printf("[ingest] enforcement admission failed")
+		return err
+	}
+	// Persist hit counts into ebpf_trace_policies so the UI shows live totals.
+	// Policy IDs are agent-assigned and can change across restarts, so we try
+	// to match by policy_id first and fall back to name-based matching which
+	// also resyncs the policy_id column for future lookups.
+	for pid, hit := range hitIncr {
+		if err := s.Telemetry.IncrementTracePolicyHitCount(ctx, agentID, pid, hit.name, hit.delta); err != nil {
+			log.Printf("[ingest] trace policy hit count increment error: %v", err)
+		}
+	}
+	progress.Mark("enforcement")
+	return nil
 }
 
 // updateRuleHitCounts merges live BPF hit counts from the agent into the
