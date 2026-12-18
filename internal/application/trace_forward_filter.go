@@ -53,8 +53,11 @@ import (
 )
 
 const (
-	// traceForwardHitMax caps one rule's count in one batch report (an
-	// agent drains at most 500 trace events per batch).
+	// traceForwardHitMax caps one rule's count in one batch report. A
+	// report can carry the hits of events the agent held back over more than
+	// one batch interval (it decides events before its send queue, and keeps
+	// the hits of a broken stream for the next one); the agent sends at most
+	// this many per rule and keeps the rest for its next report.
 	traceForwardHitMax = 1 << 16
 	// traceForwardRepush: a control plane sends the same filter again to an
 	// agent that still reports another digest after this long.
