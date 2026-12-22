@@ -4,7 +4,6 @@ package engine
 
 import (
 	"regexp"
-	"strings"
 )
 
 // ChallengeType constants for ChallengeConfig.Type.
@@ -557,12 +556,8 @@ func PrepareChallengeCfg(c *ChallengeConfig) {
 	}
 	c.goodBotRegex = make([]*regexp.Regexp, 0, len(list))
 	for _, p := range list {
-		p = strings.TrimSpace(p)
-		if p == "" {
+		if p = uaPattern(p); p == "" {
 			continue
-		}
-		if !strings.ContainsAny(p, ".*+?[]()|^$\\") {
-			p = regexp.QuoteMeta(p)
 		}
 		if re, err := regexp.Compile("(?i)" + p); err == nil {
 			c.goodBotRegex = append(c.goodBotRegex, re)

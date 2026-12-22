@@ -2,7 +2,9 @@
 package engine
 
 import (
+	"fmt"
 	"regexp"
+	"regexp/syntax"
 	"strings"
 )
 
@@ -48,25 +50,76 @@ func PrepareBotProtection(cfg *BotProtectionConfig) {
 	}
 }
 
-// buildCombinedRegex compiles all patterns into a single case-insensitive alternation regex.
-// Patterns without regex metacharacters are treated as literal substrings.
-// Returns nil if patterns is empty.
-func buildCombinedRegex(patterns []string) *regexp.Regexp {
+// Limits a save puts on each User-Agent list, far above the built-in blocklist of about 700 short
+// entries, which compiles to under 10,000 instructions.
+const (
+	maxUAPatterns    = 2000
+	maxUAPatternLen  = 1024
+	maxUAListProgram = 1 << 17
+)
+
+// uaPattern returns a list entry as regex source: one without metacharacters is a literal substring.
+func uaPattern(p string) string {
+	p = strings.TrimSpace(p)
+	if !strings.ContainsAny(p, ".*+?[]()|^$\\") {
+		p = regexp.QuoteMeta(p)
+	}
+	return p
+}
+
+// combinedUASource is the single case-insensitive alternation of all patterns, "" if there are none.
+func combinedUASource(patterns []string) string {
 	parts := make([]string, 0, len(patterns))
 	for _, p := range patterns {
-		p = strings.TrimSpace(p)
-		if p == "" {
-			continue
+		if p = uaPattern(p); p != "" {
+			parts = append(parts, p)
 		}
-		if !strings.ContainsAny(p, ".*+?[]()|^$\\") {
-			p = regexp.QuoteMeta(p)
-		}
-		parts = append(parts, p)
 	}
 	if len(parts) == 0 {
+		return ""
+	}
+	return "(?i)(?:" + strings.Join(parts, "|") + ")"
+}
+
+// checkUAList bounds one list before it is compiled. A combined list is measured as one regex,
+// because entries that are no regex on their own can join into one.
+func checkUAList(name string, list []string, combined bool) error {
+	if len(list) > maxUAPatterns {
+		return fmt.Errorf("%s: max %d patterns allowed (got %d)", name, maxUAPatterns, len(list))
+	}
+	var sources []string
+	for i, p := range list {
+		if len(p) > maxUAPatternLen {
+			return fmt.Errorf("%s[%d] too long (max %d chars)", name, i, maxUAPatternLen)
+		}
+		if p = uaPattern(p); p != "" && !combined {
+			sources = append(sources, "(?i)"+p)
+		}
+	}
+	if combined {
+		sources = []string{combinedUASource(list)}
+	}
+	total := 0
+	for _, src := range sources {
+		parsed, err := syntax.Parse(src, syntax.Perl)
+		if err != nil {
+			continue // the loader cannot compile it either
+		}
+		_, floor := boundedSimplify(parsed, maxUAListProgram)
+		if total += floor; total > maxUAListProgram {
+			return fmt.Errorf("%s: %w (max %d instructions for the list)", name, ErrRuleRegexTooComplex, maxUAListProgram)
+		}
+	}
+	return nil
+}
+
+// buildCombinedRegex compiles all patterns into one regex, nil if there is none or one is invalid.
+func buildCombinedRegex(patterns []string) *regexp.Regexp {
+	source := combinedUASource(patterns)
+	if source == "" {
 		return nil
 	}
-	re, err := regexp.Compile("(?i)(?:" + strings.Join(parts, "|") + ")")
+	re, err := regexp.Compile(source)
 	if err != nil {
 		return nil
 	}

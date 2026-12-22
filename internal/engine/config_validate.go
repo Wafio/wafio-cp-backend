@@ -35,11 +35,15 @@ func ValidateRulesJSON(data []byte) error {
 // normalized document so a legacy key (NormalizeRulesJSON) is never refused: every
 // value the parser would drop is an error, and so are an unknown key under
 // semantic_policies, an engine field that has no effect (validateSaveKeys), a current key of the
-// wrong type or out of range (validateCurrentKeys) and a regex path exception over
-// maxPathRegexProgram. Returns error suitable for API response.
+// wrong type or out of range (validateCurrentKeys), a regex path exception over
+// maxPathRegexProgram and a User-Agent list or tuning target over its limits. Returns error
+// suitable for API response.
 func ValidateRulesJSONForSave(data []byte) error {
 	normalized, _ := NormalizeRulesJSON(data)
 	if err := validateCurrentKeys(normalized); err != nil {
+		return err
+	}
+	if err := checkUAPatterns(normalized); err != nil {
 		return err
 	}
 	res, err := validateRules(normalized, true)
@@ -120,13 +124,36 @@ const (
 	maxPathRegexProgram = 2048
 )
 
+// checkUAPatterns runs before the parse, which compiles the User-Agent lists. A section that does
+// not decode is one the parser drops.
+func checkUAPatterns(data []byte) error {
+	var top map[string]json.RawMessage
+	if json.Unmarshal(data, &top) != nil {
+		return nil
+	}
+	if bot := decodeSection[BotProtectionConfig](top["bot_protection"]); bot != nil {
+		if err := checkUAList("bot_protection.ua_blocklist", bot.UABlocklist, true); err != nil {
+			return err
+		}
+		if err := checkUAList("bot_protection.ua_allowlist", bot.UAAllowlist, true); err != nil {
+			return err
+		}
+	}
+	if challenge := decodeSection[ChallengeConfig](top["challenge"]); challenge != nil {
+		return checkUAList("challenge.good_bot_allowlist", challenge.GoodBotAllowlist, false)
+	}
+	return nil
+}
+
 // checkPathExceptions runs before the parse, which compiles every regex path it reads. A save also
-// holds those to the program budget; a stored document over it still loads. A list that does not decode is left to the parser, which refuses it before compiling.
+// holds those to the program budget and bounds the tuning targets; a stored document over either
+// still loads. A list that does not decode is left to the parser, which refuses it before compiling.
 func checkPathExceptions(data []byte, save bool) error {
 	var top map[string]json.RawMessage
 	var list []struct {
-		Path  string `json:"path"`
-		Match string `json:"match"`
+		Path   string            `json:"path"`
+		Match  string            `json:"match"`
+		Tuning *PathTuningConfig `json:"tuning"`
 	}
 	if json.Unmarshal(data, &top) != nil || json.Unmarshal(top["path_exceptions"], &list) != nil {
 		return nil
@@ -141,6 +168,11 @@ func checkPathExceptions(data []byte, save bool) error {
 		if save && e.Match == "regex" {
 			if _, err := regexProgram(e.Path, maxPathRegexProgram); err != nil {
 				return fmt.Errorf("path_exceptions[%d].path invalid regex: %w", i, err)
+			}
+		}
+		if save && e.Tuning != nil {
+			if err := checkTargetSize(e.Tuning.Target); err != nil {
+				return fmt.Errorf("path_exceptions[%d].tuning: target: %w", i, err)
 			}
 		}
 	}

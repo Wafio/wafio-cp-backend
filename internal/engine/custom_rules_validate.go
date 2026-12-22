@@ -21,6 +21,8 @@ const (
 	MaxTransformsPerCondition = 16
 	MaxValueLen               = 2048
 	MaxRulesPerApp            = 200
+	// Each regex component is held to MaxRuleRegexProgram as well.
+	maxTuningComponents = 256
 )
 
 // FieldSpec describes one matchable condition field for the UI and validator.
@@ -203,6 +205,9 @@ func ValidateGUIConditions(conds []RuleCondition, logic string) error {
 // engine, and so is the effect key weaken (from before action); NormalizeTuningRules
 // drops or rewrites them.
 func ValidateTuningRule(t TuningRule) error {
+	if err := checkTargetSize(t.Target); err != nil {
+		return fmt.Errorf("target: %w", err)
+	}
 	if err := ValidateGUIConditions(t.Scope.Conditions, t.Scope.Logic); err != nil {
 		return fmt.Errorf("scope: %w", err)
 	}
@@ -212,6 +217,20 @@ func ValidateTuningRule(t TuningRule) error {
 		return fmt.Errorf("invalid engine %q (semantic)", t.Engine)
 	}
 	return validateTuningEffect(t.Effect, t.Target, true)
+}
+
+// checkTargetSize bounds a tuning target before any of its components is compiled. Only saves and
+// dry runs call it, so a stored target over it still loads.
+func checkTargetSize(t TuningTarget) error {
+	if len(t.Components) > maxTuningComponents {
+		return fmt.Errorf("max %d components allowed (got %d)", maxTuningComponents, len(t.Components))
+	}
+	for i, c := range t.Components {
+		if len(c) > MaxValueLen {
+			return fmt.Errorf("components[%d] too long (max %d chars)", i, MaxValueLen)
+		}
+	}
+	return nil
 }
 
 func validateTuningTarget(t *TuningTarget) error {

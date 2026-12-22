@@ -21616,7 +21616,7 @@ components:
               type:
                 - array
                 - 'null'
-              description: 'Request parts the tuning covers: request, args, query:<name>, form:<field>, json:<pointer>, header:<name>, cookie:<name>, multipart:filename, multipart:content_type, multipart:<field>, multipart:filename:<field>.'
+              description: 'Request parts the tuning covers: request, args, query:<name>, form:<field>, json:<pointer>, header:<name>, cookie:<name>, multipart:filename, multipart:content_type, multipart:<field>, multipart:filename:<field>. A save and a dry run take at most 256, each at most 2048 characters.'
               items:
                 type: string
                 description: Component selector.
@@ -32848,12 +32848,12 @@ components:
           description: Treat an empty or '-' User-Agent as a bot.
         ua_blocklist:
           type: array
-          description: User-Agent substrings or regular expressions that mark a bot. Added to the built-in list.
+          description: 'User-Agent substrings or regular expressions that mark a bot. Added to the built-in list. A save takes at most 2000 entries of 1024 characters that compile to 131072 RE2 instructions in all.'
           items:
             type: string
         ua_allowlist:
           type: array
-          description: User-Agent patterns that skip the bot score.
+          description: 'User-Agent patterns that skip the bot score. A save takes at most 2000 entries of 1024 characters that compile to 131072 RE2 instructions in all.'
           items:
             type: string
         ja4_blocklist:
@@ -32957,7 +32957,7 @@ components:
           description: Block level 2 addresses; false (default) challenges instead.
         good_bot_allowlist:
           type: array
-          description: User-Agent patterns of known crawlers that skip the challenge.
+          description: 'User-Agent patterns of known crawlers that skip the challenge. A save takes at most 2000 entries of 1024 characters that compile to 131072 RE2 instructions in all.'
           items:
             type: string
         waf_block_format:
@@ -33195,7 +33195,7 @@ components:
               properties:
                 components:
                   type: array
-                  description: Request components the effect is limited to; empty = whole request.
+                  description: 'Request components the effect is limited to; empty = whole request. A save takes at most 256, each at most 2048 characters.'
                   items:
                     type: string
                 match:
