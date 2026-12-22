@@ -747,9 +747,9 @@ func (s *HostEventStore) copyRows(table string, columns []string, rows [][]any) 
 	}
 }
 
-// copyIsolated copies rows (agent id first) in one COPY. A refused batch is copied again per agent, then
-// row by row for a refused agent only: at most 1 + agents + rows copies. It returns the agent id of
-// each row not stored.
+// copyIsolated copies rows (agent id first) in one COPY. When PostgreSQL refuses a value in it, each
+// agent's rows are copied on their own, so a refused row costs only its agent's rows of this batch, in
+// at most 1 + agents copies. It returns the agent id of each row not stored.
 func copyIsolated(rows [][]any, copyPart func([][]any) error) (failed []string) {
 	if len(rows) == 0 {
 		return nil
@@ -758,9 +758,7 @@ func copyIsolated(rows [][]any, copyPart func([][]any) error) (failed []string) 
 	if err == nil {
 		return nil
 	}
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) {
-		// Unreachable or timed out: smaller copies would fail the same way.
+	if !valueRefused(err) {
 		for _, row := range rows {
 			failed = append(failed, row[0].(string))
 		}
@@ -775,19 +773,28 @@ func copyIsolated(rows [][]any, copyPart func([][]any) error) (failed []string) 
 		}
 		parts[id] = append(parts[id], row)
 	}
-	var refused [][]any
 	for _, id := range agents {
 		if copyPart(parts[id]) != nil {
-			refused = append(refused, parts[id]...)
-		}
-	}
-	// Row by row comes last, so it cannot use up the time of another agent's rows.
-	for i, row := range refused {
-		if copyPart(refused[i:i+1]) != nil {
-			failed = append(failed, row[0].(string))
+			for range parts[id] {
+				failed = append(failed, id)
+			}
 		}
 	}
 	return failed
+}
+
+// valueRefused reports whether PostgreSQL refused a value: a data exception (class 22), a constraint
+// (23) or a program limit (54). Any other failure, such as a full disk, would meet a smaller copy too.
+func valueRefused(err error) bool {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || len(pgErr.Code) != 5 {
+		return false
+	}
+	switch pgErr.Code[:2] {
+	case "22", "23", "54":
+		return true
+	}
+	return false
 }
 
 // runFirewallFeatureExtractor flushes the firewall feature accumulators to the hypertables every

@@ -37,31 +37,45 @@ func (c *refusingCopy) copyPart(part [][]any) error {
 	return nil
 }
 
-func TestCopyIsolatedCostsOnlyTheBadRows(t *testing.T) {
+func TestCopyIsolatedCostsOnlyTheRefusedAgent(t *testing.T) {
 	rows := [][]any{{"noisy", "n1"}, {"alice", "a1"}, {"noisy", "bad"}, {"bob", "b1"}, {"noisy", "n2"}, {"alice", "a2"}}
 	c := &refusingCopy{}
 	failed := copyIsolated(rows, c.copyPart)
 	slices.Sort(c.stored)
-	if want := []string{"a1", "a2", "b1", "n1", "n2"}; !slices.Equal(c.stored, want) {
+	if want := []string{"a1", "a2", "b1"}; !slices.Equal(c.stored, want) {
 		t.Fatalf("stored %v, want %v", c.stored, want)
 	}
-	if !slices.Equal(failed, []string{"noisy"}) {
-		t.Fatalf("failed %v, want noisy once", failed)
+	if !slices.Equal(failed, []string{"noisy", "noisy", "noisy"}) {
+		t.Fatalf("failed %v, want noisy's three rows", failed)
 	}
-	// The whole batch, one per agent, then only noisy's three rows.
-	if c.calls != 1+3+3 {
-		t.Fatalf("%d copies, want 7", c.calls)
+	// The whole batch, then one per agent.
+	if c.calls != 1+3 {
+		t.Fatalf("%d copies, want 4", c.calls)
 	}
 }
 
-func TestCopyIsolatedDoesNotSplitWhenTheDatabaseIsUnreachable(t *testing.T) {
-	calls := 0
-	failed := copyIsolated([][]any{{"a"}, {"b"}}, func([][]any) error {
-		calls++
-		return errors.New("connection refused")
-	})
-	if calls != 1 || !slices.Equal(failed, []string{"a", "b"}) {
-		t.Fatalf("calls %d, failed %v", calls, failed)
+func TestCopyIsolatedSplitsOnlyWhenAValueIsRefused(t *testing.T) {
+	for _, tc := range []struct {
+		err   error
+		calls int
+	}{
+		{&pgconn.PgError{Code: "22021"}, 3}, // bytes that are not text
+		{&pgconn.PgError{Code: "23514"}, 3}, // constraint
+		{&pgconn.PgError{Code: "54000"}, 3}, // index row too large
+		{&pgconn.PgError{Code: "53100"}, 1}, // disk full
+		{&pgconn.PgError{Code: "57014"}, 1}, // statement timeout
+		{&pgconn.PgError{Code: "57P03"}, 1}, // starting up
+		{&pgconn.PgError{Code: "25006"}, 1}, // read-only
+		{errors.New("connection refused"), 1},
+	} {
+		calls := 0
+		failed := copyIsolated([][]any{{"a"}, {"b"}}, func([][]any) error {
+			calls++
+			return tc.err
+		})
+		if calls != tc.calls || !slices.Equal(failed, []string{"a", "b"}) {
+			t.Errorf("%v: %d copies, failed %v; want %d copies", tc.err, calls, failed, tc.calls)
+		}
 	}
 }
 
@@ -172,6 +186,23 @@ func TestDBHostRowsAreStoredAfterCleaning(t *testing.T) {
 	}
 	if h, o := store.ingestionCounter(hostile).failed.Load(), store.ingestionCounter(other).failed.Load(); h != 0 || o != 0 {
 		t.Errorf("failed counters: hostile %d, other %d; want 0", h, o)
+	}
+}
+
+// A row the database still refuses costs its agent's rows of the batch and nothing of another's. An
+// event time beyond what timestamptz holds stands in for such a row.
+func TestDBRefusedHostRowCostsOnlyItsAgent(t *testing.T) {
+	pool, hostile, other := hostRowsDB(t)
+	store := newHostEventStore(pool, nil, nil)
+	defer store.Close()
+	good := TraceEventRow{EventTime: time.Now(), SeverityName: "critical"}
+	refused := good
+	refused.EventTime = time.Date(295000, 1, 1, 0, 0, 0, 0, time.UTC)
+	store.flushSecurityBatch([]secWriteEntry{{hostile, good}, {other, good}, {hostile, refused}, {other, good}})
+
+	wantRows(t, pool, "host_security_events", map[string]int{hostile: 0, other: 2})
+	if h, o := store.ingestionCounter(hostile).failed.Load(), store.ingestionCounter(other).failed.Load(); h != 2 || o != 0 {
+		t.Errorf("failed counters: hostile %d, other %d; want 2 and 0", h, o)
 	}
 }
 
