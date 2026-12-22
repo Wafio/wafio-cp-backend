@@ -99,9 +99,9 @@ func (s *Server) healthWriter() wafHealthWriter {
 }
 
 // storeWAFHealth persists the heartbeat's inspection-health counters on the
-// agent row. Synchronous; the receive loop calls it in a goroutine.
+// agent row. Synchronous; the heartbeat goroutine of the stream calls it.
 func (s *Server) storeWAFHealth(projectID, agentName string, hb *agentv1.Heartbeat) {
-	defer recoverPanic("store-waf-health") // started as a goroutine per heartbeat
+	defer recoverPanic("store-waf-health") // runs on the heartbeat goroutine
 	h, ok := wafHealthFromHeartbeat(hb)
 	if !ok {
 		return
