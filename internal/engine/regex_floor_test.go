@@ -3,6 +3,7 @@ package engine
 import (
 	"math/rand"
 	"regexp/syntax"
+	"strings"
 	"testing"
 )
 
@@ -11,7 +12,7 @@ import (
 func TestBoundedSimplifyAgainstProgram(t *testing.T) {
 	patterns := []string{
 		`^[\p{L} ]{2,100}$`, `[\p{L}\p{N}]{200}`, `^/admin/[0-9]+$`, `(?i)curl`, `^/api/v[0-9]+/`, `^/a$|^/b$`, `a{200}`,
-		`(?i)(?:gptbot|chatgpt-user|claudebot|applebot-extended)`, combinedUASource(DefaultGoodBotAllowlist),
+		`(?i)(?:gptbot|chatgpt-user|claudebot|applebot-extended)`, "(?i)(?:" + strings.Join(DefaultGoodBotAllowlist, "|") + ")",
 		`(?:a*)*`, `(?:(?:(?:a*)+)?){100}`, `(?:(?:a{1,})+){100}`, `(?:(?:)*)+`, `(?:){0,1000}`, `(?:a?){0,100}`,
 		`(?:a{0}){1000}`, `(?:x{0,}){300}`, `[^\x00-\x{10FFFF}]{300}`,
 	}

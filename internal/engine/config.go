@@ -4,7 +4,6 @@ package engine
 import (
 	"encoding/json"
 	"fmt"
-	"regexp"
 )
 
 // CategoryMeta is score and sensitivity per attack category (from config file).
@@ -455,7 +454,7 @@ type ResponseFieldRule struct {
 //   - Case folding follows CaseInsensitiveMatch: on by default for block /
 //     ip_rules exceptions, off for engine-disable exceptions.
 //   - Regex patterns use Go RE2 semantics (no catastrophic backtracking risk).
-//   - Max path length 500 chars; max 50 exceptions per app. A save also holds a regex
+//   - Max path length 500 bytes; max 50 exceptions per app. A save also holds a regex
 //     path to 2048 RE2 instructions.
 //
 // PathBlockConfig hard-blocks a path for every client (403 by default).
@@ -501,9 +500,6 @@ type PathExceptionConfig struct {
 	FieldRules         []PathFieldRule       `json:"field_rules,omitempty"`          // per-field masking/encryption rules (request)
 	ResponseDecryptAES string                `json:"response_decrypt_aes,omitempty"` // hex-encoded AES-256 key; decrypt entire response body before sending to client
 	ResponseFieldRules []ResponseFieldRule   `json:"response_field_rules,omitempty"` // per-field decryption rules applied to JSON response body
-	compiledRegex      *regexp.Regexp        // populated at load time for Match=="regex"
-	compiledRegexFold  bool                  // case folding compiledRegex was built with
-	compiledFoldRegex  *regexp.Regexp        // case-folding variant for the limit reading, when compiledRegex does not fold
 }
 
 // InspectionIsOff reports whether the exception switches inspection off, by

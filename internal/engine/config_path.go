@@ -199,12 +199,7 @@ func stripPathParams(p string) string {
 // foldedPath is cleanPath lower-cased, used when the exception matches case-insensitively
 // (see CaseInsensitiveMatch).
 func matchesPathException(cleanPath, foldedPath string, exc *PathExceptionConfig) bool {
-	return matchesPathExceptionFold(cleanPath, foldedPath, exc, exc.CaseInsensitiveMatch())
-}
-
-// matchesPathExceptionFold is matchesPathException with the case folding given by the
-// caller: the exception's own (CaseInsensitiveMatch) or its limits' (limitCaseInsensitive).
-func matchesPathExceptionFold(cleanPath, foldedPath string, exc *PathExceptionConfig, fold bool) bool {
+	fold := exc.CaseInsensitiveMatch()
 	switch exc.Match {
 	case "exact":
 		if fold {
@@ -212,14 +207,7 @@ func matchesPathExceptionFold(cleanPath, foldedPath string, exc *PathExceptionCo
 		}
 		return cleanPath == exc.Path
 	case "regex":
-		// Use the regex pre-compiled at load time when it was built with the same folding.
-		if exc.compiledRegex != nil && exc.compiledRegexFold == fold {
-			return exc.compiledRegex.MatchString(cleanPath)
-		}
-		if fold && exc.compiledFoldRegex != nil {
-			return exc.compiledFoldRegex.MatchString(cleanPath)
-		}
-		// Fallback: compile on demand (should not normally reach here).
+		// Compiled per match: the control plane matches rarely, and a program can be large to hold.
 		re, err := regexp.Compile(pathExceptionRegexSource(exc.Path, fold))
 		if err != nil {
 			return false

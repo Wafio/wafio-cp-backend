@@ -7,7 +7,7 @@ import (
 	"log"
 	"net"
 	"net/url"
-	"regexp"
+	"regexp/syntax"
 	"strings"
 
 	"github.com/wafio/wafio-cp-backend/shared/geo"
@@ -124,30 +124,32 @@ const (
 	maxPathRegexProgram = 2048
 )
 
-// checkUAPatterns runs before the parse, which compiles the User-Agent lists. A section that does
-// not decode is one the parser drops.
+// checkUAPatterns bounds the User-Agent lists of a save. A section that does not decode is one the
+// parser drops.
 func checkUAPatterns(data []byte) error {
 	var top map[string]json.RawMessage
 	if json.Unmarshal(data, &top) != nil {
 		return nil
 	}
+	cost := 0
 	if bot := decodeSection[BotProtectionConfig](top["bot_protection"]); bot != nil {
-		if err := checkUAList("bot_protection.ua_blocklist", bot.UABlocklist, true); err != nil {
+		if err := checkUAList("bot_protection.ua_blocklist", bot.UABlocklist, &cost); err != nil {
 			return err
 		}
-		if err := checkUAList("bot_protection.ua_allowlist", bot.UAAllowlist, true); err != nil {
+		if err := checkUAList("bot_protection.ua_allowlist", bot.UAAllowlist, &cost); err != nil {
 			return err
 		}
 	}
 	if challenge := decodeSection[ChallengeConfig](top["challenge"]); challenge != nil {
-		return checkUAList("challenge.good_bot_allowlist", challenge.GoodBotAllowlist, false)
+		// The agent compiles these one by one and leaves out one that does not parse.
+		return checkUAList("challenge.good_bot_allowlist", challenge.GoodBotAllowlist, nil)
 	}
 	return nil
 }
 
-// checkPathExceptions runs before the parse, which compiles every regex path it reads. A save also
-// holds those to the program budget and bounds the tuning targets; a stored document over either
-// still loads. A list that does not decode is left to the parser, which refuses it before compiling.
+// checkPathExceptions bounds the exceptions before anything else reads them. A save also holds every
+// regex path to the program budget and bounds the tuning targets; a stored document over either
+// still loads. A list that does not decode is left to the parser, which refuses it.
 func checkPathExceptions(data []byte, save bool) error {
 	var top map[string]json.RawMessage
 	var list []struct {
@@ -161,17 +163,23 @@ func checkPathExceptions(data []byte, save bool) error {
 	if len(list) > maxPathExceptions {
 		return fmt.Errorf("path_exceptions: max %d exceptions allowed (got %d)", maxPathExceptions, len(list))
 	}
+	cost := 0 // the class cost of every regex of the list
 	for i, e := range list {
 		if len(e.Path) > maxPathLen {
-			return fmt.Errorf("path_exceptions[%d].path too long (max %d chars)", i, maxPathLen)
+			return fmt.Errorf("path_exceptions[%d].path too long (max %d bytes)", i, maxPathLen)
 		}
 		if save && e.Match == "regex" {
-			if _, err := regexProgram(e.Path, maxPathRegexProgram); err != nil {
+			cost += classCost(e.Path)
+			err := checkClassCost(cost)
+			if err == nil {
+				_, err = regexProgram(e.Path, maxPathRegexProgram)
+			}
+			if err != nil {
 				return fmt.Errorf("path_exceptions[%d].path invalid regex: %w", i, err)
 			}
 		}
 		if save && e.Tuning != nil {
-			if err := checkTargetSize(e.Tuning.Target); err != nil {
+			if err := checkTargetSize(e.Tuning.Target, &cost); err != nil {
 				return fmt.Errorf("path_exceptions[%d].tuning: target: %w", i, err)
 			}
 		}
@@ -383,8 +391,9 @@ func validatePathPattern(i int, exc *PathExceptionConfig) error {
 	case "", "prefix", "exact":
 		// valid
 	case "regex":
-		if _, err := regexp.Compile(exc.Path); err != nil {
-			return fmt.Errorf("path_exceptions[%d].path invalid regex: %v", i, err)
+		// A parse finds every error that compiling would.
+		if _, err := syntax.Parse(exc.Path, syntax.Perl); err != nil {
+			return fmt.Errorf("path_exceptions[%d].path invalid regex: %v", i, shortRegexError(err))
 		}
 	default:
 		return fmt.Errorf("path_exceptions[%d].match must be 'prefix', 'exact', or 'regex' (got %q)", i, exc.Match)
@@ -408,7 +417,7 @@ func validatePathAccessRules(i int, exc *PathExceptionConfig) error {
 			return fmt.Errorf("path_exceptions[%d].block.status must be 400..599 (default 403)", i)
 		}
 		if len(exc.Block.Message) > 200 {
-			return fmt.Errorf("path_exceptions[%d].block.message too long (max 200 chars)", i)
+			return fmt.Errorf("path_exceptions[%d].block.message too long (max 200 bytes)", i)
 		}
 	}
 	if exc.RateLimit != nil {

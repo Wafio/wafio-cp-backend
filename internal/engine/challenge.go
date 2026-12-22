@@ -2,10 +2,6 @@
 // plane stores for a project. The WAF agent runs the challenge itself.
 package engine
 
-import (
-	"regexp"
-)
-
 // ChallengeType constants for ChallengeConfig.Type.
 const (
 	ChallengeTypeJS          = "js_challenge" // browser JS execution proof
@@ -88,9 +84,6 @@ type ChallengeConfig struct {
 	CustomPolicyBlockXML string `json:"custom_policy_block_xml,omitempty"`
 	CustomGeoBlockXML    string `json:"custom_geo_block_xml,omitempty"`
 	CustomIPRepBlockXML  string `json:"custom_ip_rep_block_xml,omitempty"`
-
-	// compiled regexes: built by PrepareChallengeCfg, not serialised.
-	goodBotRegex []*regexp.Regexp
 }
 
 // DefaultGoodBotAllowlist is the default list of User-Agent patterns for
@@ -543,24 +536,3 @@ const DefaultIPRepBlockXML = `<?xml version="1.0" encoding="UTF-8"?>
   <ip>{{WAFIO_IP}}</ip>
   <message>Access denied: your IP address has been flagged by the WAFio threat intelligence system.</message>
 </block>`
-
-// PrepareChallengeCfg compiles the good bot allowlist regexes.
-// Must be called after unmarshalling ChallengeConfig from JSON.
-func PrepareChallengeCfg(c *ChallengeConfig) {
-	if c == nil {
-		return
-	}
-	list := c.GoodBotAllowlist
-	if len(list) == 0 {
-		list = DefaultGoodBotAllowlist
-	}
-	c.goodBotRegex = make([]*regexp.Regexp, 0, len(list))
-	for _, p := range list {
-		if p = uaPattern(p); p == "" {
-			continue
-		}
-		if re, err := regexp.Compile("(?i)" + p); err == nil {
-			c.goodBotRegex = append(c.goodBotRegex, re)
-		}
-	}
-}

@@ -21352,7 +21352,7 @@ components:
       additionalProperties: false
     CustomRuleCondition:
       type: object
-      description: One predicate of a GUI rule or of a tuning scope. A regex is an RE2 pattern of at most 256 compiled instructions.
+      description: 'One predicate of a GUI rule or of a tuning scope. A regex is an RE2 pattern of at most 256 compiled instructions. The character class ranges of one rule may span 2097152 characters in all, a \p or \P class counting as 4096.'
       properties:
         field:
           type: string
@@ -21616,7 +21616,7 @@ components:
               type:
                 - array
                 - 'null'
-              description: 'Request parts the tuning covers: request, args, query:<name>, form:<field>, json:<pointer>, header:<name>, cookie:<name>, multipart:filename, multipart:content_type, multipart:<field>, multipart:filename:<field>. A save and a dry run take at most 256, each at most 2048 characters.'
+              description: 'Request parts the tuning covers: request, args, query:<name>, form:<field>, json:<pointer>, header:<name>, cookie:<name>, multipart:filename, multipart:content_type, multipart:<field>, multipart:filename:<field>. A save and a dry run take at most 256, each at most 2048 bytes.'
               items:
                 type: string
                 description: Component selector.
@@ -32848,12 +32848,12 @@ components:
           description: Treat an empty or '-' User-Agent as a bot.
         ua_blocklist:
           type: array
-          description: 'User-Agent substrings or regular expressions that mark a bot. Added to the built-in list. A save takes at most 2000 entries of 1024 characters that compile to 131072 RE2 instructions in all.'
+          description: 'User-Agent substrings or regular expressions that mark a bot. Added to the built-in list. A save takes at most 2000 entries of 1024 bytes, each a valid RE2 pattern on its own, with character class ranges spanning at most 2097152 characters in all lists together.'
           items:
             type: string
         ua_allowlist:
           type: array
-          description: 'User-Agent patterns that skip the bot score. A save takes at most 2000 entries of 1024 characters that compile to 131072 RE2 instructions in all.'
+          description: 'User-Agent patterns that skip the bot score. A save takes it with the limits of ua_blocklist.'
           items:
             type: string
         ja4_blocklist:
@@ -32957,7 +32957,7 @@ components:
           description: Block level 2 addresses; false (default) challenges instead.
         good_bot_allowlist:
           type: array
-          description: 'User-Agent patterns of known crawlers that skip the challenge. A save takes at most 2000 entries of 1024 characters that compile to 131072 RE2 instructions in all.'
+          description: 'User-Agent patterns of known crawlers that skip the challenge. A save takes at most 2000 entries of 1024 bytes.'
           items:
             type: string
         waf_block_format:
@@ -33144,7 +33144,7 @@ components:
       properties:
         path:
           type: string
-          description: 'Path pattern: prefix or exact string, or an RE2 regex when match is regex. Required, at most 500 characters. A save also refuses a regex that compiles to more than 2048 RE2 instructions; a stored one still loads.'
+          description: 'Path pattern: prefix or exact string, or an RE2 regex when match is regex. Required, at most 500 bytes. A save also refuses a regex that compiles to more than 2048 RE2 instructions, or regexes whose character class ranges span more than 2097152 characters in all; a stored one still loads.'
           maxLength: 500
         match:
           type: string
@@ -33195,7 +33195,7 @@ components:
               properties:
                 components:
                   type: array
-                  description: 'Request components the effect is limited to; empty = whole request. A save takes at most 256, each at most 2048 characters.'
+                  description: 'Request components the effect is limited to; empty = whole request. A save takes at most 256, each at most 2048 bytes.'
                   items:
                     type: string
                 match:

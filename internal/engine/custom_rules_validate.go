@@ -108,13 +108,13 @@ func ValidateCondition(c RuleCondition) error {
 	base = strings.ToLower(base)
 	spec, known := conditionFieldBases[base]
 	if !known {
-		return fmt.Errorf("unknown condition field %q", c.Field)
+		return fmt.Errorf("unknown condition field %.30q", c.Field)
 	}
 	switch base {
 	case "json":
 		// bare "json" (whole doc) is valid; a present pointer must be RFC 6901
 		if hasName && name != "" && !strings.HasPrefix(name, "/") {
-			return fmt.Errorf("json pointer in field %q must start with '/'", c.Field)
+			return fmt.Errorf("json pointer in field %.30q must start with '/'", c.Field)
 		}
 	case "multipart":
 		if !hasName || name == "" {
@@ -134,7 +134,7 @@ func ValidateCondition(c RuleCondition) error {
 		return errors.New("operator is required")
 	}
 	if !knownConditionOperators[op] {
-		return fmt.Errorf("unknown operator %q", c.Operator)
+		return fmt.Errorf("unknown operator %.30q", c.Operator)
 	}
 	if len(c.Value) > MaxValueLen {
 		return fmt.Errorf("value exceeds %d bytes", MaxValueLen)
@@ -144,14 +144,14 @@ func ValidateCondition(c RuleCondition) error {
 	}
 	for _, t := range c.Transforms {
 		if _, ok := ValidTransforms[strings.TrimSpace(t)]; !ok {
-			return fmt.Errorf("unknown transform %q", t)
+			return fmt.Errorf("unknown transform %.30q", t)
 		}
 	}
 	if c.BodyScope != "" {
 		switch strings.ToLower(strings.TrimSpace(c.BodyScope)) {
 		case "all", "key", "value":
 		default:
-			return fmt.Errorf("invalid body_scope %q (all|key|value)", c.BodyScope)
+			return fmt.Errorf("invalid body_scope %.30q (all|key|value)", c.BodyScope)
 		}
 	}
 
@@ -165,12 +165,12 @@ func ValidateCondition(c RuleCondition) error {
 			return fmt.Errorf("operator %q requires a numeric value", op)
 		}
 	case "matches", "regex":
-		if _, _, err := CompileRuleRegex(c.Value); err != nil {
-			return fmt.Errorf("invalid regex %q: %w", c.Value, err)
+		if _, err := regexProgram(c.Value, MaxRuleRegexProgram); err != nil {
+			return fmt.Errorf("invalid regex %.30q: %w", c.Value, err)
 		}
 	case "wildcard":
 		if _, err := filepath.Match(c.Value, ""); err != nil {
-			return fmt.Errorf("invalid wildcard pattern %q", c.Value)
+			return fmt.Errorf("invalid wildcard pattern %.30q", c.Value)
 		}
 	case "cidr", "not_cidr":
 		if _, _, err := net.ParseCIDR(strings.TrimSpace(c.Value)); err != nil {
@@ -187,9 +187,16 @@ func ValidateGUIConditions(conds []RuleCondition, logic string) error {
 		return fmt.Errorf("too many conditions (max %d)", MaxConditionsPerRule)
 	}
 	if l := strings.ToLower(strings.TrimSpace(logic)); l != "" && l != "and" && l != "or" {
-		return fmt.Errorf("invalid condition logic %q (and|or)", logic)
+		return fmt.Errorf("invalid condition logic %.30q (and|or)", logic)
 	}
+	cost := 0
 	for i := range conds {
+		if isRegexOperator(strings.ToLower(strings.TrimSpace(conds[i].Operator))) {
+			cost += classCost(conds[i].Value)
+			if err := checkClassCost(cost); err != nil {
+				return fmt.Errorf("condition %d: %w", i+1, err)
+			}
+		}
 		if err := ValidateCondition(conds[i]); err != nil {
 			return fmt.Errorf("condition %d: %w", i+1, err)
 		}
@@ -205,7 +212,7 @@ func ValidateGUIConditions(conds []RuleCondition, logic string) error {
 // engine, and so is the effect key weaken (from before action); NormalizeTuningRules
 // drops or rewrites them.
 func ValidateTuningRule(t TuningRule) error {
-	if err := checkTargetSize(t.Target); err != nil {
+	if err := checkTargetSize(t.Target, new(int)); err != nil {
 		return fmt.Errorf("target: %w", err)
 	}
 	if err := ValidateGUIConditions(t.Scope.Conditions, t.Scope.Logic); err != nil {
@@ -219,15 +226,22 @@ func ValidateTuningRule(t TuningRule) error {
 	return validateTuningEffect(t.Effect, t.Target, true)
 }
 
-// checkTargetSize bounds a tuning target before any of its components is compiled. Only saves and
-// dry runs call it, so a stored target over it still loads.
-func checkTargetSize(t TuningTarget) error {
+// checkTargetSize bounds a tuning target before any of its components is compiled, adding the class
+// cost of its regexes to cost. Only saves and dry runs call it, so a stored target over it still loads.
+func checkTargetSize(t TuningTarget, cost *int) error {
+	regex := strings.ToLower(strings.TrimSpace(t.Match)) == "regex"
 	if len(t.Components) > maxTuningComponents {
 		return fmt.Errorf("max %d components allowed (got %d)", maxTuningComponents, len(t.Components))
 	}
 	for i, c := range t.Components {
 		if len(c) > MaxValueLen {
-			return fmt.Errorf("components[%d] too long (max %d chars)", i, MaxValueLen)
+			return fmt.Errorf("components[%d] too long (max %d bytes)", i, MaxValueLen)
+		}
+		if regex {
+			*cost += classCost(c)
+			if err := checkClassCost(*cost); err != nil {
+				return fmt.Errorf("components[%d]: %w", i, err)
+			}
 		}
 	}
 	return nil
@@ -267,22 +281,22 @@ func validateTargetComponent(comp, mode string) error {
 		}
 	}
 	if prefix == "" {
-		return fmt.Errorf("target component %q must use a known prefix (query:|form:|json:|header:|cookie:|multipart:) or be 'request'/'args'", comp)
+		return fmt.Errorf("target component %.30q must use a known prefix (query:|form:|json:|header:|cookie:|multipart:) or be 'request'/'args'", comp)
 	}
 	name := strings.TrimSpace(comp[len(prefix):])
 	if name == "" {
-		return fmt.Errorf("target component %q requires a name after the prefix", comp)
+		return fmt.Errorf("target component %.30q requires a name after the prefix", comp)
 	}
 	if prefix == "json:" && !strings.HasPrefix(name, "/") {
-		return fmt.Errorf("json target component %q requires an RFC 6901 pointer starting with '/'", comp)
+		return fmt.Errorf("json target component %.30q requires an RFC 6901 pointer starting with '/'", comp)
 	}
 	if mode == "regex" {
 		pattern := name
 		if prefix == "json:" {
 			pattern = pointerToDottedName(name)
 		}
-		if _, _, err := CompileRuleRegex(pattern); err != nil {
-			return fmt.Errorf("target component %q is not a valid regex: %w", comp, err)
+		if _, err := regexProgram(pattern, MaxRuleRegexProgram); err != nil {
+			return fmt.Errorf("target component %.30q is not a valid regex: %w", comp, err)
 		}
 	}
 	return nil

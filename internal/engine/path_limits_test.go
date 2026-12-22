@@ -31,7 +31,7 @@ func allocatedBytes(fn func()) uint64 {
 	return after.TotalAlloc - before.TotalAlloc
 }
 
-// hugeRegex is under maxPathLen and compiles to hundreds of thousands of instructions.
+// hugeRegex is under maxPathLen and far over every instruction budget.
 var hugeRegex = "(?:" + strings.Repeat("a", 480) + "){1000}"
 
 func TestPathExceptionCountAndLengthLimits(t *testing.T) {
@@ -75,7 +75,7 @@ func TestPathExceptionLimitsComeBeforeCompile(t *testing.T) {
 			if err == nil {
 				t.Errorf("%s, %s: accepted", name, side)
 			}
-			// One compiled hugeRegex takes tens of MiB.
+			// Compiling hugeRegex would pass this.
 			if got > 8<<20 {
 				t.Errorf("%s, %s: allocated %d bytes, a pattern was compiled", name, side, got)
 			}
@@ -121,7 +121,7 @@ func TestPathExceptionRegexProgramBudget(t *testing.T) {
 }
 
 func TestOversizedRegexIsNotBuilt(t *testing.T) {
-	// hugeRegex would be about 480,000 instructions, tens of MiB.
+	// Building the program of hugeRegex would show in the allocations.
 	doc := pathExceptionsDoc(t, "regex", hugeRegex)
 	for name, compile := range map[string]func() error{
 		"rule condition": func() error { _, err := compileRuleRegexEntry(hugeRegex); return err },
@@ -157,7 +157,7 @@ func TestStoredPathExceptionsOverTheLimitsStillLoad(t *testing.T) {
 	if len(res.PathExceptions) != len(list) {
 		t.Fatalf("loaded %d of %d exceptions", len(res.PathExceptions), len(list))
 	}
-	if exc := MatchPathException("/reports/x", res.PathExceptions); exc == nil || exc.compiledRegex == nil {
+	if exc := MatchPathException("/reports/x", res.PathExceptions); exc == nil {
 		t.Errorf("the regex exception no longer matches: %+v", exc)
 	}
 }

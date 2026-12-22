@@ -10,11 +10,3 @@ package engine
 func LoginProtectionScope(projectID, pattern string) string {
 	return "login:" + projectID + ":" + pattern
 }
-
-// limitCaseInsensitive reports whether the exception's limits match the path
-// case-insensitively: always, unless case_insensitive is explicitly false.
-// Folding only adds requests to a limit: on a case-sensitive backend the
-// other spellings name no such resource.
-func (e *PathExceptionConfig) limitCaseInsensitive() bool {
-	return e.CaseInsensitive == nil || *e.CaseInsensitive
-}

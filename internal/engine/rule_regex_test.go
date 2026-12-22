@@ -43,21 +43,21 @@ func TestRuleRegexReviewPatterns(t *testing.T) {
 	allocBefore := ms.TotalAlloc
 	for _, p := range []string{`^[\p{L} ]{2,100}$`, `[\p{L}\p{N}]{200}`} {
 		start := time.Now()
-		re, size, err := CompileRuleRegex(p)
+		compiled, err := compileRuleRegexEntry(p)
 		if err != nil {
 			t.Fatalf("%q: %v", p, err)
 		}
 		if d := time.Since(start); d > 5*ceiling {
 			t.Errorf("%q compiled in %v", p, d)
 		}
-		if size > 256<<10 {
-			t.Errorf("%q estimated at %d bytes", p, size)
+		if compiled.size > 256<<10 {
+			t.Errorf("%q estimated at %d bytes", p, compiled.size)
 		}
 		if e := ruleRegexLookup(p); e.re == nil || e.insts == 0 || e.insts > MaxRuleRegexProgram {
 			t.Errorf("%q: %d program instructions, want 1..%d", p, e.insts, MaxRuleRegexProgram)
 		}
 		for name, in := range map[string]string{"letters": letters, "letters+!": letters + "!", "crafted": crafted} {
-			small := bestOf(re, in)
+			small := bestOf(compiled.re, in)
 			if small > ceiling {
 				t.Errorf("%q on 4 KiB %s: %v, want < %v", p, name, small, ceiling)
 			}
@@ -67,7 +67,7 @@ func TestRuleRegexReviewPatterns(t *testing.T) {
 			if raceEnabled {
 				continue
 			}
-			if large := bestOf(re, strings.Repeat(in, 4)); large > 8*small+time.Millisecond {
+			if large := bestOf(compiled.re, strings.Repeat(in, 4)); large > 8*small+time.Millisecond {
 				t.Errorf("%q on 16 KiB %s: %v vs %v on 4 KiB, not linear", p, name, large, small)
 			}
 		}
@@ -78,7 +78,7 @@ func TestRuleRegexReviewPatterns(t *testing.T) {
 	}
 
 	for _, p := range []string{`[\p{L}\p{N}]{1000}`, `(a|b|c|d|e|f|g|h){1,200}x[0-9a-f]{64}`} {
-		if _, _, err := CompileRuleRegex(p); !errors.Is(err, ErrRuleRegexTooComplex) {
+		if _, err := compileRuleRegexEntry(p); !errors.Is(err, ErrRuleRegexTooComplex) {
 			t.Errorf("%q: err %v, want ErrRuleRegexTooComplex", p, err)
 		}
 		if err := ValidateCondition(RuleCondition{Field: "body", Operator: "matches", Value: p}); err == nil {

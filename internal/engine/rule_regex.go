@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"regexp"
 	"regexp/syntax"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"unicode"
+	"unicode/utf8"
 	"unsafe"
 )
 
@@ -26,23 +29,16 @@ import (
 // at save (400) and dropped at agent load. Typical rule patterns compile to
 // 10–70 instructions and match 4 KiB in well under a millisecond.
 //
-// The control plane compiles a pattern when a rule is saved and for the rule
-// editor's dry run, under the same budget. Request input never grows a cache.
+// The control plane sizes a pattern when a rule is saved and compiles it for the
+// rule editor's dry run, under the same budget. Request input never grows a cache.
 
 // MaxRuleRegexProgram is the largest compiled program, in RE2 instructions,
-// a custom-rule regex may have. `^[\p{L} ]{2,100}$`
-// and `[\p{L}\p{N}]{200}` compile to 202; `[\p{L}\p{N}]{1000}` (1002) is rejected.
+// a custom-rule regex may have. `^[\p{L} ]{2,100}$` and `[\p{L}\p{N}]{200}`
+// compile to 202; `[\p{L}\p{N}]{1000}` (1002) is rejected.
 const MaxRuleRegexProgram = 256
 
 // ErrRuleRegexTooComplex marks a pattern over MaxRuleRegexProgram.
 var ErrRuleRegexTooComplex = errors.New("regex too complex")
-
-// CompileRuleRegex compiles a custom-rule pattern (RE2 syntax, as regexp)
-// within the program budget. It also returns the program's estimated memory.
-func CompileRuleRegex(pattern string) (*regexp.Regexp, int, error) {
-	e, err := compileRuleRegexEntry(pattern)
-	return e.re, e.size, err
-}
 
 // RuleRegexError is the save-time verdict on a pattern: "" when it compiles
 // within the budget, else the reason ("regex too complex: ...", a syntax
@@ -54,7 +50,7 @@ func RuleRegexError(pattern string) string {
 		return v.(string)
 	}
 	msg := ""
-	if _, _, err := CompileRuleRegex(pattern); err != nil {
+	if _, err := regexProgram(pattern, MaxRuleRegexProgram); err != nil {
 		msg = err.Error()
 	}
 	if regexVerdictCount.Load() < maxRegexVerdicts {
@@ -117,12 +113,96 @@ func boundedSimplify(re *syntax.Regexp, limit int) (*syntax.Regexp, int) {
 	return re, instFloor(re, 1, limit)
 }
 
+// Parse time grows with the runes the class ranges of a pattern span and with each \p, so both are
+// summed, in runes, over one document or rule and held to maxClassCost.
+const (
+	maxClassCost     = 1 << 21
+	unicodeClassCost = 1 << 12
+	// unicode.SimpleFold has no pairs outside these.
+	firstFoldRune = 'A'
+	lastFoldRune  = 0x1e943
+)
+
+// classCost is that cost for one pattern. Every "x-y" counts, wherever it stands and whatever the
+// flags say, so the sum can be too high but not too low.
+func classCost(pattern string) int {
+	cost := 0
+	before, last, dash := rune(-1), rune(-1), false
+	for s := pattern; s != ""; {
+		if strings.HasPrefix(s, `\p`) || strings.HasPrefix(s, `\P`) {
+			cost += unicodeClassCost
+		}
+		r, n := classRune(s)
+		if dash && before >= 0 && r >= 0 {
+			cost += int(max(0, min(r, lastFoldRune)-max(before, firstFoldRune)+1))
+		}
+		before, last, dash = last, r, s[:n] == "-"
+		s = s[n:]
+	}
+	return cost
+}
+
+// classRune reads one character or escape of a pattern: the rune it stands for (-1 for a class or
+// assertion such as \d) and its length in bytes.
+func classRune(s string) (rune, int) {
+	if s[0] != '\\' || len(s) == 1 {
+		return utf8.DecodeRuneInString(s)
+	}
+	switch c := s[1]; {
+	case c == 'x':
+		if rest := s[2:]; strings.HasPrefix(rest, "{") {
+			if end := strings.IndexByte(rest, '}'); end > 0 {
+				if v, err := strconv.ParseUint(rest[1:end], 16, 31); err == nil {
+					return rune(v), 2 + end + 1
+				}
+			}
+		} else if len(rest) >= 2 {
+			if v, err := strconv.ParseUint(rest[:2], 16, 8); err == nil {
+				return rune(v), 4
+			}
+		}
+		return -1, 2
+	case '0' <= c && c <= '7':
+		v, n := rune(0), 1
+		for ; n < 4 && n < len(s) && '0' <= s[n] && s[n] <= '7'; n++ {
+			v = v*8 + rune(s[n]-'0')
+		}
+		return v, n
+	case strings.IndexByte("afnrtv", c) >= 0:
+		return 0, 2 // a control character, below every rune that folds
+	case c < utf8.RuneSelf && !unicode.IsLetter(rune(c)) && !unicode.IsDigit(rune(c)):
+		return rune(c), 2
+	default:
+		return -1, 2
+	}
+}
+
+func checkClassCost(cost int) error {
+	if cost > maxClassCost {
+		return fmt.Errorf("%w: its character classes span too many characters", ErrRuleRegexTooComplex)
+	}
+	return nil
+}
+
+// shortRegexError keeps a parse error short enough to be shown to the client: the parser quotes
+// the pattern, which can be the whole of it.
+func shortRegexError(err error) error {
+	var se *syntax.Error
+	if errors.As(err, &se) {
+		return fmt.Errorf("error parsing regexp: %s: %.30q", se.Code, se.Expr)
+	}
+	return err
+}
+
 // regexProgram compiles pattern to its RE2 program and refuses one over limit instructions,
 // without building it when the syntax tree already shows the size.
 func regexProgram(pattern string, limit int) (*syntax.Prog, error) {
+	if err := checkClassCost(classCost(pattern)); err != nil {
+		return nil, err
+	}
 	parsed, err := syntax.Parse(pattern, syntax.Perl)
 	if err != nil {
-		return nil, err
+		return nil, shortRegexError(err)
 	}
 	simple, floor := boundedSimplify(parsed, limit)
 	if floor > limit {

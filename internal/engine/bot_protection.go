@@ -25,37 +25,13 @@ type BotProtectionConfig struct {
 	ClientHintsCheck          bool     `json:"client_hints_check"`          // verify Sec-CH-UA consistency and HeadlessChrome
 	BrowserImpersonationCheck bool     `json:"browser_impersonation_check"` // detect tools impersonating browser UA without browser headers
 	BlockAICrawlers           bool     `json:"block_ai_crawlers"`           // block AI scrapers (GPTBot, ClaudeBot, Bytespider, etc.)
-	uaBlockRegex              *regexp.Regexp
-	uaAllowRegex              *regexp.Regexp
-	aiCrawlerRegex            *regexp.Regexp
-	ja4BlockSet               map[string]struct{}
-	ja4AllowSet               map[string]struct{}
-	ja3BlockSet               map[string]struct{}
-	ja3AllowSet               map[string]struct{}
-}
-
-// PrepareBotProtection compiles regexes and builds sets from config. Call once after loading config.
-func PrepareBotProtection(cfg *BotProtectionConfig) {
-	if cfg == nil {
-		return
-	}
-	cfg.uaBlockRegex = buildCombinedRegex(cfg.UABlocklist)
-	cfg.uaAllowRegex = buildCombinedRegex(cfg.UAAllowlist)
-	cfg.ja4BlockSet = sliceToSet(normalizeFingerprintList(cfg.JA4Blocklist))
-	cfg.ja4AllowSet = sliceToSet(normalizeFingerprintList(cfg.JA4Allowlist))
-	cfg.ja3BlockSet = sliceToSet(normalizeFingerprintList(cfg.JA3Blocklist))
-	cfg.ja3AllowSet = sliceToSet(normalizeFingerprintList(cfg.JA3Allowlist))
-	if cfg.BlockAICrawlers {
-		cfg.aiCrawlerRegex = regexp.MustCompile(`(?i)(?:gptbot|chatgpt-user|claudebot|anthropic-ai|bytespider|ccbot|perplexitybot|diffbot|facebookbot|amazonbot|omgilibot|youbot|applebot-extended)`)
-	}
 }
 
 // Limits a save puts on each User-Agent list, far above the built-in blocklist of about 700 short
-// entries, which compiles to under 10,000 instructions.
+// entries.
 const (
-	maxUAPatterns    = 2000
-	maxUAPatternLen  = 1024
-	maxUAListProgram = 1 << 17
+	maxUAPatterns   = 2000
+	maxUAPatternLen = 1024
 )
 
 // uaPattern returns a list entry as regex source: one without metacharacters is a literal substring.
@@ -67,82 +43,26 @@ func uaPattern(p string) string {
 	return p
 }
 
-// combinedUASource is the single case-insensitive alternation of all patterns, "" if there are none.
-func combinedUASource(patterns []string) string {
-	parts := make([]string, 0, len(patterns))
-	for _, p := range patterns {
-		if p = uaPattern(p); p != "" {
-			parts = append(parts, p)
-		}
-	}
-	if len(parts) == 0 {
-		return ""
-	}
-	return "(?i)(?:" + strings.Join(parts, "|") + ")"
-}
-
-// checkUAList bounds one list before it is compiled. A combined list is measured as one regex,
-// because entries that are no regex on their own can join into one.
-func checkUAList(name string, list []string, combined bool) error {
+// checkUAList bounds one list. With cost, the agent joins the entries into one regex and drops the
+// whole list when that fails, so each entry has to parse on its own; cost adds up their class cost.
+func checkUAList(name string, list []string, cost *int) error {
 	if len(list) > maxUAPatterns {
 		return fmt.Errorf("%s: max %d patterns allowed (got %d)", name, maxUAPatterns, len(list))
 	}
-	var sources []string
 	for i, p := range list {
 		if len(p) > maxUAPatternLen {
-			return fmt.Errorf("%s[%d] too long (max %d chars)", name, i, maxUAPatternLen)
+			return fmt.Errorf("%s[%d] too long (max %d bytes)", name, i, maxUAPatternLen)
 		}
-		if p = uaPattern(p); p != "" && !combined {
-			sources = append(sources, "(?i)"+p)
+		if p = uaPattern(p); p == "" || cost == nil {
+			continue
 		}
-	}
-	if combined {
-		sources = []string{combinedUASource(list)}
-	}
-	total := 0
-	for _, src := range sources {
-		parsed, err := syntax.Parse(src, syntax.Perl)
-		if err != nil {
-			continue // the loader cannot compile it either
+		*cost += classCost(p)
+		if err := checkClassCost(*cost); err != nil {
+			return fmt.Errorf("%s[%d]: %w", name, i, err)
 		}
-		_, floor := boundedSimplify(parsed, maxUAListProgram)
-		if total += floor; total > maxUAListProgram {
-			return fmt.Errorf("%s: %w (max %d instructions for the list)", name, ErrRuleRegexTooComplex, maxUAListProgram)
+		if _, err := syntax.Parse("(?i)"+p, syntax.Perl); err != nil {
+			return fmt.Errorf("%s[%d] invalid regex: %w", name, i, shortRegexError(err))
 		}
 	}
 	return nil
-}
-
-// buildCombinedRegex compiles all patterns into one regex, nil if there is none or one is invalid.
-func buildCombinedRegex(patterns []string) *regexp.Regexp {
-	source := combinedUASource(patterns)
-	if source == "" {
-		return nil
-	}
-	re, err := regexp.Compile(source)
-	if err != nil {
-		return nil
-	}
-	return re
-}
-
-func sliceToSet(ss []string) map[string]struct{} {
-	m := make(map[string]struct{}, len(ss))
-	for _, s := range ss {
-		if s != "" {
-			m[s] = struct{}{}
-		}
-	}
-	return m
-}
-
-func normalizeFingerprintList(list []string) []string {
-	out := make([]string, 0, len(list))
-	for _, s := range list {
-		s = strings.TrimSpace(strings.ToLower(s))
-		if s != "" {
-			out = append(out, s)
-		}
-	}
-	return out
 }
