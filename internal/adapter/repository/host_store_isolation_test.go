@@ -72,7 +72,7 @@ func fillUnstorable(v any) {
 	for i := range s.NumField() {
 		switch f := s.Field(i); {
 		case f.Type() == reflect.TypeFor[json.RawMessage]():
-			f.SetBytes([]byte(`{"k\u0000":["v\u0000","\ud800"]}`))
+			f.SetBytes([]byte(`{"k\u0000":["v\u0000","\ud800",1e1000000]}`))
 		case f.Kind() == reflect.String:
 			f.SetString("a\x00b\xff")
 		case f.Kind() == reflect.Int:
@@ -88,7 +88,7 @@ func assertStorable(t *testing.T, v any) {
 		name := s.Type().Field(i).Name
 		switch f := s.Field(i); {
 		case f.Type() == reflect.TypeFor[json.RawMessage]():
-			if raw := f.Bytes(); !json.Valid(raw) || strings.Contains(string(raw), `\u0000`) || strings.Contains(string(raw), `\ud800`) {
+			if raw := f.Bytes(); !json.Valid(raw) || strings.Contains(string(raw), `\u0000`) || strings.Contains(string(raw), `\ud800`) || strings.Contains(string(raw), `,1e1000000`) {
 				t.Errorf("%s = %s", name, raw)
 			}
 		case f.Kind() == reflect.String:
@@ -111,22 +111,73 @@ func TestSanitizeHostRows(t *testing.T) {
 	fillUnstorable(&enforcement)
 	assertStorable(t, sanitizeEnforcement(enforcement))
 
-	for _, clean := range []string{`{"b":1,"a":"x"}`, `[]`, `null`} {
-		if got := sanitizeStoredJSON(json.RawMessage(clean)); string(got) != clean {
-			t.Errorf("clean JSON %s rewritten to %s", clean, got)
+	for in, want := range map[string]string{
+		`{"b":1,"a":"x"}`: `{"a":"x","b":1}`,
+		`null`:            `null`,
+		`{"n":18446744073709551615,"s":"\u0000"}`: "{\"n\":18446744073709551615,\"s\":\"\uFFFD\"}",
+		`[1e1000000,1E-99999,-2.5e+3,1e1000]`:     `["1e1000000","1E-99999",-2.5e+3,1e1000]`,
+		`{"s":`:                                   ``,
+		`{"a":1} junk`:                            ``,
+	} {
+		got := string(sanitizeStoredJSON(json.RawMessage(in)))
+		if got != want {
+			t.Errorf("%s became %s, want %s", in, got, want)
 		}
 	}
-	if got := sanitizeStoredJSON(json.RawMessage(`{"n":18446744073709551615,"s":"\u0000"}`)); string(got) != `{"n":18446744073709551615,"s":"�"}` {
-		t.Errorf("escaped NUL: %s", got)
-	}
-	if got := sanitizeStoredJSON(json.RawMessage(`{"s":`)); got != nil {
-		t.Errorf("broken JSON kept: %s", got)
+	long := strings.Repeat("é", maxIndexedTextLen)
+	got := sanitizeTraceEvent(TraceEventRow{Category: long, EventID: long, Comm: long})
+	if len(got.Category) > maxIndexedTextLen || len(got.EventID) > maxIndexedTextLen || got.Comm != long ||
+		len(sanitizeEnforcement(EnforcementLogRow{Action: long}).Action) > maxIndexedTextLen {
+		t.Errorf("indexed text not capped: category %d, event id %d", len(got.Category), len(got.EventID))
 	}
 }
 
-// Against PostgreSQL: one agent's rows, some cleanable and one the database refuses however it is
-// cleaned (a number jsonb cannot hold), share both writers with another agent's rows.
-func TestDBRefusedHostRowsCostOnlyThemselves(t *testing.T) {
+// Against PostgreSQL: every row one agent can make unstorable through its text, JSON or integers is
+// cleaned, so nothing is lost beside another agent's rows.
+func TestDBHostRowsAreStoredAfterCleaning(t *testing.T) {
+	pool, hostile, other := hostRowsDB(t)
+	store := newHostEventStore(pool, nil, nil)
+	now := time.Now()
+	long := ""
+	for range 400 {
+		long += uuid.NewString() // random enough that the index cannot compress it away
+	}
+	event := TraceEventRow{EventTime: now, SeverityName: "critical", Comm: "sh"}
+	bad := event
+	bad.Comm, bad.Filename, bad.PID, bad.UID = "a\x00b", "\xff", math.MaxInt64, math.MaxInt64
+	bad.Category, bad.EventID = long, long
+	outcome := bad
+	outcome.OutcomeUpdate, outcome.SignalOutcome = true, "accepted"
+	for agent, events := range map[string][]TraceEventRow{hostile: {bad, event, outcome}, other: {event, event}} {
+		if err := store.InsertSecurityEvents(agent, events); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entry := EnforcementLogRow{EventTime: now, PolicyName: "p", EventData: json.RawMessage(`{"a":1}`)}
+	cleanable := entry
+	cleanable.PolicyName, cleanable.Action = "p\x00", long
+	cleanable.EventData, cleanable.Tags = json.RawMessage(`{"a":"\u0000","n":1e1000000}`), json.RawMessage(`["\ud800"]`)
+	for agent, entries := range map[string][]EnforcementLogRow{hostile: {cleanable, entry}, other: {entry, entry}} {
+		if err := store.InsertEnforcementEntries(agent, entries); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store.Close()
+
+	wantRows(t, pool, "host_security_events", map[string]int{hostile: 2, other: 2})
+	wantRows(t, pool, "host_enforcement_events", map[string]int{hostile: 2, other: 2})
+	var outcomeStored string
+	if err := pool.QueryRow(context.Background(), `SELECT signal_outcome FROM host_security_events WHERE agent_id=$1 AND event_id<>''`, hostile).Scan(&outcomeStored); err != nil || outcomeStored != "accepted" {
+		t.Errorf("outcome of the event with a long id: %q, %v", outcomeStored, err)
+	}
+	if h, o := store.ingestionCounter(hostile).failed.Load(), store.ingestionCounter(other).failed.Load(); h != 0 || o != 0 {
+		t.Errorf("failed counters: hostile %d, other %d; want 0", h, o)
+	}
+}
+
+// hostRowsDB is the test database and two agent ids whose event rows are removed afterwards.
+func hostRowsDB(t *testing.T) (pool *pgxpool.Pool, hostile, other string) {
+	t.Helper()
 	dsn := os.Getenv("TEST_DB_URL")
 	if dsn == "" {
 		t.Skip("TEST_DB_URL not set")
@@ -137,56 +188,24 @@ func TestDBRefusedHostRowsCostOnlyThemselves(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	sender, other := uuid.NewString(), uuid.NewString()
+	hostile, other = uuid.NewString(), uuid.NewString()
 	t.Cleanup(func() {
 		for _, table := range []string{"host_security_events", "host_enforcement_events"} {
-			_, _ = pool.Exec(ctx, `DELETE FROM `+table+` WHERE agent_id = ANY($1)`, []string{sender, other})
+			_, _ = pool.Exec(ctx, `DELETE FROM `+table+` WHERE agent_id = ANY($1)`, []string{hostile, other})
 		}
 	})
+	return pool, hostile, other
+}
 
-	store := newHostEventStore(pool, nil, nil)
-	now := time.Now()
-	event := TraceEventRow{EventTime: now, SeverityName: "critical", Comm: "sh"}
-	bad := event
-	bad.Comm, bad.Filename, bad.PID, bad.UID = "a\x00b", "\xff", math.MaxInt64, math.MaxInt64
-	for agent, events := range map[string][]TraceEventRow{sender: {bad, event}, other: {event, event}} {
-		if err := store.InsertSecurityEvents(agent, events); err != nil {
+func wantRows(t *testing.T, pool *pgxpool.Pool, table string, want map[string]int) {
+	t.Helper()
+	for agent, rows := range want {
+		var got int
+		if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM `+table+` WHERE agent_id=$1`, agent).Scan(&got); err != nil {
 			t.Fatal(err)
 		}
-	}
-	entry := EnforcementLogRow{EventTime: now, PolicyName: "p", EventData: json.RawMessage(`{"a":1}`)}
-	cleanable := entry
-	cleanable.PolicyName, cleanable.EventData, cleanable.Tags = "p\x00", json.RawMessage(`{"a":"\u0000"}`), json.RawMessage(`["\ud800"]`)
-	refused := entry
-	refused.EventData = json.RawMessage(`{"a":1e1000000}`)
-	for agent, entries := range map[string][]EnforcementLogRow{sender: {cleanable, refused, entry}, other: {entry, entry}} {
-		if err := store.InsertEnforcementEntries(agent, entries); err != nil {
-			t.Fatal(err)
+		if got != rows {
+			t.Errorf("%s of %s: %d rows, want %d", table, agent, got, rows)
 		}
-	}
-	store.Close()
-
-	count := func(table, agent string) (n int) {
-		t.Helper()
-		if err := pool.QueryRow(ctx, `SELECT count(*) FROM `+table+` WHERE agent_id=$1`, agent).Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		return n
-	}
-	for _, want := range []struct {
-		table, agent string
-		rows         int
-	}{
-		{"host_security_events", other, 2},
-		{"host_security_events", sender, 2},
-		{"host_enforcement_events", other, 2},
-		{"host_enforcement_events", sender, 2},
-	} {
-		if got := count(want.table, want.agent); got != want.rows {
-			t.Errorf("%s of %s: %d rows, want %d", want.table, want.agent, got, want.rows)
-		}
-	}
-	if h, o := store.ingestionCounter(sender).failed.Load(), store.ingestionCounter(other).failed.Load(); h != 1 || o != 0 {
-		t.Errorf("failed counters: sender %d, other %d; want 1 and 0", h, o)
 	}
 }
