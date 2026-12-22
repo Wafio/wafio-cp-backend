@@ -120,13 +120,14 @@ func flattenJSON(prefix string, v any, out map[string]string, left *int) bool {
 
 func parseFormBody(raw []byte, p *ParsedBody) {
 	p.FormPairs = ParseFormPairs(string(raw))
-	p.Form = make(map[string]string, len(p.FormPairs))
+	// Joined once per name: appending to the string copies it again for every repeat.
+	values := make(map[string][]string, len(p.FormPairs))
 	for _, kv := range p.FormPairs {
-		if prev, ok := p.Form[kv.Name]; ok {
-			p.Form[kv.Name] = prev + "," + kv.Value // a=1&a=2 → "1,2"
-		} else {
-			p.Form[kv.Name] = kv.Value
-		}
+		values[kv.Name] = append(values[kv.Name], kv.Value)
+	}
+	p.Form = make(map[string]string, len(values))
+	for name, v := range values {
+		p.Form[name] = strings.Join(v, ",") // a=1&a=2 → "1,2"
 	}
 }
 

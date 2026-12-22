@@ -49,3 +49,19 @@ func TestParseRequestBodyLargeOrdinaryJSON(t *testing.T) {
 		}
 	}
 }
+
+func TestParseRequestBodyRepeatedFormField(t *testing.T) {
+	body := []byte(strings.Repeat("a=x&", MaxBodyParseBytes/4))
+	var p *ParsedBody
+	got := allocatedBytes(func() { p = ParseRequestBody("application/x-www-form-urlencoded", body) })
+	if want := strings.Repeat("x,", MaxBodyParseBytes/4-1) + "x"; p.Form["a"] != want {
+		t.Errorf("joined %d bytes, want %d", len(p.Form["a"]), len(want))
+	}
+	// Copying the joined string for every repeat takes hundreds of MiB.
+	if got > 16<<20 {
+		t.Errorf("allocated %d bytes", got)
+	}
+	if p := ParseRequestBody("application/x-www-form-urlencoded", []byte("a=&a=&b=1")); p.Form["a"] != "," || p.Form["b"] != "1" {
+		t.Errorf("empty values: %q", p.Form)
+	}
+}
