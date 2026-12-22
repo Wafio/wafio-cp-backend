@@ -595,7 +595,7 @@ func (s *HostEventStore) flushSecurityBatch(batch []secWriteEntry) {
 		})
 	}
 
-	s.copyRows("host_security_events",
+	down := s.copyRows("host_security_events",
 		[]string{
 			"agent_id", "event_time",
 			"pid", "tid", "ppid", "uid", "gid",
@@ -623,7 +623,8 @@ func (s *HostEventStore) flushSecurityBatch(batch []secWriteEntry) {
 		if !e.OutcomeUpdate {
 			continue
 		}
-		if e.EventTime.IsZero() || (e.EventID == "" && e.ProcessStartNS == "") {
+		// A database that did not answer the copy would only spend a second timeout here.
+		if down || e.EventTime.IsZero() || (e.EventID == "" && e.ProcessStartNS == "") {
 			s.writeFailed(entry.agentID)
 			continue
 		}
@@ -731,11 +732,12 @@ func (s *HostEventStore) flushEnforcementBatch(batch []enfWriteEntry) {
 	)
 }
 
-// copyRows writes one batch of a shared writer and counts each row not stored against its agent.
-func (s *HostEventStore) copyRows(table string, columns []string, rows [][]any) {
+// copyRows writes one batch of a shared writer and counts each row not stored against its agent. It
+// reports whether the database did not answer.
+func (s *HostEventStore) copyRows(table string, columns []string, rows [][]any) (down bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	failed := copyIsolated(rows, func(part [][]any) error {
+	failed, err := copyIsolated(rows, func(part [][]any) error {
 		_, err := s.pool.CopyFrom(ctx, pgx.Identifier{table}, columns, pgx.CopyFromRows(part))
 		return err
 	})
@@ -745,24 +747,24 @@ func (s *HostEventStore) copyRows(table string, columns []string, rows [][]any) 
 	if len(failed) > 0 {
 		log.Printf("[host_store] %s: %d of %d rows not written", table, len(failed), len(rows))
 	}
+	return databaseDown(err)
 }
 
 // copyIsolated copies rows (agent id first) in one COPY. When PostgreSQL refuses a value in it, each
 // agent's rows are copied on their own, so a refused row costs only its agent's rows of this batch, in
-// at most 1 + agents copies. It returns the agent id of each row not stored.
-func copyIsolated(rows [][]any, copyPart func([][]any) error) (failed []string) {
+// at most 1 + agents copies. It returns the agent id of each row not stored and the first error.
+func copyIsolated(rows [][]any, copyPart func([][]any) error) (failed []string, err error) {
 	if len(rows) == 0 {
-		return nil
+		return nil, nil
 	}
-	err := copyPart(rows)
-	if err == nil {
-		return nil
+	if err = copyPart(rows); err == nil {
+		return nil, nil
 	}
 	if !valueRefused(err) {
 		for _, row := range rows {
 			failed = append(failed, row[0].(string))
 		}
-		return failed
+		return failed, err
 	}
 	var agents []string
 	parts := map[string][][]any{}
@@ -780,7 +782,14 @@ func copyIsolated(rows [][]any, copyPart func([][]any) error) (failed []string) 
 			}
 		}
 	}
-	return failed
+	return failed, err
+}
+
+// databaseDown reports whether err means the database did not answer: no connection, or no reply.
+func databaseDown(err error) bool {
+	var connErr *pgconn.ConnectError
+	var pgErr *pgconn.PgError
+	return err != nil && (errors.As(err, &connErr) || !errors.As(err, &pgErr))
 }
 
 // valueRefused reports whether PostgreSQL refused a value: a data exception (class 22), a constraint

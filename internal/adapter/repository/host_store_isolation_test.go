@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"net"
 	"os"
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -40,7 +42,7 @@ func (c *refusingCopy) copyPart(part [][]any) error {
 func TestCopyIsolatedCostsOnlyTheRefusedAgent(t *testing.T) {
 	rows := [][]any{{"noisy", "n1"}, {"alice", "a1"}, {"noisy", "bad"}, {"bob", "b1"}, {"noisy", "n2"}, {"alice", "a2"}}
 	c := &refusingCopy{}
-	failed := copyIsolated(rows, c.copyPart)
+	failed, _ := copyIsolated(rows, c.copyPart)
 	slices.Sort(c.stored)
 	if want := []string{"a1", "a2", "b1"}; !slices.Equal(c.stored, want) {
 		t.Fatalf("stored %v, want %v", c.stored, want)
@@ -69,13 +71,48 @@ func TestCopyIsolatedSplitsOnlyWhenAValueIsRefused(t *testing.T) {
 		{errors.New("connection refused"), 1},
 	} {
 		calls := 0
-		failed := copyIsolated([][]any{{"a"}, {"b"}}, func([][]any) error {
+		failed, _ := copyIsolated([][]any{{"a"}, {"b"}}, func([][]any) error {
 			calls++
 			return tc.err
 		})
 		if calls != tc.calls || !slices.Equal(failed, []string{"a", "b"}) {
 			t.Errorf("%v: %d copies, failed %v; want %d copies", tc.err, calls, failed, tc.calls)
 		}
+	}
+}
+
+// A database that did not answer the copy is not asked for the outcome updates as well.
+func TestFlushSkipsOutcomeUpdatesWhenTheDatabaseIsDown(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	var connects atomic.Int32
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			connects.Add(1)
+			_ = c.Close()
+		}
+	}()
+	pool, err := pgxpool.New(context.Background(), "postgres://wafio@"+ln.Addr().String()+"/wafio?sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	store := newHostEventStore(pool, nil, nil)
+	defer store.Close()
+
+	event := TraceEventRow{EventTime: time.Now(), EventID: "e1"}
+	update := event
+	update.OutcomeUpdate = true
+	store.flushSecurityBatch([]secWriteEntry{{"a", event}, {"a", update}})
+	if n, failed := connects.Load(), store.ingestionCounter("a").failed.Load(); n != 1 || failed != 2 {
+		t.Fatalf("%d connections and %d rows failed, want 1 and 2", n, failed)
 	}
 }
 
