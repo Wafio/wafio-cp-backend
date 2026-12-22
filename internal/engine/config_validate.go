@@ -21,7 +21,7 @@ import (
 // an old stored bundle. Control-plane saves use ValidateRulesJSONForSave.
 // Returns error suitable for API response.
 func ValidateRulesJSON(data []byte) error {
-	res, err := validateRules(data)
+	res, err := validateRules(data, false)
 	if err != nil || res == nil {
 		return err
 	}
@@ -34,14 +34,15 @@ func ValidateRulesJSON(data []byte) error {
 // ValidateRulesJSONForSave is ValidateRulesJSON for a control-plane save, run on the
 // normalized document so a legacy key (NormalizeRulesJSON) is never refused: every
 // value the parser would drop is an error, and so are an unknown key under
-// semantic_policies, an engine field that has no effect (validateSaveKeys) and a current key of the
-// wrong type or out of range (validateCurrentKeys). Returns error suitable for API response.
+// semantic_policies, an engine field that has no effect (validateSaveKeys), a current key of the
+// wrong type or out of range (validateCurrentKeys) and a regex path exception over
+// MaxRuleRegexProgram. Returns error suitable for API response.
 func ValidateRulesJSONForSave(data []byte) error {
 	normalized, _ := NormalizeRulesJSON(data)
 	if err := validateCurrentKeys(normalized); err != nil {
 		return err
 	}
-	res, err := validateRules(normalized)
+	res, err := validateRules(normalized, true)
 	if err != nil || res == nil {
 		return err
 	}
@@ -52,11 +53,14 @@ func ValidateRulesJSONForSave(data []byte) error {
 	return validateSaveKeys(normalized)
 }
 
-// validateRules is the part of validation both sides share: parse, reject
-// keys that differ only in case, then check ranges and formats.
-func validateRules(data []byte) (*LoadResult, error) {
+// validateRules is the part of validation both sides share: bound the path exceptions, parse,
+// reject keys that differ only in case, then check ranges and formats.
+func validateRules(data []byte, save bool) (*LoadResult, error) {
 	if len(data) == 0 {
 		return nil, nil
+	}
+	if err := checkPathPatterns(data, save); err != nil {
+		return nil, err
 	}
 	res, err := LoadRuleMapFromJSON(data)
 	if err != nil {
@@ -110,7 +114,37 @@ func validateLoadResult(r *LoadResult, raw []byte) error {
 const (
 	maxThresholdScore = 9999
 	maxBodyBytes      = 1024 * 1024 * 1024 // 1G
+	maxPathExceptions = 50
+	maxPathLen        = 500
 )
+
+// checkPathPatterns runs before the parse, which compiles every regex path it reads. A save also
+// holds those to the program budget; a stored document over it still loads. A list that does not
+// decode is left to the parser, which refuses it before compiling.
+func checkPathPatterns(data []byte, save bool) error {
+	var top map[string]json.RawMessage
+	var list []struct {
+		Path  string `json:"path"`
+		Match string `json:"match"`
+	}
+	if json.Unmarshal(data, &top) != nil || json.Unmarshal(top["path_exceptions"], &list) != nil {
+		return nil
+	}
+	if len(list) > maxPathExceptions {
+		return fmt.Errorf("path_exceptions: max %d exceptions allowed (got %d)", maxPathExceptions, len(list))
+	}
+	for i, e := range list {
+		if len(e.Path) > maxPathLen {
+			return fmt.Errorf("path_exceptions[%d].path too long (max %d chars)", i, maxPathLen)
+		}
+		if save && e.Match == "regex" {
+			if _, _, err := CompileRuleRegex(e.Path); err != nil {
+				return fmt.Errorf("path_exceptions[%d].path invalid regex: %w", i, err)
+			}
+		}
+	}
+	return nil
+}
 
 func validateThresholds(r *LoadResult) error {
 	if r.LogThreshold < 0 || r.LogThreshold > maxThresholdScore {
@@ -261,9 +295,6 @@ func validateSIEM(s *SIEMConfig) error {
 }
 
 func validatePathExceptions(exceptions []PathExceptionConfig) error {
-	if len(exceptions) > 50 {
-		return fmt.Errorf("path_exceptions: max 50 exceptions allowed (got %d)", len(exceptions))
-	}
 	for i := range exceptions {
 		if err := validatePathException(i, &exceptions[i]); err != nil {
 			return err
@@ -314,9 +345,6 @@ func validatePathOverrides(i int, exc *PathExceptionConfig) error {
 func validatePathPattern(i int, exc *PathExceptionConfig) error {
 	if exc.Path == "" {
 		return fmt.Errorf("path_exceptions[%d].path must not be empty", i)
-	}
-	if len(exc.Path) > 500 {
-		return fmt.Errorf("path_exceptions[%d].path too long (max 500 chars)", i)
 	}
 	switch exc.Match {
 	case "", "prefix", "exact":

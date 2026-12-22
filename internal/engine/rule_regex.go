@@ -30,8 +30,8 @@ import (
 // editor's dry run, under the same budget. Request input never grows a cache.
 
 // MaxRuleRegexProgram is the largest compiled program, in RE2 instructions,
-// a custom-rule regex may have. `^[\p{L} ]{2,100}$` and `[\p{L}\p{N}]{200}`
-// compile to 202; `[\p{L}\p{N}]{1000}` (1002) is rejected.
+// a custom-rule regex or a saved regex path exception may have. `^[\p{L} ]{2,100}$`
+// and `[\p{L}\p{N}]{200}` compile to 202; `[\p{L}\p{N}]{1000}` (1002) is rejected.
 const MaxRuleRegexProgram = 256
 
 // ErrRuleRegexTooComplex marks a pattern over MaxRuleRegexProgram.

@@ -455,7 +455,8 @@ type ResponseFieldRule struct {
 //   - Case folding follows CaseInsensitiveMatch: on by default for block /
 //     ip_rules exceptions, off for engine-disable exceptions.
 //   - Regex patterns use Go RE2 semantics (no catastrophic backtracking risk).
-//   - Max path length 500 chars; max 50 exceptions per app.
+//   - Max path length 500 chars; max 50 exceptions per app. A save also holds a regex
+//     path to MaxRuleRegexProgram.
 //
 // PathBlockConfig hard-blocks a path for every client (403 by default).
 type PathBlockConfig struct {

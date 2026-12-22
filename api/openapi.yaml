@@ -33144,7 +33144,7 @@ components:
       properties:
         path:
           type: string
-          description: 'Path pattern: prefix or exact string, or an RE2 regex when match is regex. Required, at most 500 characters.'
+          description: 'Path pattern: prefix or exact string, or an RE2 regex when match is regex. Required, at most 500 characters. A save also refuses a regex that compiles to more than 256 RE2 instructions; a stored one still loads.'
           maxLength: 500
         match:
           type: string
