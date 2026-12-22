@@ -312,6 +312,20 @@ func TestDBUpdateAgentFeaturesTLSFlagOfAHostAgent(t *testing.T) {
 	if got := flag(hosted); got != "false" {
 		t.Fatalf("a host-bound stream did not switch the flag off: %s", got)
 	}
+	// Nothing to change, also when the only difference is a flag this stream may not set: no write.
+	version := func() (v string) {
+		t.Helper()
+		if err := f.repo.DB.QueryRow(ctx, `SELECT xmin::text FROM agents WHERE id = $1`, hosted).Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	before := version()
+	write(hosted, nil, &no, true)
+	write(hosted, nil, &yes, false)
+	if after := version(); after != before {
+		t.Fatalf("an unchanged row was written: %s then %s", before, after)
+	}
 
 	// A row without a host keeps taking it from any stream.
 	write(free, nil, &yes, false)

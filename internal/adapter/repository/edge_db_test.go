@@ -278,6 +278,18 @@ func TestDBEdgeFeaturesAndAgent(t *testing.T) {
 	if a.Flag(EdgePathUpstreams) == nil || !*a.PathUpstreams || a.Lacks(EdgePathUpstreams) {
 		t.Errorf("path_upstreams: %v", a.PathUpstreams)
 	}
+	// The same report again writes nothing.
+	version := func() (v string) {
+		t.Helper()
+		if err := f.repo.DB.QueryRow(ctx, `SELECT xmin::text FROM agents WHERE id = $1`, agent).Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	before := version()
+	if err := f.repo.Edge.UpdateEdgeFeatures(ctx, f.project, agent, true, false, false, true, true); err != nil || version() != before {
+		t.Errorf("an unchanged report wrote the row: %v", err)
+	}
 	// Another project's call changes nothing.
 	if err := f.repo.Edge.UpdateEdgeFeatures(ctx, f.second().project, agent, false, false, false, false, false); err != nil {
 		t.Fatal(err)
