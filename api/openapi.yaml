@@ -9152,7 +9152,7 @@ paths:
     post:
       operationId: WafCustomRulesHandler_ValidateGUI
       summary: Dry-run rule conditions against a sample request
-      description: 'Evaluates GUI conditions (mode gui or omitted) or a tuning scope (mode tuning) against sample_request without saving anything. Returns whether the rule would fire, the action it would take (empty for tuning or when it does not match) and a readable trace. sample_request keys: method, path, query, ip, country, user_agent, body, headers (map), cookies (map), content_type.'
+      description: 'Evaluates GUI conditions (mode gui or omitted) or a tuning scope (mode tuning) against sample_request without saving anything. Returns whether the rule would fire, the action it would take (empty for tuning or when it does not match) and a readable trace. sample_request keys: method, path, query, ip, country, user_agent, body, headers (map), cookies (map), content_type. The body is at most 1 MiB and the other strings, header and cookie names included, at most 64 KiB together. As on an agent, a body condition reads the first 4 KiB, json, form and multipart conditions see nothing in a body over 64 KiB, and regex conditions share the regex budget of one request (the trace says when it runs out). json conditions also see nothing when the dotted names of the sample JSON pass 4 MiB together, which only very deep nesting reaches.'
       tags:
         - Applications
         - WAF agents
@@ -9248,7 +9248,7 @@ paths:
                   - '  path starts_with /admin → true'
                   - 'rule preview: matched'
         '400':
-          description: 'Invalid body or rule. Codes: INVALID_RULE; also messages without code (mode must be gui or tuning, conditions is required, action must be one of block, allow, challenge, log, tuning mode requires a tuning payload, invalid body).'
+          description: 'Invalid body, rule or sample. Codes: INVALID_RULE (also a sample_request over its size limits, or more than 64 conditions); also messages without code (mode must be gui or tuning, conditions is required, action must be one of block, allow, challenge, log, tuning mode requires a tuning payload, invalid body).'
           content:
             application/json:
               schema:

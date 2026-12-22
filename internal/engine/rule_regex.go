@@ -105,11 +105,17 @@ const RegexBudgetPerRequest = 1 << 19
 // is evaluated: those conditions count as not matching and the caller marks
 // the verdict incomplete (coverage CoverageRegexBudget). The input is never
 // truncated; a payload past a cut would slip a block rule. A nil budget is
-// unlimited (rule editor dry run).
+// unlimited.
 type RegexBudget struct {
 	remaining int64
 	exhausted bool
 }
+
+// NewRegexBudget returns the regex budget of one request.
+func NewRegexBudget() *RegexBudget { return &RegexBudget{remaining: RegexBudgetPerRequest} }
+
+// Exhausted reports that a regex condition was left unevaluated.
+func (b *RegexBudget) Exhausted() bool { return b != nil && b.exhausted }
 
 // charge takes the worst-case cost of matching a program of insts
 // instructions against n input bytes, or reports that it does not fit.

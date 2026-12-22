@@ -15,6 +15,14 @@ import (
 	"github.com/wafio/wafio-cp-backend/internal/validate"
 )
 
+// Limits of a dry-run sample. The body may pass the 64 KiB the engine parses, so size conditions
+// can be tried; the other strings stand for a request line and headers.
+const (
+	maxSampleBodyBytes   = 1 << 20
+	maxSampleStringBytes = 64 << 10
+	ruleBodyWindow       = 4 << 10 // what an agent hands to "body" conditions
+)
+
 // WafCustomRulesHandler handles CRUD for app-scoped WAF custom rules.
 type WafCustomRulesHandler struct {
 	Repo        *repository.Repository
@@ -494,7 +502,9 @@ func (h *WafCustomRulesHandler) ValidateGUI(c fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid body"})
 	}
 
-	ctx := buildSampleRuleContext(body.SampleRequest)
+	if err := checkSampleSize(body.SampleRequest); err != nil {
+		return invalidRuleInput(c, err)
+	}
 
 	if body.Mode == "tuning" {
 		if body.Tuning == nil {
@@ -510,7 +520,9 @@ func (h *WafCustomRulesHandler) ValidateGUI(c fiber.Ctx) error {
 			return invalidRuleInput(c, fmt.Errorf("invalid tuning scope: %w", err))
 		}
 
+		ctx := buildSampleRuleContext(body.SampleRequest)
 		trace := traceTuningScope(tr, ctx)
+		ctx.RegexBudget = engine.NewRegexBudget() // the plan evaluates the scope again
 		plan := engine.ResolveTuningPlan([]engine.TuningRule{tr}, ctx)
 		matched := plan != nil && containsString(plan.MatchedRuleIDs, tr.ID)
 		return c.JSON(fiber.Map{"matched": matched, "action": "", "trace": trace})
@@ -526,20 +538,15 @@ func (h *WafCustomRulesHandler) ValidateGUI(c fiber.Ctx) error {
 	if !validActions[body.Action] {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "action must be one of: block, allow, challenge, log"})
 	}
-	for i, dc := range body.Conditions {
-		if err := engine.ValidateCondition(engine.RuleCondition{
-			Field: dc.Field, Operator: dc.Operator, Value: dc.Value,
-			Negate: dc.Negate, CaseSensitive: dc.CaseSensitive,
-			Transforms: dc.Transforms, BodyScope: dc.BodyScope,
-		}); err != nil {
-			return invalidRuleInput(c, fmt.Errorf("condition %d: %w", i+1, err))
-		}
+	conds := toEngineRuleConditions(body.Conditions)
+	if err := engine.ValidateGUIConditions(conds, body.ConditionLogic); err != nil {
+		return invalidRuleInput(c, err)
 	}
 
 	logic := logicOrAnd(body.ConditionLogic)
 	trace := make([]string, 0, 2*len(body.Conditions)+1)
 	ruleName := "preview"
-	matched := traceGUIRule(ruleName, toEngineRuleConditions(body.Conditions), logic, ctx, &trace)
+	matched := traceGUIRule(ruleName, conds, logic, buildSampleRuleContext(body.SampleRequest), &trace)
 
 	action := ""
 	if matched {
@@ -548,11 +555,30 @@ func (h *WafCustomRulesHandler) ValidateGUI(c fiber.Ctx) error {
 	return c.JSON(fiber.Map{"matched": matched, "action": action, "trace": trace})
 }
 
+// checkSampleSize refuses a sample request too large to dry-run.
+func checkSampleSize(sample map[string]any) error {
+	if len(strFromMap(sample, "body")) > maxSampleBodyBytes {
+		return fmt.Errorf("sample_request.body is too large (max %d bytes)", maxSampleBodyBytes)
+	}
+	n := 0
+	for _, key := range []string{"method", "path", "query", "ip", "country", "user_agent", "content_type"} {
+		n += len(strFromMap(sample, key))
+	}
+	for _, key := range []string{"headers", "cookies"} {
+		for name, value := range strMapFromMap(sample, key) {
+			n += len(name) + len(value)
+		}
+	}
+	if n > maxSampleStringBytes {
+		return fmt.Errorf("sample_request is too large (max %d bytes besides the body)", maxSampleStringBytes)
+	}
+	return nil
+}
+
 // buildSampleRuleContext turns a dry-run sample_request into the engine's
 // full request context, including the v2 fields: Host (from the sample
-// headers), Cookies, URI (path[?query]), PathExt, BodySize, BodyTruncated
-// (>4 KB, mirroring the engine's body window) and the content-type-aware
-// Parsed body.
+// headers), Cookies, URI (path[?query]), PathExt, BodySize, the content-type-aware
+// Parsed body, the body window and regex budget an agent applies.
 func buildSampleRuleContext(sample map[string]any) *engine.WAFRuleContext {
 	headers := strMapFromMap(sample, "headers")
 	path := strFromMap(sample, "path")
@@ -569,15 +595,16 @@ func buildSampleRuleContext(sample map[string]any) *engine.WAFRuleContext {
 		IP:            strFromMap(sample, "ip"),
 		Country:       strFromMap(sample, "country"),
 		UA:            strFromMap(sample, "user_agent"),
-		Body:          bodyStr,
+		Body:          bodyStr[:min(len(bodyStr), ruleBodyWindow)],
 		Headers:       headers,
 		Host:          headerValue(headers, "host"),
 		Cookies:       strMapFromMap(sample, "cookies"),
 		URI:           uri,
 		PathExt:       pathExtension(path),
 		BodySize:      int64(len(bodyStr)),
-		BodyTruncated: len(bodyStr) > 4096,
+		BodyTruncated: len(bodyStr) > ruleBodyWindow,
 		Parsed:        engine.ParseRequestBody(strFromMap(sample, "content_type"), []byte(bodyStr)),
+		RegexBudget:   engine.NewRegexBudget(),
 	}
 }
 
@@ -595,6 +622,9 @@ func traceGUIRule(name string, conds []engine.RuleCondition, logic string, ctx *
 			matchedAll = false
 		}
 		*trace = append(*trace, fmt.Sprintf("  %s %s %s → %v", c.Field, c.Operator, c.Value, ok))
+	}
+	if ctx.RegexBudget.Exhausted() {
+		*trace = append(*trace, "  regex budget of one request exceeded: a regex condition was not evaluated and counts as false")
 	}
 	ruleMatched := matchedAll
 	if logic == "or" {
