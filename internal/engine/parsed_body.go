@@ -25,6 +25,8 @@ const (
 	maxMultipartParts   = 64
 	maxPartValueBytes   = 64 * 1024
 	maxFilePreviewBytes = 4 * 1024
+	// Each flattened JSON name repeats its whole prefix, so deep nesting needs far more than the body.
+	maxJSONFlatNameBytes = 4 * 1024 * 1024
 )
 
 // ParseRequestBody dispatches on the normalized Content-Type:
@@ -77,29 +79,43 @@ func parseJSONBody(raw []byte, p *ParsedBody) {
 		p.ParseError = "invalid json body"
 		return
 	}
-	p.JSON = v
-	p.JSONFlat = make(map[string]string, 8)
-	flattenJSON("json", v, p.JSONFlat)
+	flat := make(map[string]string, 8)
+	left := maxJSONFlatNameBytes
+	if !flattenJSON("json", v, flat, &left) {
+		p.ParseError = "json body exceeds maxJSONFlatNameBytes"
+		return
+	}
+	p.JSON, p.JSONFlat = v, flat
 }
 
 // flattenJSON walks the JSON tree building dotted names rooted at
 // "json.": objects json.a.b, arrays json.a.0.b. Nulls and empty containers
-// produce no entries.
-func flattenJSON(prefix string, v any, out map[string]string) {
+// produce no entries. It takes the length of every name from left and stops,
+// returning false, when that runs out.
+func flattenJSON(prefix string, v any, out map[string]string, left *int) bool {
+	*left -= len(prefix)
+	if *left < 0 {
+		return false
+	}
 	switch node := v.(type) {
 	case map[string]any:
 		for k, child := range node {
-			flattenJSON(prefix+"."+k, child, out)
+			if !flattenJSON(prefix+"."+k, child, out, left) {
+				return false
+			}
 		}
 	case []any:
 		for i, child := range node {
-			flattenJSON(prefix+"."+strconv.Itoa(i), child, out)
+			if !flattenJSON(prefix+"."+strconv.Itoa(i), child, out, left) {
+				return false
+			}
 		}
 	default:
 		if s, ok := scalarToString(v); ok {
 			out[prefix] = s
 		}
 	}
+	return true
 }
 
 func parseFormBody(raw []byte, p *ParsedBody) {
