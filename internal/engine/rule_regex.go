@@ -30,7 +30,7 @@ import (
 // editor's dry run, under the same budget. Request input never grows a cache.
 
 // MaxRuleRegexProgram is the largest compiled program, in RE2 instructions,
-// a custom-rule regex or a saved regex path exception may have. `^[\p{L} ]{2,100}$`
+// a custom-rule regex may have. `^[\p{L} ]{2,100}$`
 // and `[\p{L}\p{N}]{200}` compile to 202; `[\p{L}\p{N}]{1000}` (1002) is rejected.
 const MaxRuleRegexProgram = 256
 
@@ -72,18 +72,77 @@ var (
 	regexVerdictCount atomic.Int64
 )
 
-func compileRuleRegexEntry(pattern string) (ruleRegexEntry, error) {
-	ruleRegexCompiles.Add(1)
+// instFloor is a lower bound on the instructions re compiles to, limit+1 once past limit.
+// perQuantifier is 0 on a parsed tree, where Simplify may still fold x** into x*, and 1 after it.
+func instFloor(re *syntax.Regexp, perQuantifier, limit int) int {
+	n := 0
+	switch re.Op {
+	case syntax.OpNoMatch:
+		return 0
+	case syntax.OpLiteral:
+		return max(1, len(re.Rune))
+	case syntax.OpCapture:
+		n = 2
+	case syntax.OpStar, syntax.OpPlus, syntax.OpQuest:
+		n = perQuantifier
+	case syntax.OpRepeat:
+		copies := re.Max
+		if copies < 0 {
+			copies = max(re.Min, 1)
+		}
+		if copies == 0 {
+			return 1
+		}
+		return min(copies*instFloor(re.Sub[0], perQuantifier, limit), limit+1)
+	case syntax.OpConcat, syntax.OpAlternate:
+	default: // a class, an any-char or empty-width test, an empty match
+		return 1
+	}
+	for _, sub := range re.Sub {
+		if n += instFloor(sub, perQuantifier, limit); n > limit {
+			return limit + 1
+		}
+	}
+	return n
+}
+
+// boundedSimplify returns re simplified for syntax.Compile and the floor of that program's size.
+// The first count runs before Simplify writes out every counted repetition, so past limit the tree
+// may be nil.
+func boundedSimplify(re *syntax.Regexp, limit int) (*syntax.Regexp, int) {
+	if n := instFloor(re, 0, limit); n > limit {
+		return nil, n
+	}
+	re = re.Simplify()
+	return re, instFloor(re, 1, limit)
+}
+
+// regexProgram compiles pattern to its RE2 program and refuses one over limit instructions,
+// without building it when the syntax tree already shows the size.
+func regexProgram(pattern string, limit int) (*syntax.Prog, error) {
 	parsed, err := syntax.Parse(pattern, syntax.Perl)
 	if err != nil {
-		return ruleRegexEntry{}, err
+		return nil, err
 	}
-	prog, err := syntax.Compile(parsed.Simplify())
+	simple, floor := boundedSimplify(parsed, limit)
+	if floor > limit {
+		return nil, fmt.Errorf("%w: compiles to more than %d instructions", ErrRuleRegexTooComplex, limit)
+	}
+	prog, err := syntax.Compile(simple)
+	if err != nil {
+		return nil, err
+	}
+	if n := len(prog.Inst); n > limit {
+		return nil, fmt.Errorf("%w: compiles to %d instructions (max %d)", ErrRuleRegexTooComplex, n, limit)
+	}
+	return prog, nil
+}
+
+func compileRuleRegexEntry(pattern string) (ruleRegexEntry, error) {
+	ruleRegexCompiles.Add(1)
+	prog, err := regexProgram(pattern, MaxRuleRegexProgram)
 	if err != nil {
 		return ruleRegexEntry{}, err
-	}
-	if n := len(prog.Inst); n > MaxRuleRegexProgram {
-		return ruleRegexEntry{}, fmt.Errorf("%w: compiles to %d instructions (max %d)", ErrRuleRegexTooComplex, n, MaxRuleRegexProgram)
 	}
 	re, err := regexp.Compile(pattern)
 	if err != nil {

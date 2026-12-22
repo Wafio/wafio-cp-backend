@@ -456,7 +456,7 @@ type ResponseFieldRule struct {
 //     ip_rules exceptions, off for engine-disable exceptions.
 //   - Regex patterns use Go RE2 semantics (no catastrophic backtracking risk).
 //   - Max path length 500 chars; max 50 exceptions per app. A save also holds a regex
-//     path to MaxRuleRegexProgram.
+//     path to 2048 RE2 instructions.
 //
 // PathBlockConfig hard-blocks a path for every client (403 by default).
 type PathBlockConfig struct {

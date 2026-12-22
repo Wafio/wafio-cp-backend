@@ -84,34 +84,63 @@ func TestPathExceptionLimitsComeBeforeCompile(t *testing.T) {
 }
 
 func TestPathExceptionRegexProgramBudget(t *testing.T) {
-	one, err := compileRuleRegexEntry("a")
-	if err != nil {
-		t.Fatal(err)
+	// The program holds the literals plus a fail and a match instruction.
+	atMax := "a{1000}a{1000}a{46}"
+	if prog, err := regexProgram(atMax, maxPathRegexProgram); err != nil || len(prog.Inst) != maxPathRegexProgram {
+		t.Fatalf("pattern at the budget: %v, %v", prog, err)
 	}
-	atMax := strings.Repeat("a", MaxRuleRegexProgram-one.insts+1)
-	if e, err := compileRuleRegexEntry(atMax); err != nil || e.insts != MaxRuleRegexProgram {
-		t.Fatalf("pattern of %d instructions, err %v", e.insts, err)
+	for _, path := range []string{
+		atMax,
+		strings.Repeat("a", maxPathLen),
+		"(?i)" + strings.Repeat("a", maxPathLen-4),
+		`^/api/[a-z0-9]{1,64}/[a-z0-9-]{36}/files/[^/]{1,128}$`,
+		"^/" + strings.Repeat("(a)", 150) + "$", // over the limit of a rule condition
+	} {
+		if err := ValidateRulesJSONForSave(pathExceptionsDoc(t, "regex", path)); err != nil {
+			t.Errorf("%.60q: %v", path, err)
+		}
 	}
-	if err := ValidateRulesJSONForSave(pathExceptionsDoc(t, "regex", atMax)); err != nil {
-		t.Errorf("at the budget: %v", err)
+	// What an exception that folds case is matched with.
+	if _, err := regexProgram("(?i)"+strings.Repeat("a", maxPathLen), maxPathRegexProgram); err != nil {
+		t.Errorf("folded literal of %d: %v", maxPathLen, err)
 	}
-	over := pathExceptionsDoc(t, "regex", atMax+"a")
-	err = ValidateRulesJSONForSave(over)
-	if !errors.Is(err, ErrRuleRegexTooComplex) || !strings.Contains(err.Error(), "path_exceptions[0].path invalid regex") {
-		t.Errorf("over the budget: got %v", err)
+	for _, path := range []string{"a{1000}a{1000}a{47}", "^/(?:abcdefgh){300}$", hugeRegex} {
+		over := pathExceptionsDoc(t, "regex", path)
+		err := ValidateRulesJSONForSave(over)
+		if !errors.Is(err, ErrRuleRegexTooComplex) || !strings.Contains(err.Error(), "path_exceptions[0].path invalid regex") {
+			t.Errorf("%.60q: got %v", path, err)
+		}
+		if err := ValidateRulesJSON(over); err != nil {
+			t.Errorf("%.60q stored over the budget: %v", path, err)
+		}
 	}
-	// A stored document over the budget is still valid, and a prefix path has no budget.
-	if err := ValidateRulesJSON(over); err != nil {
-		t.Errorf("stored over the budget: %v", err)
+	// A prefix path has no program.
+	if err := ValidateRulesJSONForSave(pathExceptionsDoc(t, "prefix", "a{1000}a{1000}a{47}")); err != nil {
+		t.Errorf("prefix: %v", err)
 	}
-	if err := ValidateRulesJSONForSave(pathExceptionsDoc(t, "prefix", atMax+"a")); err != nil {
-		t.Errorf("long prefix: %v", err)
+}
+
+func TestOversizedRegexIsNotBuilt(t *testing.T) {
+	// hugeRegex would be about 480,000 instructions, tens of MiB.
+	doc := pathExceptionsDoc(t, "regex", hugeRegex)
+	for name, compile := range map[string]func() error{
+		"rule condition": func() error { _, err := compileRuleRegexEntry(hugeRegex); return err },
+		"path exception": func() error { return ValidateRulesJSONForSave(doc) },
+	} {
+		var err error
+		got := allocatedBytes(func() { err = compile() })
+		if !errors.Is(err, ErrRuleRegexTooComplex) {
+			t.Errorf("%s: got %v", name, err)
+		}
+		if got > 1<<20 {
+			t.Errorf("%s: allocated %d bytes, the program was built", name, got)
+		}
 	}
 }
 
 func TestStoredPathExceptionsOverTheLimitsStillLoad(t *testing.T) {
 	list := []map[string]any{
-		{"path": "^/reports/(?:" + strings.Repeat("a", 300) + ")?x$", "match": "regex", "inspection_off": true},
+		{"path": "^/reports/(?:(?:" + strings.Repeat("a", 300) + "){8})?x$", "match": "regex", "inspection_off": true},
 		{"path": "/" + strings.Repeat("b", maxPathLen+100), "match": "prefix"},
 	}
 	for i := range maxPathExceptions {

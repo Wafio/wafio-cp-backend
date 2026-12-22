@@ -36,7 +36,7 @@ func ValidateRulesJSON(data []byte) error {
 // value the parser would drop is an error, and so are an unknown key under
 // semantic_policies, an engine field that has no effect (validateSaveKeys), a current key of the
 // wrong type or out of range (validateCurrentKeys) and a regex path exception over
-// MaxRuleRegexProgram. Returns error suitable for API response.
+// maxPathRegexProgram. Returns error suitable for API response.
 func ValidateRulesJSONForSave(data []byte) error {
 	normalized, _ := NormalizeRulesJSON(data)
 	if err := validateCurrentKeys(normalized); err != nil {
@@ -59,7 +59,7 @@ func validateRules(data []byte, save bool) (*LoadResult, error) {
 	if len(data) == 0 {
 		return nil, nil
 	}
-	if err := checkPathPatterns(data, save); err != nil {
+	if err := checkPathExceptions(data, save); err != nil {
 		return nil, err
 	}
 	res, err := LoadRuleMapFromJSON(data)
@@ -116,12 +116,13 @@ const (
 	maxBodyBytes      = 1024 * 1024 * 1024 // 1G
 	maxPathExceptions = 50
 	maxPathLen        = 500
+	// A plain 500-character path pattern needs about 1000 instructions, over the limit of a rule condition.
+	maxPathRegexProgram = 2048
 )
 
-// checkPathPatterns runs before the parse, which compiles every regex path it reads. A save also
-// holds those to the program budget; a stored document over it still loads. A list that does not
-// decode is left to the parser, which refuses it before compiling.
-func checkPathPatterns(data []byte, save bool) error {
+// checkPathExceptions runs before the parse, which compiles every regex path it reads. A save also
+// holds those to the program budget; a stored document over it still loads. A list that does not decode is left to the parser, which refuses it before compiling.
+func checkPathExceptions(data []byte, save bool) error {
 	var top map[string]json.RawMessage
 	var list []struct {
 		Path  string `json:"path"`
@@ -138,7 +139,7 @@ func checkPathPatterns(data []byte, save bool) error {
 			return fmt.Errorf("path_exceptions[%d].path too long (max %d chars)", i, maxPathLen)
 		}
 		if save && e.Match == "regex" {
-			if _, _, err := CompileRuleRegex(e.Path); err != nil {
+			if _, err := regexProgram(e.Path, maxPathRegexProgram); err != nil {
 				return fmt.Errorf("path_exceptions[%d].path invalid regex: %w", i, err)
 			}
 		}
