@@ -84,6 +84,7 @@ func (ss *streamSession) writeHeartbeats(done <-chan struct{}, live *liveStream)
 }
 
 func (ss *streamSession) writeHeartbeat(hostInfo []byte, health *agentv1.Heartbeat) {
+	defer recoverPanic("heartbeat")
 	h := ss.h
 	// Heartbeats keep agents.last_seen (and hosts.last_seen) fresh
 	// so the dashboard online indicator stays green.
