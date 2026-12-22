@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"sync"
 	"time"
 
@@ -97,11 +98,27 @@ func (s *Server) Stream(stream agentv1.AgentControl_StreamServer) error {
 	touchLive := func() {
 		s.touchStreamLiveness(projectID, id.ebpfAgentID, hello.GetAgentName(), id.hostID)
 	}
-	go touchLive()
-	rx.onStall = func() { go touchLive() }
+	// Heartbeats and liveness are written once per interval for one agent, however many streams.
+	agent := id.ebpfAgentID
+	if agent == "" {
+		agent = projectID + "\x00" + strings.TrimSpace(hello.GetAgentName())
+	}
+	every := s.heartbeatInterval
+	if every <= 0 {
+		every = heartbeatMinInterval
+	}
+	// A key of its own, so that the touch on connect does not delay the first heartbeat.
+	touch := func() {
+		s.heartbeats.note("touch\x00"+agent, every, nil, nil, func([]byte, *agentv1.Heartbeat) {
+			if !live.isRevoked() && !live.hostRevokedNow() {
+				touchLive()
+			}
+		})
+	}
+	touch()
+	rx.onStall = touch
 
-	sess := &streamSession{s: s, ctx: ctx, rx: rx, h: handle, touchLive: touchLive, beats: newHeartbeatWriter()}
-	go sess.writeHeartbeats(rx.done, live) // ends with rx.close
+	sess := &streamSession{s: s, ctx: ctx, rx: rx, h: handle, live: live, touchLive: touchLive, agentKey: agent, beatEvery: every}
 	return sess.receive()
 }
 
@@ -266,9 +283,11 @@ type streamSession struct {
 	rx        *streamReceiver
 	h         *streamHandle
 	touchLive func()
-	beats     *heartbeatWriter
+	live      *liveStream
+	agentKey  string        // one per agent, whatever its streams
+	beatEvery time.Duration // shortest time between two writes of agentKey
 
-	lastBundleSource string // used by the heartbeat goroutine only
+	lastBundleSource string // used by the agent's heartbeat writer only
 	badPayloadLogged bool
 	hostInfoIgnored  bool // logged once per stream
 }
@@ -282,8 +301,7 @@ func (ss *streamSession) receive() error {
 			return ss.recvError(err)
 		}
 		if hb := msg.GetHeartbeat(); hb != nil {
-			ss.trimHeartbeat(hb)
-			ss.beats.note(hb)
+			ss.noteHeartbeat(hb)
 			continue
 		}
 		if dec := msg.GetDecision(); dec != nil {

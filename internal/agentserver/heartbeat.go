@@ -8,13 +8,69 @@ import (
 	agentv1 "github.com/wafio/wafio-cp-backend/shared/agentpb"
 )
 
-// heartbeatMinInterval is the shortest time between two heartbeat writes of one stream. A heartbeat
-// that arrives sooner waits, newer ones replace it, and the newest is written when the interval or the
-// stream ends. The agent chooses how often it sends, so a write per message would have no bound.
+// heartbeatMinInterval is the shortest time between two heartbeat writes of one agent, however many
+// streams it has or opens. A heartbeat that arrives sooner waits, newer ones replace it, and the
+// newest is written when the interval ends, whether or not its stream is still open.
 const heartbeatMinInterval = 5 * time.Second
 
 // maxHostInfoBytes: an agent's HostInfo is about 1 kB, it lists no interfaces or containers.
 const maxHostInfoBytes = 64 << 10
+
+// heartbeatWrites coalesces writes per key. A key is held from its first note until an interval
+// passes with nothing new, so the map holds only what was written within the last interval.
+type heartbeatWrites struct {
+	mu      sync.Mutex
+	pending map[string]*pendingHeartbeat
+}
+
+type heartbeatWrite func(hostInfo []byte, health *agentv1.Heartbeat)
+
+type pendingHeartbeat struct {
+	// Kept apart: a Ping reply carries no HostInfo and must not erase the one still waiting.
+	hostInfo []byte
+	health   *agentv1.Heartbeat
+	write    heartbeatWrite // of the stream that noted last; nil: nothing waits
+}
+
+// note records what a heartbeat carried and never waits for the database.
+func (q *heartbeatWrites) note(key string, interval time.Duration, hostInfo []byte, health *agentv1.Heartbeat, write heartbeatWrite) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	p := q.pending[key]
+	if p == nil {
+		if q.pending == nil {
+			q.pending = map[string]*pendingHeartbeat{}
+		}
+		p = &pendingHeartbeat{}
+		q.pending[key] = p
+		go q.run(key, p, interval) // waits for the lock held here
+	}
+	if len(hostInfo) > 0 {
+		p.hostInfo = hostInfo
+	}
+	if health != nil {
+		p.health = health
+	}
+	p.write = write
+}
+
+func (q *heartbeatWrites) run(key string, p *pendingHeartbeat, interval time.Duration) {
+	defer recoverPanic("heartbeat")
+	for {
+		q.mu.Lock()
+		hostInfo, health, write := p.hostInfo, p.health, p.write
+		p.hostInfo, p.health, p.write = nil, nil, nil
+		if write == nil {
+			delete(q.pending, key)
+		}
+		q.mu.Unlock()
+		if write == nil {
+			return
+		}
+		write(hostInfo, health)
+		time.Sleep(interval)
+	}
+}
 
 // trimHeartbeat cuts hb down to what gets written, before it is held: a message may be as large as
 // the receive limit.
@@ -30,74 +86,19 @@ func (ss *streamSession) trimHeartbeat(hb *agentv1.Heartbeat) {
 	hb.ProtoReflect().SetUnknown(nil)
 }
 
-type heartbeatWriter struct {
-	mu sync.Mutex
-	// Kept apart: a Ping reply carries no HostInfo and must not erase the one still waiting.
-	hostInfo []byte
-	health   *agentv1.Heartbeat
-	waiting  chan struct{} // holds one token while a heartbeat is not written
-}
-
-func newHeartbeatWriter() *heartbeatWriter {
-	return &heartbeatWriter{waiting: make(chan struct{}, 1)}
-}
-
-// note records hb and never blocks.
-func (w *heartbeatWriter) note(hb *agentv1.Heartbeat) {
-	w.mu.Lock()
-	if info := hb.GetHostInfoJson(); len(info) > 0 {
-		w.hostInfo = info
-	}
+func (ss *streamSession) noteHeartbeat(hb *agentv1.Heartbeat) {
+	ss.trimHeartbeat(hb)
+	var health *agentv1.Heartbeat
 	if _, ok := wafHealthFromHeartbeat(hb); ok {
-		w.health = hb
+		health = hb
 	}
-	w.mu.Unlock()
-	select {
-	case w.waiting <- struct{}{}:
-	default:
-	}
+	ss.s.heartbeats.note(ss.agentKey, ss.beatEvery, hb.HostInfoJson, health, ss.writeUnlessRevoked)
 }
 
-func (w *heartbeatWriter) take() ([]byte, *agentv1.Heartbeat) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	hostInfo, health := w.hostInfo, w.health
-	w.hostInfo, w.health = nil, nil
-	return hostInfo, health
-}
-
-// run calls write for what was noted until done is closed, at most once per interval.
-func (w *heartbeatWriter) run(done <-chan struct{}, interval time.Duration, write func([]byte, *agentv1.Heartbeat)) {
-	for {
-		select {
-		case <-w.waiting:
-			write(w.take())
-			select {
-			case <-time.After(interval):
-			case <-done:
-			}
-		case <-done:
-			select {
-			case <-w.waiting:
-				write(w.take())
-			default:
-			}
-			return
-		}
+func (ss *streamSession) writeUnlessRevoked(hostInfo []byte, health *agentv1.Heartbeat) {
+	if !ss.live.isRevoked() && !ss.live.hostRevokedNow() {
+		ss.writeHeartbeat(hostInfo, health)
 	}
-}
-
-// writeHeartbeats is the stream's heartbeat goroutine. A revoked stream writes nothing more.
-func (ss *streamSession) writeHeartbeats(done <-chan struct{}, live *liveStream) {
-	interval := ss.s.heartbeatInterval
-	if interval <= 0 {
-		interval = heartbeatMinInterval
-	}
-	ss.beats.run(done, interval, func(hostInfo []byte, health *agentv1.Heartbeat) {
-		if !live.isRevoked() && !live.hostRevokedNow() {
-			ss.writeHeartbeat(hostInfo, health)
-		}
-	})
 }
 
 func (ss *streamSession) writeHeartbeat(hostInfo []byte, health *agentv1.Heartbeat) {
