@@ -270,6 +270,7 @@ type streamSession struct {
 
 	lastBundleSource string // used by the heartbeat goroutine only
 	badPayloadLogged bool
+	hostInfoIgnored  bool // logged once per stream
 }
 
 // receive handles the messages of the agent. It stops on EOF, context cancellation or revocation.
@@ -281,6 +282,7 @@ func (ss *streamSession) receive() error {
 			return ss.recvError(err)
 		}
 		if hb := msg.GetHeartbeat(); hb != nil {
+			ss.trimHeartbeat(hb)
 			ss.beats.note(hb)
 			continue
 		}

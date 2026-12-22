@@ -1,11 +1,16 @@
 package agentserver
 
 import (
+	"bytes"
+	"log"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
 	agentv1 "github.com/wafio/wafio-cp-backend/shared/agentpb"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -16,6 +21,31 @@ func healthBeat(panics uint64, hostInfo string) *agentv1.Heartbeat {
 type heartbeatWrite struct {
 	hostInfo string
 	panics   uint64
+}
+
+// An oversized HostInfo is ignored and logged once; nothing else of a message is held.
+func TestTrimHeartbeat(t *testing.T) {
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
+	ss := &streamSession{h: &streamHandle{projectID: e2eProject, agentName: e2eAgent}}
+	for range 3 {
+		hb := healthBeat(1, strings.Repeat("x", maxHostInfoBytes+1))
+		hb.BundleSource = proto.String(strings.Repeat("y", 1<<20))
+		hb.ProtoReflect().SetUnknown(protowire.AppendString(protowire.AppendTag(nil, 1000, protowire.BytesType), strings.Repeat("z", 1<<20)))
+		ss.trimHeartbeat(hb)
+		if size := proto.Size(hb); size > 100 {
+			t.Fatalf("%d bytes held", size)
+		}
+	}
+	if n := strings.Count(logged.String(), "ignored"); n != 1 {
+		t.Fatalf("logged %d times, want 1", n)
+	}
+	largest := healthBeat(1, strings.Repeat("x", maxHostInfoBytes))
+	ss.trimHeartbeat(largest)
+	if len(largest.HostInfoJson) != maxHostInfoBytes {
+		t.Fatal("a HostInfo at the limit was dropped")
+	}
 }
 
 // runHeartbeatWriter runs w and returns its writes and a func that ends it and waits.

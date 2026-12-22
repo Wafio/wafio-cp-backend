@@ -13,6 +13,23 @@ import (
 // stream ends. The agent chooses how often it sends, so a write per message would have no bound.
 const heartbeatMinInterval = 5 * time.Second
 
+// maxHostInfoBytes: an agent's HostInfo is about 1 kB, it lists no interfaces or containers.
+const maxHostInfoBytes = 64 << 10
+
+// trimHeartbeat cuts hb down to what gets written, before it is held: a message may be as large as
+// the receive limit.
+func (ss *streamSession) trimHeartbeat(hb *agentv1.Heartbeat) {
+	if n := len(hb.HostInfoJson); n > maxHostInfoBytes {
+		if !ss.hostInfoIgnored {
+			ss.hostInfoIgnored = true
+			log.Printf("[agentserver] host info of %d bytes ignored project=%s name=%q", n, ss.h.projectID, ss.h.agentName)
+		}
+		hb.HostInfoJson = nil
+	}
+	hb.BundleSource = bundleSource(hb.BundleSource)
+	hb.ProtoReflect().SetUnknown(nil)
+}
+
 type heartbeatWriter struct {
 	mu sync.Mutex
 	// Kept apart: a Ping reply carries no HostInfo and must not erase the one still waiting.
