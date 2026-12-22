@@ -140,3 +140,11 @@ func TestDryRunRegexBudget(t *testing.T) {
 		}
 	}
 }
+
+func TestDryRunJSONPastNameBudget(t *testing.T) {
+	body := `{"` + strings.Repeat("k", 1000) + `":["needle",` + strings.Repeat("0,", 5000) + `0]}`
+	sample := map[string]any{"content_type": "application/json", "body": body}
+	if status, got := guiDryRun(t, sample, cond("json", "contains", "needle")); status != fiber.StatusOK || got["matched"] != true {
+		t.Errorf("%d %v", status, got)
+	}
+}

@@ -5,19 +5,19 @@ import (
 	"testing"
 )
 
-func TestFlattenJSONNameBudget(t *testing.T) {
+func TestJSONNameBudget(t *testing.T) {
 	v := map[string]any{"aa": []any{"1", []any{"2", "3"}}}
 	need := 0
 	for _, name := range []string{"json", "json.aa", "json.aa.0", "json.aa.1", "json.aa.1.0", "json.aa.1.1"} {
 		need += len(name)
 	}
 	left := need
-	if !flattenJSON("json", v, map[string]string{}, &left) || left != 0 {
+	if !jsonNamesFit(v, len("json"), &left) || left != 0 {
 		t.Errorf("at the budget: left %d", left)
 	}
 	left = need - 1
-	if flattenJSON("json", v, map[string]string{}, &left) {
-		t.Error("one past the budget was flattened")
+	if jsonNamesFit(v, len("json"), &left) {
+		t.Error("one past the budget fits")
 	}
 }
 
@@ -29,11 +29,44 @@ func TestParseRequestBodyDeepJSON(t *testing.T) {
 	}
 	var p *ParsedBody
 	got := allocatedBytes(func() { p = ParseRequestBody("application/json", []byte(body)) })
-	if p.ParseError == "" || p.JSON != nil || p.JSONFlat != nil {
+	if p.ParseError == "" || p.JSON == nil || p.JSONFlat != nil {
 		t.Errorf("parse error %q, %d flat entries", p.ParseError, len(p.JSONFlat))
 	}
 	if got > 32<<20 {
 		t.Errorf("allocated %d bytes", got)
+	}
+}
+
+func TestJSONPastNameBudgetKeepsTreeAndValues(t *testing.T) {
+	key := strings.Repeat("k", 1000)
+	body := `{"` + key + `":["needle",` + strings.Repeat("0,", 5000) + `0]}`
+	p := ParseRequestBody("application/json", []byte(body))
+	if p.ParseError != "json body exceeds maxJSONFlatNameBytes" || p.JSONFlat != nil {
+		t.Fatalf("parse error %q, %d flat entries", p.ParseError, len(p.JSONFlat))
+	}
+	if all := jsonFieldValue(p, "", ""); !strings.HasPrefix(all, "needle\n0\n") {
+		t.Errorf("json reads %d bytes", len(all))
+	}
+	if first := jsonFieldValue(p, "/"+key+"/0", ""); first != "needle" {
+		t.Errorf("pointer reads %q", first)
+	}
+}
+
+func TestJSONPathsThatShareANameKeepEveryValue(t *testing.T) {
+	// The join follows the sorted tree, so the order of keys in the document does not matter.
+	for body, want := range map[string]string{
+		`{"a":{"b":"attack"},"a.b":"x"}`:   "attack\nx",
+		`{"a.b":"x","a":{"b":"attack"}}`:   "attack\nx",
+		`{"a":{"b":"x"},"a.b":"attack"}`:   "x\nattack",
+		`{"a.b":"attack","a":{"b":"x"}}`:   "x\nattack",
+		`{"a":["attack"],"a.0":"x"}`:       "attack\nx",
+		`[{"a.b":"x","a":{"b":"attack"}}]`: "attack\nx",
+		`{"a.":"x","a":{"":"attack"}}`:     "attack\nx",
+		`{"":{"":"attack"},".":"x"}`:       "attack\nx",
+	} {
+		if got := jsonFieldValue(ParseRequestBody("application/json", []byte(body)), "", ""); got != want {
+			t.Errorf("%s: json reads %q, want %q", body, got, want)
+		}
 	}
 }
 

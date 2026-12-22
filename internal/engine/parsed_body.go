@@ -10,8 +10,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"maps"
 	"mime"
 	"mime/multipart"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -36,7 +38,8 @@ const (
 //	multipart/*                                → Multipart maps (bounded)
 //	anything else (incl. empty)                → collections nil
 //
-// Parse failures set ParsedBody.ParseError and leave collections nil.
+// Parse failures set ParsedBody.ParseError and leave collections nil, except that a JSON body past
+// maxJSONFlatNameBytes keeps its tree.
 func ParseRequestBody(contentType string, raw []byte) *ParsedBody {
 	full := contentType
 	p := &ParsedBody{ContentType: normalizeContentType(contentType)}
@@ -79,43 +82,64 @@ func parseJSONBody(raw []byte, p *ParsedBody) {
 		p.ParseError = "invalid json body"
 		return
 	}
-	flat := make(map[string]string, 8)
+	p.JSON = v
 	left := maxJSONFlatNameBytes
-	if !flattenJSON("json", v, flat, &left) {
+	if !jsonNamesFit(v, len("json"), &left) {
+		// The tree stays: pointers and param targets read it, and "json" takes its values from it.
 		p.ParseError = "json body exceeds maxJSONFlatNameBytes"
 		return
 	}
-	p.JSON, p.JSONFlat = v, flat
+	flat := make(map[string][]string, 8)
+	flattenJSON("json", v, flat)
+	p.JSONFlat = make(map[string]string, len(flat))
+	for name, values := range flat {
+		p.JSONFlat[name] = strings.Join(values, "\n")
+	}
 }
 
-// flattenJSON walks the JSON tree building dotted names rooted at
-// "json.": objects json.a.b, arrays json.a.0.b. Nulls and empty containers
-// produce no entries. It takes the length of every name from left and stops,
-// returning false, when that runs out.
-func flattenJSON(prefix string, v any, out map[string]string, left *int) bool {
-	*left -= len(prefix)
+// jsonNamesFit takes the length of every name flattenJSON would build for v and below from left,
+// without building one, and returns false once left runs out.
+func jsonNamesFit(v any, nameLen int, left *int) bool {
+	*left -= nameLen
 	if *left < 0 {
 		return false
 	}
 	switch node := v.(type) {
 	case map[string]any:
 		for k, child := range node {
-			if !flattenJSON(prefix+"."+k, child, out, left) {
+			if !jsonNamesFit(child, nameLen+1+len(k), left) {
 				return false
 			}
 		}
 	case []any:
 		for i, child := range node {
-			if !flattenJSON(prefix+"."+strconv.Itoa(i), child, out, left) {
+			if !jsonNamesFit(child, nameLen+1+len(strconv.Itoa(i)), left) {
 				return false
 			}
 		}
-	default:
-		if s, ok := scalarToString(v); ok {
-			out[prefix] = s
-		}
 	}
 	return true
+}
+
+// flattenJSON walks the JSON tree building dotted names rooted at
+// "json.": objects json.a.b, arrays json.a.0.b. Nulls and empty containers
+// produce no entries. A key may hold dots, so two paths can share a name: it keeps every value, in
+// the order of the sorted tree.
+func flattenJSON(prefix string, v any, out map[string][]string) {
+	switch node := v.(type) {
+	case map[string]any:
+		for _, k := range slices.Sorted(maps.Keys(node)) {
+			flattenJSON(prefix+"."+k, node[k], out)
+		}
+	case []any:
+		for i, child := range node {
+			flattenJSON(prefix+"."+strconv.Itoa(i), child, out)
+		}
+	default:
+		if s, ok := scalarToString(v); ok {
+			out[prefix] = append(out[prefix], s)
+		}
+	}
 }
 
 func parseFormBody(raw []byte, p *ParsedBody) {
@@ -279,6 +303,10 @@ func jsonFieldValue(p *ParsedBody, pointer, bodyScope string) string {
 		return ""
 	}
 	if pointer == "" {
+		// A body past the name limit has no flat map, and its values still have to reach the rules.
+		if len(p.JSONFlat) == 0 && p.JSON != nil {
+			return strings.Join(appendJSONScalars(nil, p.JSON), "\n")
+		}
 		return joinMapValues(p.JSONFlat, false)
 	}
 	nodes := resolveJSONPointerAll(p.JSON, pointer)
