@@ -90,7 +90,7 @@ func TestParseRequestBodyRepeatedFormField(t *testing.T) {
 	if want := strings.Repeat("x,", MaxBodyParseBytes/4-1) + "x"; p.Form["a"] != want {
 		t.Errorf("joined %d bytes, want %d", len(p.Form["a"]), len(want))
 	}
-	// Copying the joined string for every repeat takes hundreds of MiB.
+	// Far above what joining once per name needs.
 	if got > 16<<20 {
 		t.Errorf("allocated %d bytes", got)
 	}

@@ -27,7 +27,7 @@ const (
 	maxMultipartParts   = 64
 	maxPartValueBytes   = 64 * 1024
 	maxFilePreviewBytes = 4 * 1024
-	// Each flattened JSON name repeats its whole prefix, so deep nesting needs far more than the body.
+	// The flattened names of one JSON body may take this many bytes together.
 	maxJSONFlatNameBytes = 4 * 1024 * 1024
 )
 
@@ -144,7 +144,7 @@ func flattenJSON(prefix string, v any, out map[string][]string) {
 
 func parseFormBody(raw []byte, p *ParsedBody) {
 	p.FormPairs = ParseFormPairs(string(raw))
-	// Joined once per name: appending to the string copies it again for every repeat.
+	// The values of one name are joined once, after all of them are read.
 	values := make(map[string][]string, len(p.FormPairs))
 	for _, kv := range p.FormPairs {
 		values[kv.Name] = append(values[kv.Name], kv.Value)
