@@ -516,11 +516,11 @@ func (h *WafCustomRulesHandler) ValidateGUI(c fiber.Ctx) error {
 		if err := engine.ValidateTuningRule(tr); err != nil {
 			return invalidRuleInput(c, fmt.Errorf("invalid tuning rule: %w", err))
 		}
-		if err := engine.ValidateGUIConditions(tr.Scope.Conditions, tr.Scope.Logic); err != nil {
-			return invalidRuleInput(c, fmt.Errorf("invalid tuning scope: %w", err))
-		}
 
 		ctx := buildSampleRuleContext(body.SampleRequest)
+		if err := engine.CheckWildcardWork(tr.Scope.Conditions, ctx); err != nil {
+			return invalidRuleInput(c, err)
+		}
 		trace := traceTuningScope(tr, ctx)
 		ctx.RegexBudget = engine.NewRegexBudget() // the plan evaluates the scope again
 		plan := engine.ResolveTuningPlan([]engine.TuningRule{tr}, ctx)
@@ -546,7 +546,11 @@ func (h *WafCustomRulesHandler) ValidateGUI(c fiber.Ctx) error {
 	logic := logicOrAnd(body.ConditionLogic)
 	trace := make([]string, 0, 2*len(body.Conditions)+1)
 	ruleName := "preview"
-	matched := traceGUIRule(ruleName, conds, logic, buildSampleRuleContext(body.SampleRequest), &trace)
+	ctx := buildSampleRuleContext(body.SampleRequest)
+	if err := engine.CheckWildcardWork(conds, ctx); err != nil {
+		return invalidRuleInput(c, err)
+	}
+	matched := traceGUIRule(ruleName, conds, logic, ctx, &trace)
 
 	action := ""
 	if matched {
@@ -847,8 +851,8 @@ func toEngineTuningRule(t *domain.CustomRuleTuning) engine.TuningRule {
 //     Legacy {field,operator,value} triplets stay valid.
 //   - script: unchanged (non-empty + compiles).
 //   - tuning: requires a tuning payload; the converted engine.TuningRule must
-//     pass engine.ValidateTuningRule and its scope conditions
-//     engine.ValidateGUIConditions. Action is optional (persisted as "log").
+//     pass engine.ValidateTuningRule, which covers its scope conditions. Action
+//     is optional (persisted as "log").
 func validateCustomRuleBody(mode, action, logic string, conds []domain.CustomRuleCondition, script string, tuning *domain.CustomRuleTuning) error {
 	validModes := map[string]bool{"gui": true, "script": true, "tuning": true}
 	if !validModes[mode] {
@@ -875,18 +879,8 @@ func validateCustomRuleBody(mode, action, logic string, conds []domain.CustomRul
 		if len(conds) > engine.MaxConditionsPerRule {
 			return fiber.NewError(fiber.StatusBadRequest, fmt.Sprintf("too many conditions: at most %d per rule", engine.MaxConditionsPerRule))
 		}
-		for i, c := range conds {
-			if err := engine.ValidateCondition(engine.RuleCondition{
-				Field:         c.Field,
-				Operator:      c.Operator,
-				Value:         c.Value,
-				Negate:        c.Negate,
-				CaseSensitive: c.CaseSensitive,
-				Transforms:    c.Transforms,
-				BodyScope:     c.BodyScope,
-			}); err != nil {
-				return fiber.NewError(fiber.StatusBadRequest, fmt.Sprintf("condition %d: %s", i+1, err.Error()))
-			}
+		if err := engine.ValidateGUIConditions(toEngineRuleConditions(conds), logic); err != nil {
+			return fiber.NewError(fiber.StatusBadRequest, err.Error())
 		}
 	case "script":
 		if strings.TrimSpace(script) == "" {
@@ -910,16 +904,13 @@ func validateCustomRuleBody(mode, action, logic string, conds []domain.CustomRul
 		if err := engine.ValidateTuningRule(tr); err != nil {
 			return fiber.NewError(fiber.StatusBadRequest, "invalid tuning rule: "+err.Error())
 		}
-		if err := engine.ValidateGUIConditions(tr.Scope.Conditions, tr.Scope.Logic); err != nil {
-			return fiber.NewError(fiber.StatusBadRequest, "invalid tuning scope: "+err.Error())
-		}
 	}
 	return nil
 }
 
-// logicOrAnd defaults an omitted condition logic to "and".
+// logicOrAnd lower-cases the condition logic and defaults an omitted one to "and".
 func logicOrAnd(s string) string {
-	if s == "" {
+	if s = strings.ToLower(strings.TrimSpace(s)); s == "" {
 		return "and"
 	}
 	return s

@@ -148,3 +148,68 @@ func TestDryRunJSONPastNameBudget(t *testing.T) {
 		t.Errorf("%d %v", status, got)
 	}
 }
+
+func TestDryRunConditionLogic(t *testing.T) {
+	conds := []domain.CustomRuleCondition{cond("path", "equals", "/a"), cond("path", "equals", "/b")}
+	sample := map[string]any{"path": "/a"}
+	for logic, want := range map[string]bool{"or": true, "OR": true, "and": false, "": false} {
+		status, got := dryRun(t, map[string]any{"action": "block", "conditions": conds, "condition_logic": logic, "sample_request": sample})
+		if status != fiber.StatusOK || got["matched"] != want {
+			t.Errorf("%q: %d %v", logic, status, got)
+		}
+	}
+	for name, body := range map[string]map[string]any{
+		"gui": {"action": "block", "conditions": conds, "condition_logic": "xor", "sample_request": sample},
+		"tuning": {"mode": "tuning", "sample_request": sample, "tuning": domain.CustomRuleTuning{
+			Scope:  domain.CustomRuleTuningScope{Logic: "xor", Conditions: conds},
+			Effect: domain.CustomRuleTuningEffect{SkipSemantic: []string{"sql"}},
+		}},
+	} {
+		status, got := dryRun(t, body)
+		if status != fiber.StatusBadRequest || !strings.Contains(fmt.Sprint(got["error"]), "invalid condition logic") {
+			t.Errorf("%s: %d %v", name, status, got)
+		}
+	}
+}
+
+func TestDryRunWildcardWork(t *testing.T) {
+	// The limit is 1<<27 pattern bytes × value bytes: 2048×65535 on the URI and 2048×1 on the path.
+	long := strings.Repeat("z", engine.MaxValueLen)
+	atLimit := []domain.CustomRuleCondition{cond("uri", "wildcard", long), cond("path", "wildcard", long)}
+	over := append(slices.Clone(atLimit), cond("path", "wildcard", "z"))
+	sample := map[string]any{"path": "/", "query": strings.Repeat("a", maxSampleStringBytes-3)}
+	for name, run := range map[string]func(*testing.T, map[string]any, ...domain.CustomRuleCondition) (int, map[string]any){
+		"gui": guiDryRun, "tuning": tuningDryRun,
+	} {
+		if status, got := run(t, sample, atLimit...); status != fiber.StatusOK {
+			t.Errorf("%s at the limit: %d %v", name, status, got)
+		}
+		status, got := run(t, sample, over...)
+		if status != fiber.StatusBadRequest || !strings.Contains(fmt.Sprint(got["error"]), "too large for these wildcard patterns") {
+			t.Errorf("%s over: %d %v", name, status, got)
+		}
+	}
+	if err := validateCustomRuleBody("gui", "block", "and", over, "", nil); err != nil {
+		t.Errorf("save: %v", err)
+	}
+}
+
+func TestLongRuleErrorsReachTheClient(t *testing.T) {
+	status, got := guiDryRun(t, nil, cond("path", "matches", "("+strings.Repeat("a", engine.MaxValueLen-1)))
+	msg := fmt.Sprint(got["error"])
+	if status != fiber.StatusBadRequest || !strings.HasPrefix(msg, "condition 1: invalid regex") || !strings.Contains(msg, "missing closing )") {
+		t.Errorf("%d %q", status, msg)
+	}
+}
+
+// A save adds the class cost of a rule's regexes up, as the dry run does.
+func TestSaveClassCostCoversTheRule(t *testing.T) {
+	heavy := cond("path", "matches", "["+strings.Repeat(`\pL`, 300)+"]")
+	if err := validateCustomRuleBody("gui", "block", "and", []domain.CustomRuleCondition{heavy}, "", nil); err != nil {
+		t.Fatalf("one: %v", err)
+	}
+	err := validateCustomRuleBody("gui", "block", "and", []domain.CustomRuleCondition{heavy, heavy}, "", nil)
+	if err == nil || !strings.HasPrefix(err.Error(), "condition 2: ") {
+		t.Errorf("two: %v", err)
+	}
+}
