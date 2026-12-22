@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -284,6 +285,9 @@ type HostEventStore struct {
 	writers sync.WaitGroup
 	// secFlush/enfFlush write one batch; nil = the PostgreSQL methods.
 	// Replaced in tests only.
+	// secKeepDays and enfKeepDays are how many days the event tables keep (0: not read yet).
+	secKeepDays, enfKeepDays atomic.Int32
+
 	secFlush func([]secWriteEntry)
 	enfFlush func([]enfWriteEntry)
 }
@@ -306,6 +310,7 @@ type enfWriteEntry struct {
 // NewHostEventStore creates and starts the HostEventStore background workers.
 func NewHostEventStore(pool *pgxpool.Pool) *HostEventStore {
 	s := newHostEventStore(pool, nil, nil)
+	go s.runRetentionReader()
 	go s.runFirewallFeatureExtractor()
 	go s.runSecurityFeatureExtractor()
 	return s
@@ -460,12 +465,18 @@ func (s *HostEventStore) InsertSecurityEvents(agentID string, events []TraceEven
 		return ErrTelemetryStoreClosed
 	default:
 	}
+	oldest := oldestKept(&s.secKeepDays)
+	stale := 0
 	s.enqueueMu.Lock()
 	defer s.enqueueMu.Unlock()
 	ctrVal, _ := s.secWriteCounter.LoadOrStore(agentID, new(uint64))
 	ctr := ctrVal.(*uint64)
 	selected := make([]secWriteEntry, 0, len(events))
 	for _, e := range events {
+		if expired(e.EventTime, oldest) {
+			stale++
+			continue
+		}
 		// Outcome updates complete a stored event; agent loss/shed reports
 		// and repeat summaries are the only record of a gap. None is
 		// sampled.
@@ -478,6 +489,7 @@ func (s *HostEventStore) InsertSecurityEvents(agentID string, events []TraceEven
 			selected = append(selected, secWriteEntry{agentID: agentID, e: e})
 		}
 	}
+	s.ingestionCounter(agentID).rejected.Add(uint64(stale))
 	if len(selected) > cap(s.secCh)-len(s.secCh) {
 		s.ingestionCounter(agentID).rejected.Add(uint64(len(selected)))
 		return ErrTelemetryQueueFull
@@ -504,6 +516,10 @@ func (s *HostEventStore) InsertEnforcementEntries(agentID string, entries []Enfo
 		return ErrTelemetryStoreClosed
 	default:
 	}
+	oldest := oldestKept(&s.enfKeepDays)
+	kept := slices.DeleteFunc(slices.Clone(entries), func(e EnforcementLogRow) bool { return expired(e.EventTime, oldest) })
+	s.ingestionCounter(agentID).rejected.Add(uint64(len(entries) - len(kept)))
+	entries = kept
 	s.enqueueMu.Lock()
 	defer s.enqueueMu.Unlock()
 	if len(entries) > cap(s.enfCh)-len(s.enfCh) {
@@ -631,7 +647,12 @@ func (s *HostEventStore) flushSecurityBatch(batch []secWriteEntry) {
 		var updated int64
 		var updateErr error
 		if e.EventID != "" {
-			tag, err := s.pool.Exec(ctx, `UPDATE host_security_events SET signal_outcome=$1,signal_error=$2,activity_outcome=$3 WHERE agent_id=$4 AND event_id=$5 AND event_time=$6`, traceOutcome(e.SignalOutcome), e.SignalError, traceOutcome(e.ActivityOutcome), entry.agentID, e.EventID, e.EventTime)
+			// An event dated far ahead of this server was stored under its receive time.
+			from := e.EventTime
+			if now := time.Now(); from.After(now) {
+				from = now.Add(-time.Hour)
+			}
+			tag, err := s.pool.Exec(ctx, `UPDATE host_security_events SET signal_outcome=$1,signal_error=$2,activity_outcome=$3 WHERE agent_id=$4 AND event_id=$5 AND event_time BETWEEN $6 AND $7`, traceOutcome(e.SignalOutcome), e.SignalError, traceOutcome(e.ActivityOutcome), entry.agentID, e.EventID, from, e.EventTime)
 			updated, updateErr = tag.RowsAffected(), err
 		} else {
 			tag, err := s.pool.Exec(ctx, `UPDATE host_security_events SET signal_outcome=$1,signal_error=$2,activity_outcome=$3 WHERE agent_id=$4 AND event_time=$5 AND pid=$6 AND tid=$7 AND event_type=$8 AND process_start_ns=$9 AND event_id=''`, traceOutcome(e.SignalOutcome), e.SignalError, traceOutcome(e.ActivityOutcome), entry.agentID, e.EventTime, e.PID, e.TID, e.EventType, e.ProcessStartNS)
