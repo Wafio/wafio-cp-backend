@@ -14,6 +14,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"sort"
 	"sync"
@@ -21,6 +22,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/valyala/fastjson"
 	"github.com/wafio/wafio-cp-backend/internal/domain"
@@ -560,8 +562,10 @@ func (s *HostEventStore) runSecurityWriter() {
 }
 
 func (s *HostEventStore) flushSecurityBatch(batch []secWriteEntry) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	// One value the database refuses fails the COPY for every agent in the batch.
+	for i := range batch {
+		batch[i].e = sanitizeTraceEvent(batch[i].e)
+	}
 
 	rows := make([][]any, 0, len(batch))
 	for _, b := range batch {
@@ -591,8 +595,7 @@ func (s *HostEventStore) flushSecurityBatch(batch []secWriteEntry) {
 		})
 	}
 
-	_, err := s.pool.CopyFrom(ctx,
-		pgx.Identifier{"host_security_events"},
+	s.copyRows("host_security_events",
 		[]string{
 			"agent_id", "event_time",
 			"pid", "tid", "ppid", "uid", "gid",
@@ -609,16 +612,12 @@ func (s *HostEventStore) flushSecurityBatch(batch []secWriteEntry) {
 			"k8s_pod", "k8s_namespace",
 			"process_start_ns", "signal_outcome", "signal_error", "activity_outcome", "event_id",
 		},
-		pgx.CopyFromRows(rows),
+		rows,
 	)
-	if err != nil {
-		for _, entry := range batch {
-			s.writeFailed(entry.agentID)
-		}
-		log.Printf("[host_store] security batch write failed")
-		return
-	}
 
+	// A context of their own: the copy may have spent its time on a refused agent's rows.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
 	for _, entry := range batch {
 		e := entry.e
 		if !e.OutcomeUpdate {
@@ -688,12 +687,9 @@ func (s *HostEventStore) runEnforcementWriter() {
 }
 
 func (s *HostEventStore) flushEnforcementBatch(batch []enfWriteEntry) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
 	rows := make([][]any, 0, len(batch))
 	for _, b := range batch {
-		e := b.e
+		e := sanitizeEnforcement(b.e)
 		mode := e.Mode
 		if mode == "" {
 			mode = "userspace"
@@ -721,8 +717,7 @@ func (s *HostEventStore) flushEnforcementBatch(batch []enfWriteEntry) {
 		})
 	}
 
-	_, err := s.pool.CopyFrom(ctx,
-		pgx.Identifier{"host_enforcement_events"},
+	s.copyRows("host_enforcement_events",
 		[]string{
 			"agent_id", "event_time",
 			"policy_id", "policy_name",
@@ -732,14 +727,67 @@ func (s *HostEventStore) flushEnforcementBatch(batch []enfWriteEntry) {
 			"mitre_technique_id", "mitre_technique_name", "mitre_tactic",
 			"severity", "tags",
 		},
-		pgx.CopyFromRows(rows),
+		rows,
 	)
-	if err != nil {
-		for _, entry := range batch {
-			s.writeFailed(entry.agentID)
-		}
-		log.Printf("[host_store] enforcement batch write failed")
+}
+
+// copyRows writes one batch of a shared writer and counts each row not stored against its agent.
+func (s *HostEventStore) copyRows(table string, columns []string, rows [][]any) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	failed := copyIsolated(rows, func(part [][]any) error {
+		_, err := s.pool.CopyFrom(ctx, pgx.Identifier{table}, columns, pgx.CopyFromRows(part))
+		return err
+	})
+	for _, agentID := range failed {
+		s.writeFailed(agentID)
 	}
+	if len(failed) > 0 {
+		log.Printf("[host_store] %s: %d of %d rows not written", table, len(failed), len(rows))
+	}
+}
+
+// copyIsolated copies rows (agent id first) in one COPY. A refused batch is copied again per agent, then
+// row by row for a refused agent only: at most 1 + agents + rows copies. It returns the agent id of
+// each row not stored.
+func copyIsolated(rows [][]any, copyPart func([][]any) error) (failed []string) {
+	if len(rows) == 0 {
+		return nil
+	}
+	err := copyPart(rows)
+	if err == nil {
+		return nil
+	}
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) {
+		// Unreachable or timed out: smaller copies would fail the same way.
+		for _, row := range rows {
+			failed = append(failed, row[0].(string))
+		}
+		return failed
+	}
+	var agents []string
+	parts := map[string][][]any{}
+	for _, row := range rows {
+		id := row[0].(string)
+		if parts[id] == nil {
+			agents = append(agents, id)
+		}
+		parts[id] = append(parts[id], row)
+	}
+	var refused [][]any
+	for _, id := range agents {
+		if copyPart(parts[id]) != nil {
+			refused = append(refused, parts[id]...)
+		}
+	}
+	// Row by row comes last, so it cannot use up the time of another agent's rows.
+	for i, row := range refused {
+		if copyPart(refused[i:i+1]) != nil {
+			failed = append(failed, row[0].(string))
+		}
+	}
+	return failed
 }
 
 // runFirewallFeatureExtractor flushes the firewall feature accumulators to the hypertables every

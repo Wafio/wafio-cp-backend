@@ -1,6 +1,9 @@
 package repository
 
 import (
+	"bytes"
+	"encoding/json"
+	"math"
 	"strings"
 	"unicode/utf8"
 )
@@ -114,4 +117,78 @@ func sanitizeDecision(d WAFDecision) WAFDecision {
 	d.Categories = sanitizeStoredSlice(d.Categories)
 	d.RequestHeaders = sanitizeStoredMap(d.RequestHeaders)
 	return d
+}
+
+// sanitizeStoredJSON is sanitizeStoredText for a jsonb value, which also refuses
+// \u0000 and a lone surrogate written as an escape. Text that is not JSON gives nil.
+func sanitizeStoredJSON(raw json.RawMessage) json.RawMessage {
+	// Valid JSON with no \u escape and no bad byte is stored as it is.
+	if utf8.Valid(raw) && !bytes.Contains(raw, []byte(`\u`)) && json.Valid(raw) {
+		return raw
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if dec.Decode(&v) != nil {
+		return nil
+	}
+	out, err := json.Marshal(sanitizeStoredValue(v))
+	if err != nil {
+		return nil
+	}
+	return out
+}
+
+func sanitizeStoredValue(v any) any {
+	switch x := v.(type) {
+	case string:
+		return sanitizeStoredText(x)
+	case []any:
+		for i := range x {
+			x[i] = sanitizeStoredValue(x[i])
+		}
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, e := range x {
+			out[sanitizeStoredText(k)] = sanitizeStoredValue(e)
+		}
+		return out
+	}
+	return v
+}
+
+// int4 holds n to the range of an integer column. It saturates, so that a large uid never reads as 0.
+func int4(n int) int { return min(max(n, math.MinInt32), math.MaxInt32) }
+
+// sanitizeTraceEvent returns e with every value storable in host_security_events.
+func sanitizeTraceEvent(e TraceEventRow) TraceEventRow {
+	for _, s := range []*string{
+		&e.EventID, &e.EventName, &e.Category, &e.SeverityName, &e.Comm, &e.Filename, &e.Args,
+		&e.Addr, &e.Description, &e.ActionName, &e.SignalOutcome, &e.ActivityOutcome,
+		&e.ProcessStartNS, &e.ParentComm, &e.GrandparentComm, &e.ContainerID,
+		&e.ContainerImage, &e.ContainerName, &e.K8sPod, &e.K8sNamespace,
+	} {
+		*s = sanitizeStoredText(*s)
+	}
+	for _, n := range []*int{
+		&e.PID, &e.TID, &e.PPID, &e.UID, &e.GID, &e.EventType, &e.Severity, &e.RetVal,
+		&e.Port, &e.AddrFamily, &e.Action, &e.PolicyID,
+	} {
+		*n = int4(*n)
+	}
+	return e
+}
+
+// sanitizeEnforcement returns e with every value storable in host_enforcement_events.
+func sanitizeEnforcement(e EnforcementLogRow) EnforcementLogRow {
+	for _, s := range []*string{
+		&e.PolicyName, &e.Action, &e.Mode, &e.FailureReason, &e.MITRETechniqueID,
+		&e.MITRETechniqueName, &e.MITRETactic, &e.Severity,
+	} {
+		*s = sanitizeStoredText(*s)
+	}
+	e.PolicyID = int4(e.PolicyID)
+	e.EventData = sanitizeStoredJSON(e.EventData)
+	e.Tags = sanitizeStoredJSON(e.Tags)
+	return e
 }
