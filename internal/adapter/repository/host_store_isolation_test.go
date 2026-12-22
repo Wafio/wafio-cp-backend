@@ -186,7 +186,7 @@ func TestSanitizeHostRows(t *testing.T) {
 // Against PostgreSQL: every row one agent can make unstorable through its text, JSON or integers is
 // cleaned, so nothing is lost beside another agent's rows.
 func TestDBHostRowsAreStoredAfterCleaning(t *testing.T) {
-	pool, hostile, other := hostRowsDB(t)
+	pool, noisy, other := hostRowsDB(t)
 	store := newHostEventStore(pool, nil, nil)
 	now := time.Now()
 	long := ""
@@ -199,7 +199,7 @@ func TestDBHostRowsAreStoredAfterCleaning(t *testing.T) {
 	bad.Category, bad.EventID = long, long
 	outcome := bad
 	outcome.OutcomeUpdate, outcome.SignalOutcome = true, "accepted"
-	for agent, events := range map[string][]TraceEventRow{hostile: {bad, event, outcome}, other: {event, event}} {
+	for agent, events := range map[string][]TraceEventRow{noisy: {bad, event, outcome}, other: {event, event}} {
 		if err := store.InsertSecurityEvents(agent, events); err != nil {
 			t.Fatal(err)
 		}
@@ -208,43 +208,43 @@ func TestDBHostRowsAreStoredAfterCleaning(t *testing.T) {
 	cleanable := entry
 	cleanable.PolicyName, cleanable.Action = "p\x00", long
 	cleanable.EventData, cleanable.Tags = json.RawMessage(`{"a":"\u0000","n":1e1000000}`), json.RawMessage(`["\ud800"]`)
-	for agent, entries := range map[string][]EnforcementLogRow{hostile: {cleanable, entry}, other: {entry, entry}} {
+	for agent, entries := range map[string][]EnforcementLogRow{noisy: {cleanable, entry}, other: {entry, entry}} {
 		if err := store.InsertEnforcementEntries(agent, entries); err != nil {
 			t.Fatal(err)
 		}
 	}
 	store.Close()
 
-	wantRows(t, pool, "host_security_events", map[string]int{hostile: 2, other: 2})
-	wantRows(t, pool, "host_enforcement_events", map[string]int{hostile: 2, other: 2})
+	wantRows(t, pool, "host_security_events", map[string]int{noisy: 2, other: 2})
+	wantRows(t, pool, "host_enforcement_events", map[string]int{noisy: 2, other: 2})
 	var outcomeStored string
-	if err := pool.QueryRow(context.Background(), `SELECT signal_outcome FROM host_security_events WHERE agent_id=$1 AND event_id<>''`, hostile).Scan(&outcomeStored); err != nil || outcomeStored != "accepted" {
+	if err := pool.QueryRow(context.Background(), `SELECT signal_outcome FROM host_security_events WHERE agent_id=$1 AND event_id<>''`, noisy).Scan(&outcomeStored); err != nil || outcomeStored != "accepted" {
 		t.Errorf("outcome of the event with a long id: %q, %v", outcomeStored, err)
 	}
-	if h, o := store.ingestionCounter(hostile).failed.Load(), store.ingestionCounter(other).failed.Load(); h != 0 || o != 0 {
-		t.Errorf("failed counters: hostile %d, other %d; want 0", h, o)
+	if h, o := store.ingestionCounter(noisy).failed.Load(), store.ingestionCounter(other).failed.Load(); h != 0 || o != 0 {
+		t.Errorf("failed counters: noisy %d, other %d; want 0", h, o)
 	}
 }
 
 // A row the database still refuses costs its agent's rows of the batch and nothing of another's. An
 // event time beyond what timestamptz holds stands in for such a row.
 func TestDBRefusedHostRowCostsOnlyItsAgent(t *testing.T) {
-	pool, hostile, other := hostRowsDB(t)
+	pool, noisy, other := hostRowsDB(t)
 	store := newHostEventStore(pool, nil, nil)
 	defer store.Close()
 	good := TraceEventRow{EventTime: time.Now(), SeverityName: "critical"}
 	refused := good
 	refused.EventTime = time.Date(295000, 1, 1, 0, 0, 0, 0, time.UTC)
-	store.flushSecurityBatch([]secWriteEntry{{hostile, good}, {other, good}, {hostile, refused}, {other, good}})
+	store.flushSecurityBatch([]secWriteEntry{{noisy, good}, {other, good}, {noisy, refused}, {other, good}})
 
-	wantRows(t, pool, "host_security_events", map[string]int{hostile: 0, other: 2})
-	if h, o := store.ingestionCounter(hostile).failed.Load(), store.ingestionCounter(other).failed.Load(); h != 2 || o != 0 {
-		t.Errorf("failed counters: hostile %d, other %d; want 2 and 0", h, o)
+	wantRows(t, pool, "host_security_events", map[string]int{noisy: 0, other: 2})
+	if h, o := store.ingestionCounter(noisy).failed.Load(), store.ingestionCounter(other).failed.Load(); h != 2 || o != 0 {
+		t.Errorf("failed counters: noisy %d, other %d; want 2 and 0", h, o)
 	}
 }
 
 // hostRowsDB is the test database and two agent ids whose event rows are removed afterwards.
-func hostRowsDB(t *testing.T) (pool *pgxpool.Pool, hostile, other string) {
+func hostRowsDB(t *testing.T) (pool *pgxpool.Pool, noisy, other string) {
 	t.Helper()
 	dsn := os.Getenv("TEST_DB_URL")
 	if dsn == "" {
@@ -256,13 +256,13 @@ func hostRowsDB(t *testing.T) (pool *pgxpool.Pool, hostile, other string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	hostile, other = uuid.NewString(), uuid.NewString()
+	noisy, other = uuid.NewString(), uuid.NewString()
 	t.Cleanup(func() {
 		for _, table := range []string{"host_security_events", "host_enforcement_events"} {
-			_, _ = pool.Exec(ctx, `DELETE FROM `+table+` WHERE agent_id = ANY($1)`, []string{hostile, other})
+			_, _ = pool.Exec(ctx, `DELETE FROM `+table+` WHERE agent_id = ANY($1)`, []string{noisy, other})
 		}
 	})
-	return pool, hostile, other
+	return pool, noisy, other
 }
 
 func wantRows(t *testing.T, pool *pgxpool.Pool, table string, want map[string]int) {

@@ -283,11 +283,10 @@ type HostEventStore struct {
 	// writers tracks the two DB writer goroutines so Close can wait for
 	// them to drain.
 	writers sync.WaitGroup
-	// secFlush/enfFlush write one batch; nil = the PostgreSQL methods.
-	// Replaced in tests only.
 	// secKeepDays and enfKeepDays are how many days the event tables keep (0: not read yet).
 	secKeepDays, enfKeepDays atomic.Int32
-
+	// secFlush/enfFlush write one batch; nil = the PostgreSQL methods.
+	// Replaced in tests only.
 	secFlush func([]secWriteEntry)
 	enfFlush func([]enfWriteEntry)
 }
