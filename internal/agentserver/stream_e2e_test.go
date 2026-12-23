@@ -17,6 +17,7 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"strings"
@@ -639,5 +640,26 @@ func TestStreamStoresAgentFeaturesFromHello(t *testing.T) {
 				t.Fatalf("stored features %+v, want %+v", got, want)
 			}
 		})
+	}
+}
+
+// A component-status report over the bounds is not held.
+func TestOversizedComponentStatusIsIgnored(t *testing.T) {
+	h := &streamHandle{credentialID: "c"}
+	s := &Server{streams: map[string]*streamHandle{"c": h}, agentCompStatus: map[string]map[string]AgentComponentInfo{}}
+	ss := &streamSession{s: s, h: h}
+	var many []string
+	for i := range maxStatusComponents + 1 {
+		many = append(many, fmt.Sprintf(`"c%d":{}`, i))
+	}
+	for _, payload := range []string{"{" + strings.Join(many, ",") + "}", `{"ja4":{"path":"` + strings.Repeat("x", maxComponentStatusBytes) + `"}}`} {
+		ss.noteComponentStatus(payload)
+		if n := len(s.agentCompStatus); n != 0 {
+			t.Fatalf("report of %d bytes held", len(payload))
+		}
+	}
+	ss.noteComponentStatus(`{"ja4":{"exists":true}}`)
+	if !s.agentCompStatus["c"]["ja4"].Exists {
+		t.Fatal("report within the bounds not held")
 	}
 }

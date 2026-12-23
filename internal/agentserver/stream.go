@@ -292,6 +292,7 @@ type streamSession struct {
 	lastBundleSource string // used by the agent's heartbeat writer only
 	badPayloadLogged bool
 	hostInfoIgnored  bool // logged once per stream
+	statusIgnored    bool // likewise
 }
 
 // receive handles the messages of the agent. It stops on EOF, context cancellation or revocation.
@@ -382,14 +383,34 @@ func (ss *streamSession) onAck(ack *agentv1.CommandAck) error {
 	if ack.GetCommandId() == "secdata:status" {
 		payload := ack.GetError() // Error field carries the JSON payload (same pattern as eBPF telemetry)
 		if payload != "" {
-			var components map[string]AgentComponentInfo
-			if jsonErr := json.Unmarshal([]byte(payload), &components); jsonErr == nil {
-				ss.s.setAgentComponentStatus(h, components)
-				log.Printf("[agentserver] agent %q reported component status: %v", h.agentName, components)
-			}
+			ss.noteComponentStatus(payload)
 		}
 	}
 	return nil
+}
+
+// Bounds of a component-status report, which is held while the agent is connected: agents list
+// about ten components.
+const (
+	maxComponentStatusBytes = 64 << 10
+	maxStatusComponents     = 64
+)
+
+func (ss *streamSession) noteComponentStatus(payload string) {
+	var components map[string]AgentComponentInfo
+	if len(payload) <= maxComponentStatusBytes && json.Unmarshal([]byte(payload), &components) != nil {
+		return
+	}
+	if len(payload) > maxComponentStatusBytes || len(components) > maxStatusComponents {
+		if !ss.statusIgnored {
+			ss.statusIgnored = true
+			log.Printf("[agentserver] component status of %d bytes ignored agent=%q", len(payload), ss.h.agentName)
+		}
+		return
+	}
+	if ss.s.setAgentComponentStatus(ss.h, components) {
+		log.Printf("[agentserver] agent %q reported the status of %d components", ss.h.agentName, len(components))
+	}
 }
 
 // ingestTelemetryAck stores the telemetry batch an ack carries. An error ends the stream: the
