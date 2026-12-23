@@ -21,7 +21,7 @@ import (
 // an old stored bundle. Control-plane saves use ValidateRulesJSONForSave.
 // Returns error suitable for API response.
 func ValidateRulesJSON(data []byte) error {
-	res, err := validateRules(data, false, nil)
+	res, err := validateRules(data, false, &StoredValues{values: map[storedValue]bool{}})
 	if err != nil || res == nil {
 		return err
 	}
@@ -166,7 +166,11 @@ func checkPathExceptions(data []byte, save bool, stored *StoredValues) error {
 		if len(e.Path) > maxPathLen {
 			return fmt.Errorf("path_exceptions[%d].path too long (max %d bytes)", i, maxPathLen)
 		}
-		if save && e.Match == "regex" && !stored.holds(storedPath, e.Path) {
+		if !save {
+			skipSlowParses(e, &cost, stored)
+			continue
+		}
+		if e.Match == "regex" && !stored.holds(storedPath, e.Path) {
 			cost += classCost(e.Path)
 			err := checkClassCost(cost)
 			if err == nil {
@@ -183,6 +187,24 @@ func checkPathExceptions(data []byte, save bool, stored *StoredValues) error {
 		}
 	}
 	return nil
+}
+
+// skipSlowParses marks the regexes of e that are past the class limit as not to be parsed. A parse
+// then takes seconds, and a rollback runs with the config row locked.
+func skipSlowParses(e pathLimit, cost *int, stored *StoredValues) {
+	mark := func(kind, pattern string) {
+		if *cost += classCost(pattern); *cost > maxClassCost {
+			stored.values[storedValue{kind, pattern}] = true
+		}
+	}
+	if e.Match == "regex" {
+		mark(storedPath, e.Path)
+	}
+	if e.Tuning != nil && isRegexTarget(e.Tuning.Target) {
+		for _, c := range e.Tuning.Target.Components {
+			mark(storedRegexComponent, c)
+		}
+	}
 }
 
 func validateThresholds(r *LoadResult) error {

@@ -7,7 +7,8 @@ import (
 
 // StoredValues are the values that the config or rule a save replaces already holds. The save takes
 // such a value unchanged without checking it, and a list over its limit that did not grow, so a
-// limit added later refuses nothing that is stored. A nil StoredValues holds nothing.
+// limit added later refuses nothing that is stored. A rollback uses one to mark what it does not
+// parse. A nil StoredValues holds nothing.
 type StoredValues struct {
 	load   func() []byte // the live rules_json, read on the first question
 	values map[storedValue]bool

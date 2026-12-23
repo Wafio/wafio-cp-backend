@@ -172,9 +172,32 @@ func TestStoredRuleValues(t *testing.T) {
 	}
 }
 
-// Rollback takes an older document as before: the class limit is on saves only.
+// Rollback takes an older document as before: the class limit is on saves only, and what is past
+// it is not parsed.
 func TestRollbackIgnoresTheClassLimit(t *testing.T) {
-	if err := ValidateRulesJSON(rulesDoc(t, tunedPath("regex", "query:"+wideRanges(34)))); err != nil {
-		t.Error(err)
+	broken := "(" + wideRanges(34)
+	paths := make([]string, maxPathExceptions)
+	for i := range paths {
+		paths[i] = fmt.Sprintf("p%d%s", i, wideRanges(34))
+	}
+	for name, doc := range map[string]map[string]any{
+		"target":      tunedPath("regex", "query:"+wideRanges(34)),
+		"broken path": regexPaths(broken),
+		"broken part": tunedPath("regex", "query:"+broken),
+		"many paths":  regexPaths(paths...),
+	} {
+		b := rulesDoc(t, doc)
+		var err error
+		got := allocatedBytes(func() { err = ValidateRulesJSON(b) })
+		if err != nil || got > 1<<20 {
+			t.Errorf("%s: %v, allocated %d bytes", name, err, got)
+		}
+	}
+	// Within the limit a rollback still checks the syntax.
+	if err := ValidateRulesJSON(rulesDoc(t, regexPaths("("))); err == nil {
+		t.Error("a broken path was accepted")
+	}
+	if err := ValidateRulesJSON(rulesDoc(t, tunedPath("regex", "query:("))); err == nil {
+		t.Error("a broken component was accepted")
 	}
 }
