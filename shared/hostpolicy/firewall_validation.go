@@ -42,6 +42,8 @@ var (
 	ErrEgressBlockTooBroad   = errors.New("egress blocklist entries cover half of an address family or more; replies to inbound connections such as SSH would be dropped — use 0.0.0.0/0 or ::/0 (replies stay open) or egress Deny All")
 	ErrInvalidPortPolicy     = errors.New("invalid port rule")
 	ErrOtherProtocolsInvalid = errors.New("other_protocols_ingress and other_protocols_egress must be allow, essential or deny")
+	// ErrControlPlaneEgressInvalid refuses any other value of control_plane_egress.
+	ErrControlPlaneEgressInvalid = errors.New("control_plane_egress must be any_process or agents_only")
 	// ErrDataplaneLacksExemptions is agent-side only: the attached BPF objects
 	// predate the reply exemption, so egress Deny All or a wildcard blocklist
 	// would cut SSH replies and the control-plane stream.
@@ -98,6 +100,7 @@ var firewallErrorCodes = []struct {
 	{ErrEgressBlockTooBroad, "EGRESS_BLOCK_TOO_BROAD"},
 	{ErrInvalidPortPolicy, "PORT_POLICY_INVALID"},
 	{ErrOtherProtocolsInvalid, "OTHER_PROTOCOLS_INVALID"},
+	{ErrControlPlaneEgressInvalid, "CONTROL_PLANE_EGRESS_INVALID"},
 	{ErrDataplaneLacksExemptions, "FIREWALL_DATAPLANE_OUTDATED"},
 	{ErrEgressDenyUnpinned, "CONTROL_PLANE_UNPINNED"},
 	{ErrInvalidIPEntry, "INVALID_IP"},
@@ -141,6 +144,8 @@ const (
 	// WarnOtherProtocolsUnsupported is added by the control plane, which
 	// knows what the agent reported.
 	WarnOtherProtocolsUnsupported = "OTHER_PROTOCOLS_UNSUPPORTED"
+	// WarnControlPlaneEgressUnsupported is added by the control plane in the same way.
+	WarnControlPlaneEgressUnsupported = "CONTROL_PLANE_EGRESS_UNSUPPORTED"
 	// WarnSSHPortAssumed: ingress Deny All is guarded on 22/tcp because no
 	// sshd listener was detected (socket-activated sshd, dropbear, a
 	// separate PID namespace, or an agent that does not report ssh_ports).
@@ -306,6 +311,9 @@ func ValidateFirewallSafety(in FirewallSafetyInput) ([]FirewallWarning, error) {
 			if !ValidOtherProtocols(v) {
 				return nil, fmt.Errorf("%w (got %q)", ErrOtherProtocolsInvalid, Clip(v))
 			}
+		}
+		if !ValidControlPlaneEgress(cfg.ControlPlaneEgress) {
+			return nil, fmt.Errorf("%w (got %q)", ErrControlPlaneEgressInvalid, Clip(cfg.ControlPlaneEgress))
 		}
 	}
 

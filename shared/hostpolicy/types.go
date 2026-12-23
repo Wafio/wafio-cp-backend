@@ -83,6 +83,9 @@ type PortPolicyConfigAPI struct {
 	// "deny". Absent means allow.
 	OtherProtocolsIngress string `json:"other_protocols_ingress,omitempty"`
 	OtherProtocolsEgress  string `json:"other_protocols_egress,omitempty"`
+	// Who may open connections to the control plane's address and port past the egress policy:
+	// "any_process" or "agents_only". Absent means any_process.
+	ControlPlaneEgress string `json:"control_plane_egress,omitempty"`
 }
 
 // EgressBlocklistEntry is the JSON-friendly representation of an egress IP block.
