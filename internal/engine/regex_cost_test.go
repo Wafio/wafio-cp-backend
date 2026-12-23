@@ -188,3 +188,22 @@ func TestRuleErrorsStayShort(t *testing.T) {
 		}
 	}
 }
+
+// A listing parses new patterns until its work runs out and keeps what it has found.
+func TestResponseParseWork(t *testing.T) {
+	first, second := "listingWork1(", "listingWork2("
+	work := parseByteCost * len(first)
+	if RuleRegexError(first, &work) == "" || work != 0 {
+		t.Fatalf("first pattern not checked, %d left", work)
+	}
+	if msg := RuleRegexError(second, &work); msg != "" {
+		t.Errorf("past the work: %q", msg)
+	}
+	if RuleRegexError(first, &work) == "" {
+		t.Error("a remembered verdict needs no work")
+	}
+	// Any one rule that passes the save limits fits one response.
+	if most := maxClassCost + parseByteCost*MaxConditionsPerRule*MaxValueLen; most > ResponseParseWork {
+		t.Errorf("a saved rule needs %d, a response has %d", most, ResponseParseWork)
+	}
+}

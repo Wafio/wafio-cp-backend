@@ -96,8 +96,9 @@ func (h *WafCustomRulesHandler) List(c fiber.Ctx) error {
 	}
 
 	out := make([]fiber.Map, 0, len(rules))
+	work := engine.ResponseParseWork
 	for _, rule := range rules {
-		withRegexError(&rule)
+		withRegexError(&rule, &work)
 		entry := fiber.Map{}
 		if raw, err := json.Marshal(rule); err == nil {
 			_ = json.Unmarshal(raw, &entry)
@@ -187,7 +188,8 @@ func (h *WafCustomRulesHandler) Create(c fiber.Ctx) error {
 		go h.AgentServer.PushBundleToProject(projectID)
 	}
 
-	withRegexError(created)
+	work := engine.ResponseParseWork
+	withRegexError(created, &work)
 	return c.Status(fiber.StatusCreated).JSON(created)
 }
 
@@ -319,7 +321,8 @@ func (h *WafCustomRulesHandler) Update(c fiber.Ctx) error {
 		go h.AgentServer.PushBundleToProject(projectID)
 	}
 
-	withRegexError(updated)
+	work := engine.ResponseParseWork
+	withRegexError(updated, &work)
 	return c.JSON(updated)
 }
 
@@ -777,9 +780,11 @@ func customRulePersistedAction(mode, action string) string {
 
 // withRegexError fills a rule's computed regex_error: the check agents
 // apply at load, so the dashboard can badge the rules they drop (a rule saved
-// before the program budget existed). "" for script rules and usable ones.
-func withRegexError(r *domain.CustomRule) {
-	r.RegexError = engine.RuleRegexProblem(ruleRegexParts(r))
+// before the program budget existed). "" for script rules, usable ones and
+// patterns past the parse work of the response.
+func withRegexError(r *domain.CustomRule, work *int) {
+	conds, target := ruleRegexParts(r)
+	r.RegexError = engine.RuleRegexProblem(conds, target, work)
 }
 
 // ruleRegexParts are the conditions and tuning target of the rule's own mode, the ones a save checks.

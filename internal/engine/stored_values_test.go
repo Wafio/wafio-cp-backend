@@ -156,7 +156,8 @@ func TestStoredRuleValues(t *testing.T) {
 		t.Errorf("one more: %v", err)
 	}
 	// The agent runs it, so the rule list shows no regex_error.
-	if msg := RuleRegexProblem([]RuleCondition{cond(heavy)}, TuningTarget{}); msg != "" {
+	work := ResponseParseWork
+	if msg := RuleRegexProblem([]RuleCondition{cond(heavy)}, TuningTarget{}, &work); msg != "" {
 		t.Errorf("regex_error = %q", msg)
 	}
 

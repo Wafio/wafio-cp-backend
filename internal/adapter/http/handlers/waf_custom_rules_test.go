@@ -325,7 +325,8 @@ func TestWithRegexErrorReportsRulesAgentsDrop(t *testing.T) {
 	for _, tc := range cases {
 		r := tc.rule
 		r.RegexError = "stale"
-		withRegexError(&r)
+		work := engine.ResponseParseWork
+		withRegexError(&r, &work)
 		if tc.want == "" && r.RegexError != "" || tc.want != "" && !strings.Contains(r.RegexError, tc.want) {
 			t.Errorf("%s: regex_error %q, want %q", tc.name, r.RegexError, tc.want)
 		}

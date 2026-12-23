@@ -45,11 +45,17 @@ var ErrRuleRegexTooComplex = errors.New("regex too complex")
 // within the budget, else the reason ("regex too complex: ...", a syntax
 // error). The control plane reports it per rule (regex_error) on every rule
 // listing, so verdicts are memoized per pattern (deterministic; at most
-// maxRegexVerdicts patterns, then computed per call).
-func RuleRegexError(pattern string) string {
+// maxRegexVerdicts patterns, then computed per call). A pattern that needs more
+// parse work than *work has left is not parsed and reports "".
+func RuleRegexError(pattern string, work *int) string {
 	if v, ok := regexVerdicts.Load(pattern); ok {
 		return v.(string)
 	}
+	cost := classCost(pattern) + parseByteCost*len(pattern)
+	if cost > *work {
+		return ""
+	}
+	*work -= cost
 	msg := ""
 	if _, err := regexProgram(pattern, MaxRuleRegexProgram); err != nil {
 		msg = err.Error()
@@ -63,6 +69,14 @@ func RuleRegexError(pattern string) string {
 }
 
 const maxRegexVerdicts = 2048
+
+// ResponseParseWork is the parse work one response spends on patterns without a remembered verdict,
+// in the units of classCost plus parseByteCost a byte: about 0.2 s, and enough for the conditions
+// of any one rule that passes the save limits.
+const (
+	ResponseParseWork = 1 << 23
+	parseByteCost     = 32
+)
 
 var (
 	regexVerdicts     sync.Map // pattern -> RuleRegexError result
@@ -343,11 +357,12 @@ func isRegexOperator(op string) bool { return op == "matches" || op == "regex" }
 // a tuning rule, its target) that is invalid or over the program budget, as
 // "condition N: <reason>" or "target <component>: <reason>"; "" when every
 // regex is usable. The agent drops such a rule at load; the control plane
-// returns this text as the rule's regex_error.
-func RuleRegexProblem(conds []RuleCondition, target TuningTarget) string {
+// returns this text as the rule's regex_error. work is the parse work left for
+// this response (ResponseParseWork at the start).
+func RuleRegexProblem(conds []RuleCondition, target TuningTarget, work *int) string {
 	for i := range conds {
 		if isRegexOperator(conds[i].Operator) {
-			if msg := RuleRegexError(conds[i].Value); msg != "" {
+			if msg := RuleRegexError(conds[i].Value, work); msg != "" {
 				return fmt.Sprintf("condition %d: %s", i+1, msg)
 			}
 		}
@@ -355,7 +370,7 @@ func RuleRegexProblem(conds []RuleCondition, target TuningTarget) string {
 	var problem string
 	targetRegexes(target, func(p string) {
 		if problem == "" {
-			if msg := RuleRegexError(p); msg != "" {
+			if msg := RuleRegexError(p, work); msg != "" {
 				problem = fmt.Sprintf("target %q: %s", p, msg)
 			}
 		}

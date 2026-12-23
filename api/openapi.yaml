@@ -21339,7 +21339,7 @@ components:
           format: date-time
         regex_error:
           type: string
-          description: Why a regex of the rule is invalid or over the 256-instruction budget; empty when all regexes are usable. Agents drop a rule with a regex error when they load the bundle.
+          description: Why a regex of the rule is invalid or over the 256-instruction budget; empty when all regexes are usable. Agents drop a rule with a regex error when they load the bundle. Also empty for a pattern past what one response checks.
       required:
         - id
         - app_id
@@ -21513,7 +21513,7 @@ components:
           format: date-time
         regex_error:
           type: string
-          description: Why a regex of the rule is invalid or over the 256-instruction budget; empty when all regexes are usable. Agents drop a rule with a regex error when they load the bundle.
+          description: Why a regex of the rule is invalid or over the 256-instruction budget; empty when all regexes are usable. Agents drop a rule with a regex error when they load the bundle. Also empty for a pattern past what one response checks.
         hit_count:
           type: integer
           description: Decisions the rule produced in the last 30 days. Present only when the rule has hits.
