@@ -2,13 +2,11 @@ package handlers
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
-	"time"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
@@ -61,19 +59,11 @@ func validatePolicyIPs(entries []string, capacity int) error {
 // pushPoliciesAfterChange triggers a gRPC push of all persisted trace policies
 // for the given agent to any currently connected host agent stream.
 // Called after Create/Update/Delete so changes take effect immediately.
-func (h *HostPolicyHandler) pushPoliciesAfterChange(agentID string) {
+func (h *HostPolicyHandler) pushPoliciesAfterChange(agentID, projectID string) {
 	if h.GRPCSrv == nil {
 		return
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		agent, err := h.Repo.EBPF.GetAgentByID(ctx, agentID)
-		if err != nil || agent == nil {
-			return
-		}
-		h.GRPCSrv.PushTracePoliciesViaGRPC(agentID, agent.ProjectID)
-	}()
+	go h.GRPCSrv.PushTracePoliciesViaGRPC(agentID, projectID)
 }
 
 // resolveProjectID extracts the project ID from ":id" route param and verifies
