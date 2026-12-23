@@ -306,7 +306,7 @@ func loginMatchPattern(dec *agentv1.WAFDecisionEvent) string {
 
 // loginLockoutException finds the path exception whose login protection
 // produced a block: the one with the reported pattern, else (older agent) the
-// exception matching the request URI.
+// first one with login protection that matches the request URI.
 func loginLockoutException(exceptions []engine.PathExceptionConfig, uri, pattern string) *engine.PathExceptionConfig {
 	if pattern != "" {
 		for i := range exceptions {
@@ -315,7 +315,16 @@ func loginLockoutException(exceptions []engine.PathExceptionConfig, uri, pattern
 			}
 		}
 	}
-	return engine.MatchPathException(uri, exceptions)
+	// Only a rule with login protection blocks a login, and matching another one costs a compile.
+	for i := range exceptions {
+		if lp := exceptions[i].LoginProtection; lp == nil || !lp.Enabled {
+			continue
+		}
+		if exc := engine.MatchPathException(uri, exceptions[i:i+1]); exc != nil {
+			return exc
+		}
+	}
+	return nil
 }
 
 // lookupLoginLockoutTTL attempts to find the actual lockout_sec for the

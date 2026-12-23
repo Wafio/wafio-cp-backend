@@ -4,6 +4,8 @@ import (
 	"path"
 	"regexp"
 	"strings"
+
+	"github.com/wafio/wafio-cp-backend/internal/lru"
 )
 
 // MatchPathException returns the first PathExceptionConfig that governs a request known
@@ -207,12 +209,8 @@ func matchesPathException(cleanPath, foldedPath string, exc *PathExceptionConfig
 		}
 		return cleanPath == exc.Path
 	case "regex":
-		// Compiled per match: the control plane matches rarely, and a program can be large to hold.
-		re, err := regexp.Compile(pathExceptionRegexSource(exc.Path, fold))
-		if err != nil {
-			return false
-		}
-		return re.MatchString(cleanPath)
+		re := pathRegex(pathExceptionRegexSource(exc.Path, fold))
+		return re != nil && re.MatchString(cleanPath)
 	default: // "prefix" is the default
 		// Trim trailing slashes so "/uploads/" behaves like "/uploads".
 		p := strings.TrimRight(exc.Path, "/")
@@ -226,4 +224,21 @@ func matchesPathException(cleanPath, foldedPath string, exc *PathExceptionConfig
 		// "/api/editor" matches "/api/editor" and "/api/editor/..." but NOT "/api/editorX"
 		return reqPath == p || strings.HasPrefix(reqPath, p+"/")
 	}
+}
+
+// pathRegexes keeps compiled path patterns: a login block that names no path rule is matched
+// against every login rule of its config.
+var pathRegexes = lru.New[*regexp.Regexp](256)
+
+// pathRegex is the compiled form of src, nil when it does not compile.
+func pathRegex(src string) (re *regexp.Regexp) {
+	pathRegexes.Update(src, func(v **regexp.Regexp, created bool) {
+		if created {
+			// The first branch never matches. It stops regexp from building its one-pass form,
+			// which takes megabytes for a large anchored pattern.
+			*v, _ = regexp.Compile(`\z.|` + src)
+		}
+		re = *v
+	})
+	return re
 }
