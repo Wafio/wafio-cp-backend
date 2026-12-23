@@ -175,9 +175,18 @@ func TestDBForeignAppIDRejectedAtIngest(t *testing.T) {
 			t.Fatalf("%s: %d %s", dim, r.status, r.raw)
 		}
 	}
+	for _, detail := range []string{"custom_gui_rule:own", "custom_gui_rule:own; coverage:rule_body_unread"} {
+		if _, err := f.repo.DB.Exec(ctx, `INSERT INTO waf_decisions(agent_id, app_id, action, uri, analyze_method, match_detail, event_time, recorded_at)
+			VALUES ($1,$2,'log','/own','custom_rule',$3,now(),now())`, agentA, appA.ID, detail); err != nil {
+			t.Fatal(err)
+		}
+	}
 	stats, err := f.repo.WafCustomRules.HitStats(ctx, f.project, appA.ID)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if stats["own"].Count != 2 {
+		t.Fatalf("hits of a rule named with and without a note: %v", stats)
 	}
 	if _, leaked := stats["legacytag"]; leaked {
 		t.Fatalf("hit stats count another project's decision: %v", stats)
