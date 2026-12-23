@@ -39,10 +39,10 @@ func (c *refusingCopy) copyPart(part [][]any) error {
 	return nil
 }
 
-func TestCopyIsolatedCostsOnlyTheRefusedAgent(t *testing.T) {
+func TestWriteIsolatedCostsOnlyTheRefusedAgent(t *testing.T) {
 	rows := [][]any{{"noisy", "n1"}, {"alice", "a1"}, {"noisy", "bad"}, {"bob", "b1"}, {"noisy", "n2"}, {"alice", "a2"}}
 	c := &refusingCopy{}
-	failed, _ := copyIsolated(rows, c.copyPart)
+	failed, _ := writeIsolated(rows, c.copyPart)
 	slices.Sort(c.stored)
 	if want := []string{"a1", "a2", "b1"}; !slices.Equal(c.stored, want) {
 		t.Fatalf("stored %v, want %v", c.stored, want)
@@ -56,7 +56,7 @@ func TestCopyIsolatedCostsOnlyTheRefusedAgent(t *testing.T) {
 	}
 }
 
-func TestCopyIsolatedSplitsOnlyWhenAValueIsRefused(t *testing.T) {
+func TestWriteIsolatedSplitsOnlyWhenAValueIsRefused(t *testing.T) {
 	for _, tc := range []struct {
 		err   error
 		calls int
@@ -71,7 +71,7 @@ func TestCopyIsolatedSplitsOnlyWhenAValueIsRefused(t *testing.T) {
 		{errors.New("connection refused"), 1},
 	} {
 		calls := 0
-		failed, _ := copyIsolated([][]any{{"a"}, {"b"}}, func([][]any) error {
+		failed, _ := writeIsolated([][]any{{"a"}, {"b"}}, func([][]any) error {
 			calls++
 			return tc.err
 		})
