@@ -18,7 +18,7 @@ require (
 	github.com/pquerna/otp v1.5.0
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/viper v1.21.0
-	github.com/valyala/fasthttp v1.83.0
+	github.com/valyala/fasthttp v1.84.0
 	github.com/valyala/fastjson v1.6.10
 	github.com/wafio/wafio-cp-backend/shared v0.0.0
 	golang.org/x/crypto v0.61.0
