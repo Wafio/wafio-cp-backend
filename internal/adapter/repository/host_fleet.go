@@ -235,7 +235,7 @@ const applyTargetsSelect = `
 	  FROM hosts h
 	  LEFT JOIN LATERAL (
 	       SELECT a.id, a.last_seen, a.host_info->'ssh_ports' AS ssh_ports,
-	              a.host_info->'firewall_features' AS features,
+	              ` + firewallFeaturesColumn + ` AS features,
 	              CASE WHEN jsonb_typeof(a.last_status_json#>'{ebpf,egress_ipv6_supported}') = 'boolean'
 	                   THEN (a.last_status_json#>>'{ebpf,egress_ipv6_supported}')::boolean END AS egress_v6
 	         FROM agents a

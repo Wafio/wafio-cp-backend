@@ -134,9 +134,18 @@ var otherProtocolsUnsupported = hostpolicy.FirewallWarning{
 		"under a default deny it passes every protocol other than TCP and UDP.",
 }
 
+// leavesOutOtherProtocols reports whether the agent gets the policy without something that would
+// act. An expired rule never acts, and nothing is known of a host that never reported (nil).
 func leavesOutOtherProtocols(s *ebpfDesiredState, features []string) bool {
-	return hostpolicy.NeedsOtherProtocols(s.PortPolicyConfig, s.PortPolicies) &&
-		!slices.Contains(features, hostpolicy.PortPolicyFeatureOtherProtocols)
+	if features == nil || slices.Contains(features, hostpolicy.PortPolicyFeatureOtherProtocols) {
+		return false
+	}
+	now := time.Now()
+	live := slices.DeleteFunc(slices.Clone(s.PortPolicies), func(p hostpolicy.PortPolicyAPI) bool {
+		_, _, expired := hostpolicy.PortPolicyDeadline(p, now)
+		return expired
+	})
+	return hostpolicy.NeedsOtherProtocols(s.PortPolicyConfig, live)
 }
 
 // validateStateFor is the firewall lockout guard for one host:

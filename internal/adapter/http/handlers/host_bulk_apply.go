@@ -18,7 +18,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -912,12 +911,11 @@ func (h *HostPolicyHandler) applyTracePoliciesToHost(ctx context.Context, projec
 			IP: actor.ip, UserAgent: actor.userAgent, MetadataJSON: meta,
 		})
 	}
-	if slices.ContainsFunc(policies, func(p hostpolicy.EnforcementPolicy) bool {
-		return p.EnforcementCoverage == hostpolicy.EnforcementCoverageFull
-	}) {
-		r.Warnings = append(r.Warnings, h.coverageWarnings(projectID, t.AgentID, hostpolicy.EnforcementCoverageFull)...)
-	}
+	full := false // a policy this apply writes is left with full coverage
 	finish := func() hostApplyResult {
+		if full {
+			r.Warnings = append(r.Warnings, h.coverageWarnings(projectID, t.AgentID, hostpolicy.EnforcementCoverageFull)...)
+		}
 		r.Created, r.Replaced, r.Existing = intp(created), intp(replaced), intp(existing)
 		return r
 	}
@@ -931,9 +929,6 @@ func (h *HostPolicyHandler) applyTracePoliciesToHost(ctx context.Context, projec
 				continue
 			}
 			replaced++
-			if dryRun {
-				continue
-			}
 			pol.ID = clampUint32(*ex.PolicyID)
 			pol.UpdatedAt = stamp
 			row := policyToRow(t.AgentID, &pol)
@@ -941,6 +936,10 @@ func (h *HostPolicyHandler) applyTracePoliciesToHost(ctx context.Context, projec
 			// keeps the target's.
 			if sourceHost != "" && row.EnforcementCoverage == "" {
 				row.EnforcementCoverage = hostpolicy.EnforcementCoverageStandard
+			}
+			full = full || cmp.Or(row.EnforcementCoverage, ex.EnforcementCoverage) == hostpolicy.EnforcementCoverageFull
+			if dryRun {
+				continue
 			}
 			if _, err := h.Repo.EBPF.UpsertTracePolicy(ctx, row); err != nil {
 				replaced--
@@ -953,6 +952,7 @@ func (h *HostPolicyHandler) applyTracePoliciesToHost(ctx context.Context, projec
 			continue
 		}
 		created++
+		full = full || pol.EnforcementCoverage == hostpolicy.EnforcementCoverageFull
 		if dryRun {
 			continue
 		}
