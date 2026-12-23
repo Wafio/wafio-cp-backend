@@ -15,20 +15,14 @@ import (
 	"github.com/wafio/wafio-cp-backend/internal/lru"
 )
 
-// resyncInFlight prevents two heartbeats from triggering concurrent
-// policy replays for the same agent.
-var resyncInFlight sync.Map // map[string]struct{}
-
 // HostTelemetryIngest writes one agent telemetry batch, pushed over the agent gRPC stream or the
-// legacy HTTP ingest route, through the domain ports. Every store field is required. Policies is
-// the live agent gRPC server; nil makes the trace-policy resync log a warning instead.
+// legacy HTTP ingest route, through the domain ports. Every store field is required.
 type HostTelemetryIngest struct {
 	Telemetry    domain.HostTelemetryStore
 	Hosts        domain.HostHeartbeatStore
 	Rules        domain.TraceRuleStore
 	Incidents    domain.IncidentStore
 	FirewallHits domain.FirewallRuleHitMerger
-	Policies     domain.TracePolicyPusher
 	// ForwardFilters delivers trace forwarding filters to host agents: the live agent gRPC
 	// server; nil (HTTP ingest) sends none, so those agents send every event.
 	ForwardFilters domain.TraceForwardFilterPusher
@@ -389,14 +383,6 @@ func (s *HostTelemetryIngest) storeStatus(ctx context.Context, projectID, agentI
 	if err != nil {
 		log.Printf("[ingest] status insert error: %v", err)
 	}
-
-	// Auto-resync: if the agent reports fewer loaded policies than the
-	// server has persisted, replay each persisted policy to the agent.
-	// This recovers the in-memory PolicyEngine after an agent restart
-	// (BPF objects are pinned and survive, but PolicyEngine is not).
-	if len(p.TraceStatus) > 0 {
-		s.maybeResyncPolicies(agentID, p.TraceStatus)
-	}
 	return err
 }
 
@@ -714,63 +700,6 @@ type enforcementPayload struct {
 	MITRETactic        string          `json:"mitre_tactic,omitempty"`
 	Severity           string          `json:"severity,omitempty"`
 	Tags               json.RawMessage `json:"tags,omitempty"`
-}
-
-// maybeResyncPolicies pushes every persisted Runtime Security policy back to
-// the agent when the agent reports a smaller loaded count than the server
-// has on record. Triggered on every heartbeat that carries a trace_status
-// snapshot, so the recovery happens within one push interval (~1s) of an
-// agent restart.
-//
-// The replay is best-effort and runs in a background goroutine so the
-// ingest path never blocks on the agent's local API.
-func (s *HostTelemetryIngest) maybeResyncPolicies(agentID string, traceStatus json.RawMessage) {
-	var ts struct {
-		PoliciesTotal int `json:"policies_total"`
-	}
-	if err := json.Unmarshal(traceStatus, &ts); err != nil {
-		return
-	}
-
-	if _, busy := resyncInFlight.LoadOrStore(agentID, struct{}{}); busy {
-		return
-	}
-	go func() {
-		defer resyncInFlight.Delete(agentID)
-		s.resyncPolicies(agentID, ts.PoliciesTotal)
-	}()
-}
-
-func (s *HostTelemetryIngest) resyncPolicies(agentID string, agentLoaded int) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	stored, err := s.Telemetry.CountTracePolicies(ctx, agentID)
-	if err != nil {
-		log.Printf("[trace policy resync] count failed: %v", err)
-		return
-	}
-	// Resync when agent has fewer policies than DB (covers both restart=0
-	// and the case where new policies were added while agent was connected).
-	if stored == 0 || agentLoaded >= stored {
-		return
-	}
-
-	// Resolve project_id for this agent (needed by PushTracePoliciesViaGRPC).
-	agent, aerr := s.Telemetry.GetAgentByID(ctx, agentID)
-	if aerr != nil || agent == nil {
-		log.Printf("[trace policy resync] agent lookup failed: %v", aerr)
-		return
-	}
-
-	// Use gRPC bundle push: no HTTP callback needed.
-	if s.Policies != nil {
-		log.Printf("[trace policy resync] pushing %d policies to agent=%s via gRPC", stored-agentLoaded, agentID)
-		s.Policies.PushTracePoliciesViaGRPC(agentID, agent.ProjectID)
-		return
-	}
-
-	log.Printf("[trace policy resync] no gRPC server available for agent=%s", agentID)
 }
 
 // Delivery snapshots describe the agent memory queue, never a database commit.

@@ -18,7 +18,7 @@ import (
 	"github.com/wafio/wafio-cp-backend/shared/hostpolicy"
 )
 
-// GRPCPolicyPusher is the interface the ingest handler uses to push
+// GRPCPolicyPusher is the interface the host handlers use to push
 // trace policies and eBPF state to connected agents via gRPC.
 // Implemented by *agentserver.Server.
 type GRPCPolicyPusher interface {
@@ -33,7 +33,6 @@ type GRPCPolicyPusher interface {
 // the agent and writes to the database.
 type HostIngestHandler struct {
 	Repo    *repository.Repository
-	GRPCSrv GRPCPolicyPusher
 	touches agentserver.Touches
 }
 
@@ -148,7 +147,7 @@ func (h *HostIngestHandler) Ingest(c fiber.Ctx) error {
 		})
 	}
 
-	if err := NewHostTelemetryIngest(h.Repo, h.GRPCSrv).IngestDecoded(c.Context(), projectID, agentID, hostID, &p); err != nil {
+	if err := NewHostTelemetryIngest(h.Repo).IngestDecoded(c.Context(), projectID, agentID, hostID, &p); err != nil {
 		return c.Status(fiber.StatusMultiStatus).JSON(fiber.Map{
 			"status":  "partial",
 			"message": "some data ingested with errors",
@@ -158,16 +157,14 @@ func (h *HostIngestHandler) Ingest(c fiber.Ctx) error {
 }
 
 // NewHostTelemetryIngest wires the host telemetry ingest service to the
-// PostgreSQL repositories. pusher is the agent gRPC server used for
-// trace-policy resync; it is passed through unchanged.
-func NewHostTelemetryIngest(repo *repository.Repository, pusher GRPCPolicyPusher) *application.HostTelemetryIngest {
+// PostgreSQL repositories.
+func NewHostTelemetryIngest(repo *repository.Repository) *application.HostTelemetryIngest {
 	svc := &application.HostTelemetryIngest{
 		Telemetry:    repo.EBPF,
 		Hosts:        repo.Host,
 		Rules:        repo.DetectionRules,
 		Incidents:    repo.Incident,
 		FirewallHits: NewFirewallRuleHitMerger(repo),
-		Policies:     pusher,
 	}
 	return svc
 }

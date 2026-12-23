@@ -112,6 +112,7 @@ func (s *Server) resumeStream(h *streamHandle) {
 		defer cancel()
 		s.sendInitialBundle(ctx, h, time.Now().Unix())
 	case isHostAgentKind(h.agentKind) && h.ebpfAgentID != "" && s.Repo != nil:
+		go s.restoreTracePolicies(h.ebpfAgentID, h.projectID)
 		s.restoreEBPFState(h.ebpfAgentID, h.projectID)
 	}
 }

@@ -31,24 +31,37 @@ func (s *Server) PushTracePoliciesViaGRPC(agentID, projectID string) {
 	if s == nil || agentID == "" {
 		return
 	}
+	// The policies changed: from here on a host that refuses them failed to take the change.
+	for _, h := range s.hostStreams(agentID, projectID) {
+		h.traceChanged.Store(true)
+	}
 	s.scheduleTracePush(agentID, projectID)
 }
 
-// pushTracePoliciesOnce loads the agent's trace policies and sends them.
-func (s *Server) pushTracePoliciesOnce(agentID, projectID string) {
+// hostStreams returns the streams that are sent what concerns the host agent.
+func (s *Server) hostStreams(agentID, projectID string) []*streamHandle {
+	return s.streamsWhere(func(h *streamHandle) bool {
+		return h.projectID == projectID && isHostAgentKind(h.agentKind) && h.ebpfAgentID == agentID
+	})
+}
+
+// pushTracePoliciesOnce loads the agent's trace policies and sends them. false
+// means the rows could not be read and nothing was sent.
+func (s *Server) pushTracePoliciesOnce(agentID, projectID string) (loaded bool) {
 	defer recoverPanic("push-trace-policies")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
 	rows, err := s.Repo.EBPF.ListTracePoliciesByAgent(ctx, agentID)
 	if err != nil {
-		return
+		log.Printf("[agentserver] trace policy read failed agent=%s: %v", agentID, err)
+		return false
 	}
 
 	bundleJSON, standardJSON, err := tracePolicyBundles(rows)
 	if err != nil {
 		log.Printf("[agentserver] refuse trace policy snapshot for agent=%s: %v", agentID, err)
-		return
+		return true
 	}
 
 	nextGeneration := s.nextTracePushGeneration()
@@ -63,15 +76,19 @@ func (s *Server) pushTracePoliciesOnce(agentID, projectID string) {
 		standard = message(standardJSON)
 	}
 
-	handles := s.streamsWhere(func(h *streamHandle) bool {
-		return h.projectID == projectID && isHostAgentKind(h.agentKind) && h.ebpfAgentID == agentID
-	})
+	handles := s.hostStreams(agentID, projectID)
 	pushed := s.fanOut(handles, "push-trace-policies", func(h *streamHandle) error {
 		m := msg
 		if standard != nil && !slices.Contains(h.features, hostpolicy.EnforcementCoverageFeature) {
 			m = standard
 		}
-		if err := h.sendHostBundle("trace_policies", m); err != nil {
+		send := h.sendHostBundle
+		// An empty set on a stream that was never sent one is not tracked: a host whose
+		// tracing did not start refuses it, and nothing is left unenforced there.
+		if len(rows) == 0 && !h.sentBundle("trace_policies") {
+			send = func(_ string, m *agentv1.ServerMessage) error { return h.send(m) }
+		}
+		if err := send("trace_policies", m); err != nil {
 			return err
 		}
 		log.Printf("[agentserver] pushed %d trace policies to agent=%s", len(rows), h.agentName)
@@ -80,6 +97,7 @@ func (s *Server) pushTracePoliciesOnce(agentID, projectID string) {
 	if pushed == 0 {
 		log.Printf("[agentserver] no connected host agent found for agentID=%s to push policies", agentID)
 	}
+	return true
 }
 
 // HostAgentFeature reports whether a connected stream of the host agent listed feature in Hello;

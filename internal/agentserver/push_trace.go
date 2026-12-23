@@ -9,15 +9,19 @@ import (
 // rows and send at the same time (a variable so tests can change it).
 var tracePushPerProject = 4
 
+// A push whose rows could not be read is tried again, this many times this far
+// apart: nothing else sends the change to an agent that stays connected.
+var tracePushRetries, tracePushRetryDelay = 5, 2 * time.Second
+
 // tracePushScheduler serialises and coalesces trace-policy pushes per agent
 // and bounds them per project. There is no process-wide lock: one project's
 // multi-host apply (up to 1,000 agents) waits only on its own project's
 // slots, never in front of another tenant's push.
 type tracePushScheduler struct {
 	mu       sync.Mutex
-	agents   map[string]*tracePushAgent      // agent id → push in progress
-	projects map[string]*tracePushProject    // project id → slots (refcounted)
-	pushFn   func(agentID, projectID string) // tests only; nil = pushTracePoliciesOnce
+	agents   map[string]*tracePushAgent           // agent id → push in progress
+	projects map[string]*tracePushProject         // project id → slots (refcounted)
+	pushFn   func(agentID, projectID string) bool // tests only; nil = pushTracePoliciesOnce
 }
 
 type tracePushAgent struct {
@@ -71,14 +75,20 @@ func (s *Server) scheduleTracePush(agentID, projectID string) {
 	p.refs++
 	t.mu.Unlock()
 
-	for {
+	push := s.pushTracePoliciesOnce
+	if t.pushFn != nil {
+		push = t.pushFn
+	}
+	for failed := 0; ; {
 		p.slots <- struct{}{}
-		if t.pushFn != nil {
-			t.pushFn(agentID, projectID)
-		} else {
-			s.pushTracePoliciesOnce(agentID, projectID)
-		}
+		loaded := push(agentID, projectID)
 		<-p.slots
+		if !loaded && failed < tracePushRetries {
+			failed++
+			time.Sleep(tracePushRetryDelay)
+			continue
+		}
+		failed = 0
 		t.mu.Lock()
 		if a.pending {
 			a.pending = false

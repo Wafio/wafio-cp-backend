@@ -14,7 +14,7 @@ func TestTracePushCoalescesPerAgent(t *testing.T) {
 	release := make(chan struct{})
 	started := make(chan struct{}, 8)
 	var calls, inFlight, maxInFlight atomic.Int32
-	s.tracePush.pushFn = func(agentID, projectID string) {
+	s.tracePush.pushFn = func(agentID, projectID string) bool {
 		n := inFlight.Add(1)
 		if n > maxInFlight.Load() {
 			maxInFlight.Store(n)
@@ -23,6 +23,7 @@ func TestTracePushCoalescesPerAgent(t *testing.T) {
 		started <- struct{}{}
 		<-release
 		inFlight.Add(-1)
+		return true
 	}
 	done := make(chan struct{})
 	go func() { s.PushTracePoliciesViaGRPC("a1", "p1"); close(done) }()
@@ -56,10 +57,10 @@ func TestTracePushBoundedPerProject(t *testing.T) {
 	inFlight := map[string]int{}
 	maxBusy := 0
 	otherDone := make(chan struct{})
-	s.tracePush.pushFn = func(agentID, projectID string) {
+	s.tracePush.pushFn = func(agentID, projectID string) bool {
 		if projectID == "other" {
 			close(otherDone)
-			return
+			return true
 		}
 		mu.Lock()
 		inFlight[projectID]++
@@ -69,6 +70,7 @@ func TestTracePushBoundedPerProject(t *testing.T) {
 		mu.Lock()
 		inFlight[projectID]--
 		mu.Unlock()
+		return true
 	}
 	var wg sync.WaitGroup
 	for _, a := range []string{"a1", "a2", "a3", "a4", "a5"} {
@@ -86,6 +88,22 @@ func TestTracePushBoundedPerProject(t *testing.T) {
 	wg.Wait()
 	if maxBusy != 2 {
 		t.Fatalf("max concurrent pushes of one project = %d, want 2", maxBusy)
+	}
+}
+
+// A push that could not read the rows is tried again, a bounded number of times.
+func TestTracePushRetriesAFailedRead(t *testing.T) {
+	old := tracePushRetryDelay
+	tracePushRetryDelay = time.Millisecond
+	t.Cleanup(func() { tracePushRetryDelay = old })
+	for failures, want := range map[int]int{2: 3, 100: 1 + tracePushRetries} {
+		s := &Server{}
+		calls := 0
+		s.tracePush.pushFn = func(string, string) bool { calls++; return calls > failures }
+		s.PushTracePoliciesViaGRPC("a1", "p1")
+		if calls != want {
+			t.Errorf("%d failed reads: %d pushes, want %d", failures, calls, want)
+		}
 	}
 }
 

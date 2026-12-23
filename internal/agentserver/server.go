@@ -208,6 +208,9 @@ type streamHandle struct {
 	bundleMu     sync.Mutex
 	bundleSendMu sync.Mutex
 	bundleStates map[string]HostBundleApplyStatus
+	// traceChanged is set by a change of trace policies while the stream was up; what it is sent
+	// before that is only what every connect sends.
+	traceChanged atomic.Bool
 	projectID    string
 	credentialID string
 	agentName    string

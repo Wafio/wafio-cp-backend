@@ -115,6 +115,7 @@ func (s *Server) Stream(stream agentv1.AgentControl_StreamServer) error {
 
 	if isHostAgentKind(id.agentKind) && id.ebpfAgentID != "" {
 		go s.restoreEBPFState(id.ebpfAgentID, projectID)
+		go s.restoreTracePolicies(id.ebpfAgentID, projectID)
 	}
 
 	// Touch agents.last_seen (and hosts.last_seen when bound to a host) on
@@ -301,6 +302,23 @@ func (s *Server) restoreEBPFState(ebpfAgentID, projectID string) {
 		}
 	}
 	log.Printf("[agentserver] ebpf state push unconfirmed after %d attempts agent=%s", maxAttempts, ebpfAgentID)
+}
+
+// restoreTracePolicies sends a host agent that connected its trace policy set, the empty
+// one too: an agent that only lost its stream holds the set of before, and policies may have
+// been changed or deleted since. Retried like the desired state until the agent acks it.
+func (s *Server) restoreTracePolicies(agentID, projectID string) {
+	defer recoverPanic("restore-trace-policies")
+	for range 10 {
+		s.scheduleTracePush(agentID, projectID)
+		time.Sleep(3 * time.Second)
+		// Untracked: nothing to confirm, or the push is still queued behind another.
+		state, tracked := s.AgentBundleStatus(agentID, projectID)["trace_policies"]
+		if !tracked || state.Status == "applied" && state.AppliedGeneration >= state.DesiredGeneration {
+			return
+		}
+	}
+	log.Printf("[agentserver] trace policies not confirmed by agent=%s", agentID)
 }
 
 // streamSession is the receive side of one connected agent.
