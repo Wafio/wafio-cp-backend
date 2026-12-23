@@ -74,14 +74,15 @@ func (in FirewallSafetyInput) otherProtocolWarnings(rules map[portRuleKey]PortPo
 	if cfg == nil {
 		return nil
 	}
-	var tunnel, ping bool
+	var tunnel, ping4, ping6 bool
 	check := func(deny bool, mode string, dir uint8) {
 		if !deny || !restrictsOtherProtocols(mode) {
 			return
 		}
 		allowed := func(name string) bool { return alwaysAllowed(rules, 0, ruleProtocolNumbers[name], dir) }
 		tunnel = tunnel || !(allowed("esp") || allowed("gre") || allowed("ipip"))
-		ping = ping || mode == OtherProtocolsDeny && !allowed("icmp")
+		ping4 = ping4 || mode == OtherProtocolsDeny && !allowed("icmp")
+		ping6 = ping6 || mode == OtherProtocolsDeny && !allowed("icmpv6")
 	}
 	check(in.ingressDeny(), cfg.OtherProtocolsIngress, dirIngress)
 	check(in.egressDeny(), cfg.OtherProtocolsEgress, dirEgress)
@@ -94,11 +95,18 @@ func (in FirewallSafetyInput) otherProtocolWarnings(rules map[portRuleKey]PortPo
 				"first add an allow rule for the tunnel protocol (esp, gre or ipip): the default deny drops it.",
 		})
 	}
-	if ping {
+	if ping4 || ping6 {
+		family, add := "", "icmp (icmpv6 for IPv6)"
+		switch {
+		case !ping6:
+			family, add = " over IPv4", "icmp"
+		case !ping4:
+			family, add = " over IPv6", "icmpv6"
+		}
 		out = append(out, FirewallWarning{
 			Code: WarnOtherProtocolsPing,
-			Message: "\"deny\" stops ping, so monitoring that pings this host fails. " +
-				"Add an allow rule for icmp (icmpv6 for IPv6), or choose essential.",
+			Message: "\"deny\" stops ping" + family + ", so monitoring that pings this host" + family + " fails. " +
+				"Add an allow rule for " + add + ", or choose essential.",
 		})
 	}
 	return out

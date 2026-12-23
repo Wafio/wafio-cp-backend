@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -77,12 +78,25 @@ func TestOtherProtocolWarnings(t *testing.T) {
 		{"essential", codes(deny("essential")), []string{WarnOtherProtocolsTunnel}},
 		{"essential with a tunnel rule", codes(deny("essential"), allow("esp")), nil},
 		{"deny", codes(deny("deny")), []string{WarnOtherProtocolsTunnel, WarnOtherProtocolsPing}},
-		{"deny with rules", codes(deny("deny"), allow("gre"), allow("icmp")), nil},
+		{"deny with rules", codes(deny("deny"), allow("gre"), allow("icmp"), allow("icmpv6")), nil},
 		{"default allow", codes(PortPolicyConfigAPI{Enabled: true, DefaultIngress: "allow", OtherProtocolsIngress: "deny"}), nil},
 		{"disabled", codes(PortPolicyConfigAPI{DefaultIngress: "deny", OtherProtocolsIngress: "deny"}), nil},
 	} {
 		if !slices.Equal(tc.got, tc.want) {
 			t.Errorf("%s: %v, want %v", tc.name, tc.got, tc.want)
+		}
+	}
+	// One ICMP rule covers one address family: the warning names the other.
+	cfg := deny("deny")
+	for have, want := range map[string]string{"icmp": "over IPv6", "icmpv6": "over IPv4"} {
+		warnings, err := ValidateFirewallSafety(FirewallSafetyInput{
+			Config:           &FullConfigAPI{Global: GlobalConfigAPI{EnableConntrack: true}},
+			PortPolicyConfig: &cfg,
+			PortPolicies:     []PortPolicyAPI{allow("gre"), allow(have), {Port: 22, Proto: "tcp", Action: "allow"}},
+			SSHPorts:         []uint16{22},
+		})
+		if err != nil || len(warnings) != 1 || !strings.Contains(warnings[0].Message, want) {
+			t.Errorf("%s rule only: %v, %+v", have, err, warnings)
 		}
 	}
 	_, err := ValidateFirewallSafety(FirewallSafetyInput{PortPolicyConfig: &PortPolicyConfigAPI{OtherProtocolsEgress: "drop"}})
