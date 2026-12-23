@@ -109,13 +109,19 @@ func (s *Server) DeliverCachePurges(projectID, appID string) {
 	if s == nil || projectID == "" || appID == "" {
 		return
 	}
-	// The reads go one at a time; the sends of each stream go on their own, so that a stuck one
-	// holds up no other.
+	// Every stream claims before any is sent to: the first answer finishes the row, which replicas
+	// that share an agent row would then not find. The reads go one at a time; the sends of each
+	// stream go on their own, so that a stuck one holds up no other.
+	handles := s.streamsWhere(func(h *streamHandle) bool { return h.projectID == projectID && h.mayReceivePurges() })
+	claimed := make([][]repository.CachePurge, len(handles))
+	for i, h := range handles {
+		claimed[i] = s.claimPendingPurges(h, appID)
+	}
 	var sends sync.WaitGroup
 	defer sends.Wait()
-	for _, h := range s.streamsWhere(func(h *streamHandle) bool { return h.projectID == projectID && h.mayReceivePurges() }) {
-		if claimed := s.claimPendingPurges(h, appID); len(claimed) > 0 {
-			sends.Go(func() { s.sendPurges(h, claimed) })
+	for i, h := range handles {
+		if len(claimed[i]) > 0 {
+			sends.Go(func() { s.sendPurges(h, claimed[i]) })
 		}
 	}
 }
