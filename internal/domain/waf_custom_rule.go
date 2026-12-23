@@ -38,6 +38,9 @@ type CustomRuleCondition struct {
 	// BodyScope restricts JSON-body matching to keys ("key"), values
 	// ("value"), or both ("all", default). GUI rules only.
 	BodyScope string `json:"body_scope,omitempty"`
+	// EachValue lets a condition of a block, challenge or log rule also hold for any one value of its
+	// target. GUI rules only.
+	EachValue bool `json:"each_value,omitempty"`
 }
 
 // CustomRuleTuning is the config payload of a mode="tuning" rule:

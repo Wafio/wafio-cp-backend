@@ -278,3 +278,20 @@ func TestStoredRuleValuesIgnoreOtherModes(t *testing.T) {
 		t.Error("the tuning of a gui rule counts as stored")
 	}
 }
+
+// A header carried twice reaches a rule whole with each_value, and the answer names what was not read.
+func TestDryRunEachValueAndCoverage(t *testing.T) {
+	sample := map[string]any{"headers": map[string]any{"x-a": []any{"x", "admin"}}, "content_type": "application/json", "body": `{"role":`}
+	each := cond("header:x-a", "equals", "admin")
+	for want, flag := range map[bool]bool{false: false, true: true} {
+		each.EachValue = flag
+		if status, got := guiDryRun(t, sample, each); status != fiber.StatusOK || got["matched"] != want || got["coverage"] != nil {
+			t.Errorf("each_value %v: %d %v", flag, status, got)
+		}
+	}
+	status, got := guiDryRun(t, sample, cond("json:/role", "equals", "admin"))
+	coverage, _ := got["coverage"].([]any)
+	if status != fiber.StatusOK || got["matched"] != false || !slices.Equal(coverage, []any{engine.CoverageRuleBodyUnread}) {
+		t.Errorf("unread body: %d %v", status, got)
+	}
+}

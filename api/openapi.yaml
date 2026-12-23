@@ -9157,7 +9157,7 @@ paths:
     post:
       operationId: WafCustomRulesHandler_ValidateGUI
       summary: Dry-run rule conditions against a sample request
-      description: 'Evaluates GUI conditions (mode gui or omitted) or a tuning scope (mode tuning) against sample_request without saving anything. Returns whether the rule would fire, the action it would take (empty for tuning or when it does not match) and a readable trace. sample_request keys: method, path, query, ip, country, user_agent, body, headers (map), cookies (map), content_type. The body is at most 1 MiB and the other strings, header and cookie names included, at most 64 KiB together. As on an agent, a body condition reads the first 4 KiB, json, form and multipart conditions read the first 64 KiB (a JSON body cut there does not parse, so json conditions see nothing), and regex conditions share the regex budget of one request (the trace says when it runs out). A sample too large for the wildcard conditions, pattern bytes times value bytes over 134217728 in all, answers 400; a smaller sample tries the same rule.'
+      description: 'Evaluates GUI conditions (mode gui or omitted) or a tuning scope (mode tuning) against sample_request without saving anything. Returns whether the rule would fire, the action it would take (empty for tuning or when it does not match) and a readable trace. sample_request keys: method, path, query, ip, country, user_agent, body, headers (map), cookies (map), content_type. The body is at most 1 MiB and the other strings, header and cookie names included, at most 64 KiB together. As on an agent, a body condition reads the first 4 KiB, json conditions read a JSON body up to 1 MiB, form and multipart conditions read the first 64 KiB, and the budgets of one request apply (coverage and the trace say when a condition could not be evaluated). A sample too large for the wildcard conditions, pattern bytes times value bytes over 134217728 in all, answers 400; a smaller sample tries the same rule.'
       tags:
         - Applications
         - WAF agents
@@ -9206,7 +9206,7 @@ paths:
                   $ref: '#/components/schemas/CustomRuleTuning'
                 sample_request:
                   type: object
-                  description: 'Sample request: method, path, query, ip, country, user_agent, body, content_type (strings), headers and cookies (string maps). Missing keys are empty; unknown keys are ignored.'
+                  description: 'Sample request: method, path, query, ip, country, user_agent, body, content_type (strings), headers and cookies (maps of a name to a string, or to a list of strings for a name the request carries more than once; a condition without each_value shows the first). Missing keys are empty; unknown keys are ignored.'
                   additionalProperties: true
               additionalProperties: false
             example:
@@ -9235,6 +9235,15 @@ paths:
                   action:
                     type: string
                     description: Action the rule would take; empty when it does not match and always empty for tuning.
+                  coverage:
+                    type: array
+                    description: What the rules could not evaluate, as an agent flags its decision. Left out when they evaluated everything.
+                    items:
+                      type: string
+                      enum:
+                        - regex_budget
+                        - rule_body_unread
+                        - rule_value_limit
                   trace:
                     type: array
                     description: Per-condition results and a summary line.
@@ -21403,6 +21412,9 @@ components:
         case_sensitive:
           type: boolean
           description: Compare case-sensitively. Omitted when false.
+        each_value:
+          type: boolean
+          description: 'In a block, challenge or log rule, also hold when the condition holds for any one value of its target: of a JSON body, a repeated query or form name, a header or a cookie. Off, a condition reads its target as one text. Omitted when false.'
         transforms:
           type: array
           description: Transformations applied to the request value before comparing, in order (at most 16). Omitted when none.

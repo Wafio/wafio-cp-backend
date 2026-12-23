@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -529,11 +531,9 @@ func (h *WafCustomRulesHandler) ValidateGUI(c fiber.Ctx) error {
 		if err := engine.CheckWildcardWork(tr.Scope.Conditions, ctx); err != nil {
 			return invalidRuleInput(c, err)
 		}
-		trace := traceTuningScope(tr, ctx)
-		ctx.RegexBudget = engine.NewRegexBudget() // the plan evaluates the scope again
 		plan := engine.ResolveTuningPlan([]engine.TuningRule{tr}, ctx)
 		matched := plan != nil && containsString(plan.MatchedRuleIDs, tr.ID)
-		return c.JSON(fiber.Map{"matched": matched, "action": "", "trace": trace})
+		return dryRunAnswer(c, matched, "", traceTuningScope(tr, matched, ctx), ctx)
 	}
 
 	if body.Mode != "" && body.Mode != "gui" {
@@ -551,20 +551,47 @@ func (h *WafCustomRulesHandler) ValidateGUI(c fiber.Ctx) error {
 		return invalidRuleInput(c, err)
 	}
 
-	logic := logicOrAnd(body.ConditionLogic)
-	trace := make([]string, 0, 2*len(body.Conditions)+1)
-	ruleName := "preview"
 	ctx := buildSampleRuleContext(body.SampleRequest)
 	if err := engine.CheckWildcardWork(conds, ctx); err != nil {
 		return invalidRuleInput(c, err)
 	}
-	matched := traceGUIRule(ruleName, conds, logic, ctx, &trace)
-
-	action := ""
-	if matched {
-		action = body.Action
+	rule := engine.CustomGUIRule{
+		ID: "preview", Name: "preview", Enabled: true,
+		Logic: logicOrAnd(body.ConditionLogic), Conditions: conds, Action: body.Action,
 	}
-	return c.JSON(fiber.Map{"matched": matched, "action": action, "trace": trace})
+	// The rule as a whole decides: it is not the sum of its conditions on an unread body or on data
+	// after a JSON document.
+	_, id := engine.EvalGUIRules([]engine.CustomGUIRule{rule}, ctx)
+	matched := id == rule.ID
+
+	trace := traceConditions(conds, body.Action, ctx)
+	outcome, action := "no-match", ""
+	if matched {
+		outcome, action = "matched", body.Action
+	}
+	trace = append(trace, fmt.Sprintf("rule %s: %s", rule.Name, outcome))
+	return dryRunAnswer(c, matched, action, trace, ctx)
+}
+
+// dryRunAnswer adds what the agent would flag on the decision: "coverage" lists what the rules could
+// not evaluate and is left out when they evaluated everything.
+func dryRunAnswer(c fiber.Ctx, matched bool, action string, trace []string, ctx *engine.WAFRuleContext) error {
+	answer := fiber.Map{"matched": matched, "action": action}
+	coverage := ctx.Coverage()
+	if len(coverage) > 0 {
+		answer["coverage"] = coverage
+	}
+	for _, flag := range coverage {
+		trace = append(trace, coverageNotes[flag])
+	}
+	answer["trace"] = trace
+	return c.JSON(answer)
+}
+
+var coverageNotes = map[string]string{
+	engine.CoverageRegexBudget:    "regex budget of one request exceeded: a regex condition was not evaluated and counts as false",
+	engine.CoverageRuleBodyUnread: "a condition read a JSON body that is too long, not valid or has data after it: the agent logs the request, and an allow rule that read it does not apply",
+	engine.CoverageRuleValueLimit: "value budget of one request exceeded: not every single value was tested",
 }
 
 // checkSampleSize refuses a sample request too large to dry-run.
@@ -577,8 +604,12 @@ func checkSampleSize(sample map[string]any) error {
 		n += len(strFromMap(sample, key))
 	}
 	for _, key := range []string{"headers", "cookies"} {
-		for name, value := range strMapFromMap(sample, key) {
+		shown, more := sampleValues(sample, key)
+		for name, value := range shown {
 			n += len(name) + len(value)
+		}
+		for _, v := range more {
+			n += len(v.Name) + len(v.Value)
 		}
 	}
 	if n > maxSampleStringBytes {
@@ -590,9 +621,10 @@ func checkSampleSize(sample map[string]any) error {
 // buildSampleRuleContext turns a dry-run sample_request into the engine's
 // full request context, including the v2 fields: Host (from the sample
 // headers), Cookies, URI (path[?query]), PathExt, BodySize, the content-type-aware
-// Parsed body, and the body window, parse cut and regex budget an agent applies.
+// Parsed body, and the body window and budgets an agent applies.
 func buildSampleRuleContext(sample map[string]any) *engine.WAFRuleContext {
-	headers := strMapFromMap(sample, "headers")
+	headers, moreHeaders := sampleValues(sample, "headers")
+	cookies, moreCookies := sampleValues(sample, "cookies")
 	path := strFromMap(sample, "path")
 	query := strFromMap(sample, "query")
 	bodyStr := strFromMap(sample, "body")
@@ -609,66 +641,74 @@ func buildSampleRuleContext(sample map[string]any) *engine.WAFRuleContext {
 		UA:            strFromMap(sample, "user_agent"),
 		Body:          bodyStr[:min(len(bodyStr), ruleBodyWindow)],
 		Headers:       headers,
+		MoreHeaders:   moreHeaders,
 		Host:          headerValue(headers, "host"),
-		Cookies:       strMapFromMap(sample, "cookies"),
+		Cookies:       cookies,
+		MoreCookies:   moreCookies,
 		URI:           uri,
 		PathExt:       pathExtension(path),
 		BodySize:      int64(len(bodyStr)),
 		BodyTruncated: len(bodyStr) > ruleBodyWindow,
-		Parsed:        engine.ParseRequestBody(strFromMap(sample, "content_type"), []byte(bodyStr[:min(len(bodyStr), engine.MaxBodyParseBytes)])),
+		Parsed:        engine.ParseRequestBody(strFromMap(sample, "content_type"), []byte(bodyStr)),
 		RegexBudget:   engine.NewRegexBudget(),
+		Work:          engine.NewRuleWork(),
 	}
 }
 
-// traceGUIRule appends one trace line per condition (evaluated individually
-// through the engine) plus a summary line for the rule, and reports whether
-// the rule as a whole matches under the given logic.
-func traceGUIRule(name string, conds []engine.RuleCondition, logic string, ctx *engine.WAFRuleContext, trace *[]string) bool {
-	matchedAny := false
-	matchedAll := true
-	for _, c := range conds {
-		ok := evalConditionProbe(c, ctx)
-		if ok {
-			matchedAny = true
-		} else {
-			matchedAll = false
+// sampleValues reads a header or cookie map of a sample. A value is a string, or a list of strings for
+// a name the request carries more than once: the first is the one a condition shows.
+func sampleValues(sample map[string]any, key string) (shown map[string]string, more []engine.FormValue) {
+	raw, ok := sample[key].(map[string]any)
+	if !ok {
+		return nil, nil
+	}
+	shown = make(map[string]string, len(raw))
+	for _, name := range slices.Sorted(maps.Keys(raw)) {
+		switch v := raw[name].(type) {
+		case string:
+			shown[name] = v
+		case []any:
+			for _, e := range v {
+				s, ok := e.(string)
+				if !ok {
+					continue
+				}
+				if _, first := shown[name]; first {
+					more = append(more, engine.FormValue{Name: name, Value: s})
+				} else {
+					shown[name] = s
+				}
+			}
 		}
-		*trace = append(*trace, fmt.Sprintf("  %s %s %s → %v", c.Field, c.Operator, c.Value, ok))
 	}
-	if ctx.RegexBudget.Exhausted() {
-		*trace = append(*trace, "  regex budget of one request exceeded: a regex condition was not evaluated and counts as false")
-	}
-	ruleMatched := matchedAll
-	if logic == "or" {
-		ruleMatched = matchedAny
-	}
-	outcome := "no-match"
-	if ruleMatched {
-		outcome = "matched"
-	}
-	*trace = append(*trace, fmt.Sprintf("rule %s: %s", name, outcome))
-	return ruleMatched
+	return shown, more
 }
 
-// traceTuningScope appends per-condition lines for the tuning rule's scope
-// and a summary line reporting whether the scope matched.
-func traceTuningScope(tr engine.TuningRule, ctx *engine.WAFRuleContext) []string {
-	logic := logicOrAnd(tr.Scope.Logic)
-	trace := make([]string, 0, 2*len(tr.Scope.Conditions)+1)
-	scopeMatched := traceGUIRule(tr.Name, tr.Scope.Conditions, logic, ctx, &trace)
-	// Replace the "rule <name>:" summary with the tuning-flavored line; the
-	// per-condition lines above it stay as-is.
-	trace[len(trace)-1] = fmt.Sprintf("tuning %s: scope %s", tr.Name, map[bool]string{true: "matched", false: "not matched"}[scopeMatched])
+// traceConditions is one trace line for each condition, tried alone through the engine as a rule of the
+// same action reads it, with budgets of its own.
+func traceConditions(conds []engine.RuleCondition, action string, ctx *engine.WAFRuleContext) []string {
+	trace := make([]string, 0, len(conds)+1)
+	for _, c := range conds {
+		ok := evalConditionProbe(c, action, ctx.Fresh())
+		trace = append(trace, fmt.Sprintf("  %s %s %s → %v", c.Field, c.Operator, c.Value, ok))
+	}
 	return trace
 }
 
+// traceTuningScope appends per-condition lines for the tuning rule's scope
+// and a summary line reporting whether the scope matched. A scope reads its
+// conditions as an allow rule does.
+func traceTuningScope(tr engine.TuningRule, matched bool, ctx *engine.WAFRuleContext) []string {
+	trace := traceConditions(tr.Scope.Conditions, "allow", ctx)
+	return append(trace, fmt.Sprintf("tuning %s: scope %s", tr.Name, map[bool]string{true: "matched", false: "not matched"}[matched]))
+}
+
 // evalConditionProbe evaluates a single condition through the engine by
-// wrapping it in a one-condition block rule. "block" is used because it is a
-// terminating action in every engine version, so a match always surfaces.
-func evalConditionProbe(c engine.RuleCondition, ctx *engine.WAFRuleContext) bool {
+// wrapping it in a one-condition rule of the given action.
+func evalConditionProbe(c engine.RuleCondition, action string, ctx *engine.WAFRuleContext) bool {
 	probe := engine.CustomGUIRule{
 		ID: "probe", Name: "probe", Enabled: true, Priority: 0,
-		Logic: "and", Conditions: []engine.RuleCondition{c}, Action: "block",
+		Logic: "and", Conditions: []engine.RuleCondition{c}, Action: action,
 	}
 	_, id := engine.EvalGUIRules([]engine.CustomGUIRule{probe}, ctx)
 	return id == "probe"
@@ -821,6 +861,7 @@ func toEngineRuleConditions(conds []domain.CustomRuleCondition) []engine.RuleCon
 			CaseSensitive: c.CaseSensitive,
 			Transforms:    c.Transforms,
 			BodyScope:     c.BodyScope,
+			EachValue:     c.EachValue,
 		}
 	}
 	return out
@@ -944,21 +985,4 @@ func strFromMap(m map[string]any, key string) string {
 	}
 	v, _ := m[key].(string)
 	return v
-}
-
-func strMapFromMap(m map[string]any, key string) map[string]string {
-	if m == nil {
-		return nil
-	}
-	raw, ok := m[key].(map[string]any)
-	if !ok {
-		return nil
-	}
-	out := make(map[string]string, len(raw))
-	for k, v := range raw {
-		if sv, ok := v.(string); ok {
-			out[k] = sv
-		}
-	}
-	return out
 }

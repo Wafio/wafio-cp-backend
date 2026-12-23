@@ -32,6 +32,9 @@ type RuleCondition struct {
 	// BodyScope restricts json pointer matching to keys or values
 	// ("all"|"key"|"value", default "all"). JSON body fields only.
 	BodyScope string `json:"body_scope,omitempty"`
+	// EachValue lets a condition of a block, challenge or log rule also hold for any one value of its
+	// target.
+	EachValue bool `json:"each_value,omitempty"`
 }
 
 // CustomGUIRule is a visual condition rule evaluated pre-semantic.
@@ -78,6 +81,10 @@ type WAFRuleContext struct {
 	Parsed        *ParsedBody       // content-type-aware body parse (parsed_body.go)
 	// RegexBudget bounds this request's regex condition work. nil = unlimited.
 	RegexBudget *RegexBudget
+	// The values of a header or cookie name that Headers or Cookies do not show.
+	MoreHeaders, MoreCookies []FormValue
+	// Work bounds testing single values and records what rules could not read. nil = unlimited.
+	Work *RuleWork
 
 	// Post-decision context, read by the score, action and detected conditions.
 	Score    float64
@@ -160,51 +167,19 @@ func matchGUIRule(r *CustomGUIRule, ctx *WAFRuleContext) bool {
 	if len(r.Conditions) == 0 {
 		return false
 	}
-	logic := strings.ToLower(r.Logic)
-	if logic != "or" {
-		logic = "and"
+	or := strings.ToLower(r.Logic) == "or"
+	restricting := restricts(r.Action)
+	holds := func(ctx *WAFRuleContext) (bool, bool) {
+		return conditionsHold(r.Conditions, or, ctx, func(c *RuleCondition) bool { return ruleCondition(restricting, c, ctx) })
 	}
-	for _, cond := range r.Conditions {
-		match := evalCondition(&cond, ctx)
-		if logic == "or" && match {
-			return true
-		}
-		if logic == "and" && !match {
-			return false
-		}
+	hit, read := holds(ctx)
+	// Some frameworks ignore data after a document and some refuse the body: a rule that restricts
+	// also holds on the reading with nothing of such a body.
+	if !hit && read && restricting && ctx.hasTrailingData() {
+		hit, _ = holds(ctx.withoutBody())
 	}
-	return logic == "and"
-}
-
-// evalCondition resolves the field value, applies per-condition transforms,
-// evaluates the operator, then honors Negate.
-func evalCondition(c *RuleCondition, ctx *WAFRuleContext) bool {
-	value := conditionValue(c, ctx)
-	if isRegexOperator(c.Operator) {
-		// An invalid or over-budget pattern never matches, negated or not:
-		// a negated condition that cannot match would match every request.
-		// Neither does one the request's regex budget cannot pay for;
-		// the caller then marks the verdict incomplete.
-		e := ruleRegexLookup(c.Value)
-		if e.re == nil || !ctx.RegexBudget.charge(e.insts, len(value)) {
-			return false
-		}
-		return e.re.MatchString(value) != c.Negate
-	}
-	matched := evalOperator(c.Operator, c.Value, value, c.CaseSensitive)
-	if c.Negate {
-		return !matched
-	}
-	return matched
-}
-
-// conditionValue is the field value a condition compares, after its transforms.
-func conditionValue(c *RuleCondition, ctx *WAFRuleContext) string {
-	value := getFieldValue(c.Field, c.BodyScope, ctx)
-	if len(c.Transforms) > 0 {
-		value = applyTransformsSafe(value, c.Transforms)
-	}
-	return value
+	// An allow rule does not apply when it read a body it could not see all of.
+	return hit && (restricting || !read || !ctx.Parsed.Unread)
 }
 
 // maxWildcardWork bounds the wildcard matching of one dry run, in pattern bytes × value bytes:
@@ -216,8 +191,29 @@ const maxWildcardWork = 1 << 27
 func CheckWildcardWork(conds []RuleCondition, ctx *WAFRuleContext) error {
 	work := 0
 	for i := range conds {
-		if conds[i].Operator == "wildcard" {
-			work += len(conds[i].Value) * len(conditionValue(&conds[i], ctx))
+		c := &conds[i]
+		if c.Operator != "wildcard" {
+			continue
+		}
+		add := func(value string) bool {
+			if len(c.Transforms) > 0 {
+				value = applyTransformsSafe(value, c.Transforms)
+			}
+			work += len(c.Value) * len(value)
+			return work > maxWildcardWork
+		}
+		text := getFieldValue(c.Field, c.BodyScope, true, ctx)
+		add(text)
+		if p := ctx.jsonBody(); p != nil && readsJSON(c, ctx) {
+			if named, shared := dottedText(p.JSON, true, true); shared && isBareJSON(c.Field) {
+				add(named)
+			}
+			if full := getFieldValue(c.Field, c.BodyScope, false, ctx); full != text {
+				add(full)
+			}
+		}
+		if c.EachValue {
+			anyValue(c.Field, c.BodyScope, ctx, add)
 		}
 	}
 	if work > maxWildcardWork {
@@ -378,8 +374,9 @@ func containsWordBounded(hay, needle string) bool {
 // param: match the way apps bind them (engine/field_names.go: case, PHP
 // spellings, bracket names by dot path, every value of a repeated name);
 // json: pointers match keys case-insensitively and take "*" segments.
-// bodyScope is the per-condition BodyScope, used by json fields only.
-func getFieldValue(field, bodyScope string, ctx *WAFRuleContext) string {
+// bodyScope is the per-condition BodyScope, used by json fields only. With
+// last, only the last value of a repeated JSON name is read.
+func getFieldValue(field, bodyScope string, last bool, ctx *WAFRuleContext) string {
 	base, name, hasName := strings.Cut(field, ":")
 	switch strings.ToLower(base) {
 	case "path":
@@ -410,27 +407,17 @@ func getFieldValue(field, bodyScope string, ctx *WAFRuleContext) string {
 		}
 		return strconv.Itoa(ctx.Parsed.FilesCount)
 	case "json":
-		return jsonFieldValue(ctx.Parsed, name, bodyScope) // empty name = whole doc
+		return jsonFieldValue(ctx.jsonBody(), name, bodyScope, last) // empty name = whole doc
 	case "header":
 		if !hasName {
 			return ""
 		}
-		for k, v := range ctx.Headers {
-			if strings.EqualFold(k, name) {
-				return v
-			}
-		}
-		return ""
+		return shownValue(ctx.Headers, name)
 	case "cookie":
 		if !hasName {
 			return ""
 		}
-		for k, v := range ctx.Cookies {
-			if strings.EqualFold(k, name) {
-				return v
-			}
-		}
-		return ""
+		return shownValue(ctx.Cookies, name)
 	case "query":
 		if !hasName {
 			return ctx.Query // raw query string
@@ -450,7 +437,7 @@ func getFieldValue(field, bodyScope string, ctx *WAFRuleContext) string {
 		if !hasName {
 			return ""
 		}
-		return paramFieldValue(ctx, name)
+		return strings.Join(paramValueList(ctx, name, last), "\n")
 	}
 	return ""
 }
@@ -481,16 +468,11 @@ func partNamed(f *FormField, part MultipartPart) bool {
 	return false
 }
 
-// paramFieldValue joins ("\n") every value a name or dot path names in the
-// query string and in the body, whatever its type (paramValueList).
-func paramFieldValue(ctx *WAFRuleContext, field string) string {
-	return strings.Join(paramValueList(ctx, field), "\n")
-}
-
 // paramValueList lists every value a name or dot path names in the query
 // string and in the body: form and multipart fields as formValueList reads
-// them, JSON by WalkJSONPath (a named object or array gives all its scalars).
-func paramValueList(ctx *WAFRuleContext, field string) []string {
+// them, JSON by followJSONPath (a named object or array gives all its
+// scalars), with last only the last of a repeated JSON name.
+func paramValueList(ctx *WAFRuleContext, field string, last bool) []string {
 	vals := formValueList(ParseFormPairs(ctx.Query), field)
 	if p := ctx.Parsed; p != nil {
 		vals = append(vals, formValueList(p.FormPairs, field)...)
@@ -500,36 +482,16 @@ func paramValueList(ctx *WAFRuleContext, field string) []string {
 				vals = append(vals, part.Value)
 			}
 		}
-		if p.JSON != nil {
-			WalkJSONPath(p.JSON, field, func(v any) { vals = appendJSONScalars(vals, v) })
+		if p := ctx.jsonBody(); p != nil {
+			followJSONPath(p.JSON, field, last, func(v any) {
+				anyScalar(v, last, func(s string) bool {
+					vals = append(vals, s)
+					return false
+				})
+			})
 		}
 	}
 	return vals
-}
-
-// appendJSONScalars appends v if it is a scalar, else every scalar below it
-// (object keys in sorted order).
-func appendJSONScalars(out []string, v any) []string {
-	switch node := v.(type) {
-	case map[string]any:
-		keys := make([]string, 0, len(node))
-		for k := range node {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
-			out = appendJSONScalars(out, node[k])
-		}
-	case []any:
-		for _, e := range node {
-			out = appendJSONScalars(out, e)
-		}
-	default:
-		if s, ok := scalarToString(v); ok {
-			out = append(out, s)
-		}
-	}
-	return out
 }
 
 // multipartFieldValue resolves multipart:<...> field variants:

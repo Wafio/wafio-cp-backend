@@ -9,11 +9,12 @@ package engine
 type ParsedBody struct {
 	// ContentType is the normalized request Content-Type (charset stripped).
 	ContentType string
-	// JSON holds the parsed JSON document (any type) when the body is JSON.
-	// Flattened accessor names are dotted paths: json.a.0.b
+	// JSON holds the first JSON document of a JSON body: nil, string, bool, json.Number, []any or
+	// JSONObject.
 	JSON any
-	// JSONFlat maps flattened dotted names -> scalar leaf values.
-	JSONFlat map[string]string
+	// Repeats: an object of JSON has one name twice. Trailing: more than space follows the document.
+	// Unread: rules did not see all of a JSON body, or it is not the JSON its type says.
+	Repeats, Trailing, Unread bool
 	// Form holds urlencoded body fields (application/x-www-form-urlencoded).
 	// Duplicate keys are comma-joined.
 	Form map[string]string

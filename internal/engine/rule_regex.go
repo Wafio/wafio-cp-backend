@@ -257,40 +257,78 @@ func compileRuleRegexEntry(pattern string) (ruleRegexEntry, error) {
 // conditions an app has; typical patterns use a small fraction of it.
 const RegexBudgetPerRequest = 1 << 19
 
+// JSONRegexBudgetPerRequest bounds the regex work over text of a JSON body, in bytes: the agent
+// matches it with an engine whose cost for a byte does not grow with the pattern.
+const JSONRegexBudgetPerRequest = 1 << 27
+
+// meter is what is left of one budget. The first cost that does not fit spends it.
+type meter struct {
+	left  int64
+	spent bool
+}
+
+func (m *meter) take(cost int64) bool { return !m.spent && m.takeIfThere(cost) }
+
+// takeIfThere also marks a cost that does not fit, and a smaller one may still fit afterwards.
+func (m *meter) takeIfThere(cost int64) bool {
+	if cost > m.left {
+		m.spent = true
+		return false
+	}
+	m.left -= cost
+	return true
+}
+
 // RegexBudget is the remaining regex work of one request (not safe for
 // concurrent use; one request is evaluated on one goroutine). Once a
-// condition would exceed it, it is exhausted and no further regex condition
-// is evaluated: those conditions count as not matching and the caller marks
-// the verdict incomplete (coverage CoverageRegexBudget). The input is never
-// truncated; a payload past a cut would slip a block rule. A nil budget is
-// unlimited.
+// condition would exceed one of its budgets, that budget is spent and no
+// further condition is evaluated on it: those conditions count as not matching
+// and the caller marks the verdict incomplete (coverage CoverageRegexBudget).
+// The input is never truncated; a payload past a cut would slip a block rule. A
+// nil budget is unlimited.
 type RegexBudget struct {
-	remaining int64
-	exhausted bool
+	text meter
+	// json pays for the reading of a JSON body with the last value of each name and for its single
+	// values, longer for its other readings.
+	json, longer meter
 }
 
 // NewRegexBudget returns the regex budget of one request.
-func NewRegexBudget() *RegexBudget { return &RegexBudget{remaining: RegexBudgetPerRequest} }
+func NewRegexBudget() *RegexBudget {
+	return &RegexBudget{
+		text:   meter{left: RegexBudgetPerRequest},
+		json:   meter{left: JSONRegexBudgetPerRequest},
+		longer: meter{left: JSONRegexBudgetPerRequest},
+	}
+}
 
 // Exhausted reports that a regex condition was left unevaluated.
-func (b *RegexBudget) Exhausted() bool { return b != nil && b.exhausted }
+func (b *RegexBudget) Exhausted() bool {
+	return b != nil && (b.text.spent || b.json.spent || b.longer.spent)
+}
 
 // charge takes the worst-case cost of matching a program of insts
 // instructions against n input bytes, or reports that it does not fit.
 func (b *RegexBudget) charge(insts, n int) bool {
-	if b == nil {
+	return b == nil || b.text.take(int64(insts)*int64(max(n, 1)))
+}
+
+// chargeJSON takes the cost of matching n bytes of text of a JSON body.
+func (b *RegexBudget) chargeJSON(n int, longer bool) bool {
+	switch {
+	case b == nil:
 		return true
+	case longer:
+		return b.longer.takeIfThere(int64(max(n, 1)))
 	}
-	if n < 1 {
-		n = 1
+	return b.json.takeIfThere(int64(max(n, 1)))
+}
+
+// miss marks the budget for other text as spent, for a condition that went unread for another reason.
+func (b *RegexBudget) miss() {
+	if b != nil {
+		b.text.spent = true
 	}
-	cost := int64(insts) * int64(n)
-	if b.exhausted || cost > b.remaining {
-		b.exhausted = true
-		return false
-	}
-	b.remaining -= cost
-	return true
 }
 
 // programBytes estimates the memory a compiled program holds: instructions,

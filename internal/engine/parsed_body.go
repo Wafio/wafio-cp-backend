@@ -2,64 +2,70 @@ package engine
 
 // Content-type-aware request body parsing for Custom Rules v2.
 // ParseRequestBody runs once
-// per request, inline in the WAF path (<5ms p99 budget): every branch is
-// bounded (bytes, parts, part sizes) and single-pass. Raw bytes always remain
-// available via WAFRuleContext.Body, parsing is purely additive.
+// per request: every branch is bounded (bytes, parts, part sizes). Raw bytes
+// remain available via WAFRuleContext.Body, parsing is purely additive.
 
 import (
 	"bytes"
 	"encoding/json"
 	"io"
-	"maps"
 	"mime"
 	"mime/multipart"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
 )
 
-// MaxBodyParseBytes bounds ParseRequestBody input. Larger bodies are left
-// unparsed (collections nil, ParseError set) so raw matching still works.
-const MaxBodyParseBytes = 64 * 1024
+const (
+	// MaxBodyParseBytes is how much of a form or multipart body is parsed, and of the frames of a
+	// JSON stream.
+	MaxBodyParseBytes = 64 * 1024
+	// MaxJSONParseBytes is the longest JSON document that is parsed.
+	MaxJSONParseBytes = 1 << 20
+)
 
 const (
 	maxMultipartParts   = 64
 	maxPartValueBytes   = 64 * 1024
 	maxFilePreviewBytes = 4 * 1024
-	// The flattened names of one JSON body may take this many bytes together.
-	maxJSONFlatNameBytes = 4 * 1024 * 1024
 )
 
-// ParseRequestBody dispatches on the normalized Content-Type:
+// ParseRequestBody dispatches on the normalized Content-Type, as the WAF agent does:
 //
-//	application/json (+json suffix, text/json) → JSON tree + JSONFlat map
+//	application/json (+json suffix, text/json) → JSON tree (parseJSONBody)
 //	application/x-www-form-urlencoded          → Form map (dup keys comma-joined)
 //	multipart/*                                → Multipart maps (bounded)
 //	anything else (incl. empty)                → collections nil
-//
-// Parse failures set ParsedBody.ParseError and leave collections nil, except that a JSON body past
-// maxJSONFlatNameBytes keeps its tree.
 func ParseRequestBody(contentType string, raw []byte) *ParsedBody {
 	full := contentType
 	p := &ParsedBody{ContentType: normalizeContentType(contentType)}
 	if len(raw) == 0 {
 		return p
 	}
-	if len(raw) > MaxBodyParseBytes {
-		p.ParseError = "body exceeds MaxBodyParseBytes"
-		return p
-	}
-	ct := p.ContentType
-	switch {
-	case ct == "application/json" || ct == "text/json" || strings.HasSuffix(ct, "+json"):
+	// shortcut: a longer form or multipart body is read up to here without a mark, as on an agent.
+	first := raw[:min(len(raw), MaxBodyParseBytes)]
+	switch ct := p.ContentType; {
+	case isJSONType(ct):
 		parseJSONBody(raw, p)
 	case ct == "application/x-www-form-urlencoded":
-		parseFormBody(raw, p)
+		parseFormBody(first, p)
 	case strings.HasPrefix(ct, "multipart/"):
-		parseMultipartBody(full, raw, p)
+		parseMultipartBody(full, first, p)
 	}
 	return p
+}
+
+func isJSONType(mediaType string) bool {
+	return mediaType == "application/json" || mediaType == "text/json" || strings.HasSuffix(mediaType, "+json")
+}
+
+// isFramedJSON reports JSON between binary frame headers (Connect and gRPC streams).
+func isFramedJSON(mediaType string) bool {
+	switch mediaType {
+	case "application/connect+json", "application/grpc+json", "application/grpc-web+json", "application/grpc-web-text+json":
+		return true
+	}
+	return false
 }
 
 // normalizeContentType strips parameters (charset, boundary, ...) and lowercases.
@@ -68,77 +74,33 @@ func normalizeContentType(ct string) string {
 	return strings.ToLower(strings.TrimSpace(ct))
 }
 
+// parseJSONBody reads the first document of a body. A body longer than MaxJSONParseBytes, or with more
+// than space after its document, or with no valid one, is marked Unread. The frames of a stream, and the
+// start of a longer body, are read as one whole document or not at all.
 func parseJSONBody(raw []byte, p *ParsedBody) {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber() // preserve number literals for scalar stringification
-	var v any
-	if err := dec.Decode(&v); err != nil {
-		p.ParseError = "invalid json body"
-		return
-	}
-	var trailing any
-	if err := dec.Decode(&trailing); err != io.EOF {
-		// trailing garbage after the first top-level value (parser differential)
-		p.ParseError = "invalid json body"
-		return
-	}
-	p.JSON = v
-	left := maxJSONFlatNameBytes
-	if !jsonNamesFit(v, len("json"), &left) {
-		// The tree stays: pointers and param targets read it, and "json" takes its values from it.
-		p.ParseError = "json body exceeds maxJSONFlatNameBytes"
-		return
-	}
-	flat := make(map[string][]string, 8)
-	flattenJSON("json", v, flat)
-	p.JSONFlat = make(map[string]string, len(flat))
-	for name, values := range flat {
-		p.JSONFlat[name] = strings.Join(values, "\n")
-	}
-}
-
-// jsonNamesFit takes the length of every name flattenJSON would build for v and below from left,
-// without building one, and returns false once left runs out.
-func jsonNamesFit(v any, nameLen int, left *int) bool {
-	*left -= nameLen
-	if *left < 0 {
-		return false
-	}
-	switch node := v.(type) {
-	case map[string]any:
-		for k, child := range node {
-			if !jsonNamesFit(child, nameLen+1+len(k), left) {
-				return false
-			}
-		}
-	case []any:
-		for i, child := range node {
-			if !jsonNamesFit(child, nameLen+1+len(strconv.Itoa(i)), left) {
-				return false
-			}
+	framed := isFramedJSON(p.ContentType)
+	over := !framed && len(raw) > MaxJSONParseBytes
+	whole := framed || over
+	if whole {
+		raw = raw[:min(len(raw), MaxBodyParseBytes)]
+	} else {
+		// Most frameworks drop a byte order mark before they parse, and a client with nothing to send
+		// may still name the type.
+		raw = bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf"))
+		if len(bytes.TrimLeft(raw, " \t\r\n")) == 0 {
+			return
 		}
 	}
-	return true
-}
-
-// flattenJSON walks the JSON tree building dotted names rooted at
-// "json.": objects json.a.b, arrays json.a.0.b. Nulls and empty containers
-// produce no entries. A key may hold dots, so two paths can share a name: it keeps every value, in
-// the order of the sorted tree.
-func flattenJSON(prefix string, v any, out map[string][]string) {
-	switch node := v.(type) {
-	case map[string]any:
-		for _, k := range slices.Sorted(maps.Keys(node)) {
-			flattenJSON(prefix+"."+k, node[k], out)
-		}
-	case []any:
-		for i, child := range node {
-			flattenJSON(prefix+"."+strconv.Itoa(i), child, out)
-		}
-	default:
-		if s, ok := scalarToString(v); ok {
-			out[prefix] = append(out[prefix], s)
-		}
+	// Some frameworks read the first document and ignore the rest, so the rules read it too.
+	doc, repeats, trailing, err := decodeJSONTree(raw)
+	if err == nil && !(whole && trailing) {
+		p.JSON, p.Repeats, p.Trailing = doc, repeats, trailing
+	}
+	switch {
+	case over:
+		p.Unread, p.ParseError = true, "body exceeds MaxBodyParseBytes"
+	case err != nil || trailing:
+		p.Unread, p.ParseError = !framed, "invalid json body"
 	}
 }
 
@@ -222,10 +184,6 @@ func joinMapEntry(m map[string]string, key, value string) {
 	m[key] = value
 }
 
-// ---------------------------------------------------------------------------
-// JSON field access (used by getFieldValue)
-// ---------------------------------------------------------------------------
-
 // scalarToString stringifies JSON scalars. Numbers keep their literal form
 // (json.Number); null is NOT a scalar for join purposes.
 func scalarToString(v any) (string, bool) {
@@ -246,128 +204,6 @@ func scalarToString(v any) (string, bool) {
 		return strconv.FormatInt(t, 10), true
 	}
 	return "", false
-}
-
-// resolveJSONPointerAll resolves an RFC 6901 pointer ("" = whole document)
-// to every node it names. Two extensions make it read what apps read:
-// object keys match case-insensitively (Go structs, ASP.NET), and a "*"
-// segment stands for every array element or object value
-// (/items/*/sku). Unknown keys, bad indices and scalars with segments left
-// name nothing.
-func resolveJSONPointerAll(root any, pointer string) []any {
-	if pointer == "" {
-		return []any{root}
-	}
-	if !strings.HasPrefix(pointer, "/") {
-		return nil
-	}
-	cur := []any{root}
-	for _, raw := range strings.Split(pointer[1:], "/") {
-		seg := strings.ReplaceAll(strings.ReplaceAll(raw, "~1", "/"), "~0", "~")
-		var next []any
-		for _, node := range cur {
-			switch node := node.(type) {
-			case map[string]any:
-				keys := make([]string, 0, len(node))
-				for k := range node {
-					if raw == "*" || strings.EqualFold(k, seg) {
-						keys = append(keys, k)
-					}
-				}
-				sort.Strings(keys) // deterministic joins
-				for _, k := range keys {
-					next = append(next, node[k])
-				}
-			case []any:
-				if raw == "*" {
-					next = append(next, node...)
-				} else if idx, err := strconv.Atoi(seg); err == nil && idx >= 0 && idx < len(node) {
-					next = append(next, node[idx])
-				}
-			}
-		}
-		if len(next) == 0 {
-			return nil
-		}
-		cur = next
-	}
-	return cur
-}
-
-// jsonFieldValue resolves a bare "json" (whole flattened document) or
-// "json:<pointer>" field value, honoring BodyScope for container nodes:
-// key = join of child keys, value = join of child scalar values,
-// all/"" = keys then values; all joined with "\n".
-func jsonFieldValue(p *ParsedBody, pointer, bodyScope string) string {
-	if p == nil {
-		return ""
-	}
-	if pointer == "" {
-		// A body past the name limit has no flat map, and its values still have to reach the rules.
-		if len(p.JSONFlat) == 0 && p.JSON != nil {
-			return strings.Join(appendJSONScalars(nil, p.JSON), "\n")
-		}
-		return joinMapValues(p.JSONFlat, false)
-	}
-	nodes := resolveJSONPointerAll(p.JSON, pointer)
-	if len(nodes) == 1 {
-		s, _ := jsonNodeString(nodes[0], bodyScope)
-		return s
-	}
-	return strings.Join(jsonValueList(nodes, bodyScope), "\n")
-}
-
-// jsonValueList is the non-empty string of every resolved node.
-func jsonValueList(nodes []any, bodyScope string) []string {
-	var out []string
-	for _, node := range nodes {
-		if s, ok := jsonNodeString(node, bodyScope); ok && s != "" {
-			out = append(out, s)
-		}
-	}
-	return out
-}
-
-// jsonNodeString is one resolved node as a condition value: a scalar as is, an
-// object or array as its keys and/or scalar children (bodyScope).
-func jsonNodeString(node any, bodyScope string) (string, bool) {
-	var keys, vals []string
-	switch node := node.(type) {
-	case map[string]any:
-		// sorted key order keeps key/value/all joins deterministic
-		sorted := make([]string, 0, len(node))
-		for k := range node {
-			sorted = append(sorted, k)
-		}
-		sort.Strings(sorted)
-		keys = make([]string, 0, len(sorted))
-		vals = make([]string, 0, len(sorted))
-		for _, k := range sorted {
-			keys = append(keys, k)
-			if s, isScalar := scalarToString(node[k]); isScalar {
-				vals = append(vals, s)
-			}
-		}
-	case []any:
-		keys = make([]string, 0, len(node))
-		vals = make([]string, 0, len(node))
-		for i, v := range node {
-			keys = append(keys, strconv.Itoa(i))
-			if s, isScalar := scalarToString(v); isScalar {
-				vals = append(vals, s)
-			}
-		}
-	default:
-		return scalarToString(node)
-	}
-	switch strings.ToLower(strings.TrimSpace(bodyScope)) {
-	case "key":
-		return strings.Join(keys, "\n"), true
-	case "value":
-		return strings.Join(vals, "\n"), true
-	default: // "all" / ""
-		return strings.Join(append(keys, vals...), "\n"), true
-	}
 }
 
 // joinMapValues joins map values (keys sorted for determinism). Empty values
