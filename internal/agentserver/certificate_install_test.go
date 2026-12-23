@@ -1232,8 +1232,12 @@ func TestRequestForACertificateInServiceIsNotRepeated(t *testing.T) {
 	if n := len(sent.installs()); n != 1 {
 		t.Fatalf("%d installs, want 1", n)
 	}
-	// Once served, the certificate can be asked for again (the claim decides whether it is sent).
-	if !f.s.enqueueDelivery(h, certTestApp, certTestCert) || h.queued.Load() != 1 {
+	// Once served, the certificate no longer counts as queued, so asking again queues it (the claim
+	// decides whether it is sent). The worker may be done with that one before it could be counted.
+	h.workerMu.Lock()
+	_, taken := h.pendingCerts[certTestCert]
+	h.workerMu.Unlock()
+	if taken || !f.s.enqueueDelivery(h, certTestApp, certTestCert) {
 		t.Fatal("a certificate that was served could not be queued again")
 	}
 }
