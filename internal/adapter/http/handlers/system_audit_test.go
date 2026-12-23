@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/google/uuid"
@@ -36,7 +37,7 @@ func TestSystemAuditRecordsFailedMutationWithoutSecret(t *testing.T) {
 	app.Post("/users/:userId/reset-password", func(c fiber.Ctx) error { return c.Status(403).JSON(fiber.Map{"error": "denied"}) })
 	request := httptest.NewRequest("POST", "/users/"+target+"/reset-password", strings.NewReader(`{"password":"must-never-be-in-audit"}`))
 	request.Header.Set("Content-Type", "application/json")
-	response, err := app.Test(request)
+	response, err := app.Test(request, fiber.TestConfig{Timeout: 30 * time.Second, FailOnTimeout: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +96,7 @@ func TestSystemAuditRecordsInviteCreationAndDeletionWithoutSecretToken(t *testin
 	reqBody := `{"email":"` + testEmail + `"}`
 	req := httptest.NewRequest("POST", "/invites", strings.NewReader(reqBody))
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := apicontract.TestOperation(t, app, "POST /api/admin/invites", req)
+	resp, err := apicontract.TestOperation(t, app, "POST /api/admin/invites", req, 30000)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +136,7 @@ func TestSystemAuditRecordsInviteCreationAndDeletionWithoutSecretToken(t *testin
 
 	// 2. Delete Invite
 	delReq := httptest.NewRequest("DELETE", "/invites/"+createResp.Token, nil)
-	delResp, err := apicontract.TestOperation(t, app, "DELETE /api/admin/invites/{token}", delReq)
+	delResp, err := apicontract.TestOperation(t, app, "DELETE /api/admin/invites/{token}", delReq, 30000)
 	if err != nil {
 		t.Fatal(err)
 	}

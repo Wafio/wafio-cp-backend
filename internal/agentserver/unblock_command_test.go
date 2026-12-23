@@ -38,7 +38,7 @@ func TestUnblockOfflineAndSendFailureRetainEntry(t *testing.T) {
 func TestUnblockAllStreamsAckTenantAndStaleSafety(t *testing.T) {
 	s, h := unblockFixture()
 	s.streams["h"] = h
-	h2 := &streamHandle{projectID: "p", agentID: "a", agentKind: "waf", send: h.send}
+	h2 := &streamHandle{projectID: "p", agentID: "a", agentKind: "waf", hostname: "replica", send: h.send}
 	s.streams["h2"] = h2
 	op, err := s.RequestUnblock("p", "a", "entry")
 	if err != nil {
@@ -48,7 +48,7 @@ func TestUnblockAllStreamsAckTenantAndStaleSafety(t *testing.T) {
 	s.recordUnblockAck(&streamHandle{projectID: "other", agentID: "a"}, ack)
 	s.recordUnblockAck(h, ack)
 	if len(s.BlockWindow.ListActive("p", "a")) != 1 {
-		t.Fatal("removed before every stream ACK")
+		t.Fatal("removed before every replica ACK")
 	}
 	s.recordUnblockAck(h2, ack)
 	if len(s.BlockWindow.ListActive("p", "a")) != 0 {
@@ -124,5 +124,34 @@ func TestUnblockFloodStaysInFloodingProject(t *testing.T) {
 	s.unblockMu.Unlock()
 	if a != 12 || b != 4 || total != 16 {
 		t.Fatalf("A %d B %d total %d, want 12 / 4 / 16", a, b, total)
+	}
+}
+
+// The stream an agent had before its address changed stays open for a while and never answers.
+func TestUnblockOneGoodAnswerOfAnAgentIsEnough(t *testing.T) {
+	ask := func() (*Server, *streamHandle, *streamHandle, string) {
+		s, old := unblockFixture()
+		live := &streamHandle{projectID: "p", agentID: "a", agentKind: "waf", peerIP: "new", send: old.send}
+		s.streams["old"], s.streams["live"] = old, live
+		op, err := s.RequestUnblock("p", "a", "entry")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s, old, live, op.CommandID
+	}
+	s, _, live, id := ask()
+	s.recordUnblockAck(live, &agentv1.CommandAck{CommandId: id, Ok: true})
+	if got := s.UnblockStatus("p", "a", "entry").Status; got != "applied" || len(s.BlockWindow.ListActive("p", "a")) != 0 {
+		t.Fatalf("one good answer: %s", got)
+	}
+	s, old, live, id := ask()
+	refused := &agentv1.CommandAck{CommandId: id, Error: "rejected"}
+	s.recordUnblockAck(old, refused)
+	if got := s.UnblockStatus("p", "a", "entry").Status; got != "pending" {
+		t.Fatalf("one refusal of two streams: %s", got)
+	}
+	s.recordUnblockAck(live, refused)
+	if got := s.UnblockStatus("p", "a", "entry").Status; got != "failed" || len(s.BlockWindow.ListActive("p", "a")) != 1 {
+		t.Fatalf("every stream refused: %s", got)
 	}
 }

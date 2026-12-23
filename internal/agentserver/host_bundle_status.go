@@ -101,12 +101,32 @@ func (h *streamHandle) sendHostBundle(kind string, msg *agentv1.ServerMessage) e
 	return nil
 }
 
+// tracePoliciesAppliedAfter says whether the stream acked a trace policy set newer than gen.
+func (h *streamHandle) tracePoliciesAppliedAfter(gen int64) bool {
+	h.bundleMu.Lock()
+	defer h.bundleMu.Unlock()
+	state := h.bundleStates["trace_policies"]
+	return state.Status == "applied" && state.AppliedGeneration > gen
+}
+
+// noTracing is what a host agent answers to trace policies when its tracing is off.
+const noTracing = "runtime tracing unavailable"
+
 func (h *streamHandle) recordHostBundleAck(ack *agentv1.CommandAck) {
 	h.bundleMu.Lock()
 	defer h.bundleMu.Unlock()
 	for kind, state := range h.bundleStates {
 		if state.CommandID != ack.GetCommandId() {
 			continue
+		}
+		// A host without tracing refuses the set each connect sends it too. Nobody asked for
+		// anything then, so it is not shown as a failed delivery.
+		if kind == "trace_policies" && !ack.GetOk() && ack.GetError() == noTracing {
+			h.untraced.Store(true)
+			if !h.traceChanged.Load() {
+				delete(h.bundleStates, kind)
+				continue
+			}
 		}
 		state.Status = "failed"
 		state.Code = ""
@@ -193,12 +213,9 @@ func (s *Server) AgentBundleStatus(agentID, projectID string) map[string]HostBun
 	if s == nil {
 		return result
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	for _, h := range s.streams {
-		if (h.agentID != agentID && h.ebpfAgentID != agentID) || h.projectID != projectID {
-			continue
-		}
+	for _, h := range s.oldestFirst(func(h *streamHandle) bool {
+		return (h.agentID == agentID || h.ebpfAgentID == agentID) && h.projectID == projectID
+	}) {
 		h.bundleMu.Lock()
 		for kind, state := range h.bundleStates {
 			result[kind] = state
@@ -210,19 +227,14 @@ func (s *Server) AgentBundleStatus(agentID, projectID string) map[string]HostBun
 
 // EBPFStateSummaries returns the ebpf_state delivery status of every
 // connected host agent of one project, keyed by agent id, in one
-// read-locked pass over the streams (the fleet view; never per agent).
+// pass over the streams (the fleet view; never per agent).
 // Another project's streams are never read.
 func (s *Server) EBPFStateSummaries(projectID string) map[string]domain.BundleApplyState {
 	out := make(map[string]domain.BundleApplyState)
 	if s == nil || projectID == "" {
 		return out
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	for _, h := range s.streams {
-		if h.projectID != projectID || h.ebpfAgentID == "" {
-			continue
-		}
+	for _, h := range s.oldestFirst(func(h *streamHandle) bool { return h.projectID == projectID && h.ebpfAgentID != "" }) {
 		h.bundleMu.Lock()
 		state, ok := h.bundleStates["ebpf_state"]
 		h.bundleMu.Unlock()

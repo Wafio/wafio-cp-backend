@@ -205,16 +205,16 @@ func newE2EEnv(t *testing.T) *e2eEnv {
 }
 
 // dial opens a client connection presenting cert (nil = no client cert).
-func (e *e2eEnv) dial(t *testing.T, cert *tls.Certificate) agentv1.AgentControlClient {
+func (e *e2eEnv) dial(t *testing.T, cert *tls.Certificate, opts ...grpc.DialOption) agentv1.AgentControlClient {
 	t.Helper()
 	cfg := &tls.Config{RootCAs: e.pki.pool, ServerName: "localhost", MinVersion: tls.VersionTLS13}
 	if cert != nil {
 		cfg.Certificates = []tls.Certificate{*cert}
 	}
-	conn, err := grpc.NewClient("passthrough:///bufnet",
+	conn, err := grpc.NewClient("passthrough:///bufnet", append(opts,
 		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return e.lis.DialContext(ctx) }),
 		grpc.WithTransportCredentials(credentials.NewTLS(cfg)),
-	)
+	)...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -646,7 +646,7 @@ func TestStreamStoresAgentFeaturesFromHello(t *testing.T) {
 // A component-status report over the bounds is not held.
 func TestOversizedComponentStatusIsIgnored(t *testing.T) {
 	h := &streamHandle{credentialID: "c"}
-	s := &Server{streams: map[string]*streamHandle{"c": h}, agentCompStatus: map[string]map[string]AgentComponentInfo{}}
+	s := &Server{}
 	ss := &streamSession{s: s, h: h}
 	var many []string
 	for i := range maxStatusComponents + 1 {
@@ -654,12 +654,12 @@ func TestOversizedComponentStatusIsIgnored(t *testing.T) {
 	}
 	for _, payload := range []string{"{" + strings.Join(many, ",") + "}", `{"ja4":{"path":"` + strings.Repeat("x", maxComponentStatusBytes) + `"}}`} {
 		ss.noteComponentStatus(payload)
-		if n := len(s.agentCompStatus); n != 0 {
+		if h.components != nil {
 			t.Fatalf("report of %d bytes held", len(payload))
 		}
 	}
 	ss.noteComponentStatus(`{"ja4":{"exists":true}}`)
-	if !s.agentCompStatus["c"]["ja4"].Exists {
+	if !h.components["ja4"].Exists {
 		t.Fatal("report within the bounds not held")
 	}
 }

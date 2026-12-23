@@ -856,7 +856,7 @@ func TestStreamIsNotOpenAfterItsCredentialIsRevoked(t *testing.T) {
 	env, _ := newCertEnv(t, true)
 	connectCertStream(t, env, engine.FeatureTLSCertificates)
 	env.s.mu.RLock()
-	h := env.s.streams[e2eCred]
+	h := env.s.streamOf(e2eCred)
 	env.s.mu.RUnlock()
 	if h == nil || !h.stillOpen() {
 		t.Fatal("the connected stream is not open")
@@ -1017,7 +1017,7 @@ func registered(t *testing.T, s *Server) *streamHandle {
 	t.Helper()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	h := s.streams[e2eCred]
+	h := s.streamOf(e2eCred)
 	if h == nil {
 		t.Fatal("the stream is not registered")
 	}
@@ -1233,8 +1233,13 @@ func TestRequestForACertificateInServiceIsNotRepeated(t *testing.T) {
 		t.Fatalf("%d installs, want 1", n)
 	}
 	// Once served, the certificate can be asked for again (the claim decides whether it is sent).
-	if !f.s.enqueueDelivery(h, certTestApp, certTestCert) || h.queued.Load() != 1 {
-		t.Fatal("a certificate that was served could not be queued again")
+	// Another delivery holds the worker, so the count does not depend on how soon it takes this one.
+	f.store.gate = make(chan struct{})
+	if !f.s.enqueueDelivery(h, certTestApp, "held") || !f.s.enqueueDelivery(h, certTestApp, certTestCert) {
+		t.Fatal("a certificate that was served was refused")
+	}
+	if n := h.queued.Load(); n != 2 {
+		t.Fatalf("%d requests counted, want the held one and the served certificate again", n)
 	}
 }
 

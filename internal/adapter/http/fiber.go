@@ -287,9 +287,6 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	// argon2id work.
 	rateAgentByIP := RateLimitAgentByIP(cfg)
 	hostIngest := &handlers.HostIngestHandler{Repo: repo}
-	if agentServer != nil {
-		hostIngest.GRPCSrv = agentServer
-	}
 	ingestAPI := app.Group("/api/internal/host", rateAgentByIP, hostIngest.RequireAgentKey())
 	ingestAPI.Post("/ingest", hostIngest.Ingest)
 

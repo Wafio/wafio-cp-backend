@@ -48,7 +48,6 @@ func TestPushDoesNotHoldLockDuringSend(t *testing.T) {
 	}
 	s := &Server{
 		streams:         map[string]*streamHandle{stuck.credentialID: stuck},
-		agentCompStatus: map[string]map[string]AgentComponentInfo{},
 		BundleLoader:    &recordingLoader{},
 		pushSendTimeout: 200 * time.Millisecond,
 	}

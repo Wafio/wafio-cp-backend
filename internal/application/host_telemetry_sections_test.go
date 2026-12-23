@@ -48,9 +48,6 @@ func (s *sectionStore) BeginTelemetryBatch(context.Context, string, string, stri
 }
 func (s *sectionStore) GetAgentHostID(context.Context, string) string    { return s.agentHost }
 func (s *sectionStore) GetAgentProjectID(context.Context, string) string { return s.agentProject }
-func (s *sectionStore) CountTracePolicies(context.Context, string) (int, error) {
-	return 0, nil
-}
 func (s *sectionStore) UpdateAgentHostInfo(_ context.Context, _, _ string, h domain.AgentHostInfoRow) error {
 	s.hostInfo = h
 	return s.note("agent-host-info")

@@ -1,13 +1,18 @@
 package agentserver
 
 import (
+	"cmp"
 	"sync"
 	"time"
 )
 
-// tracePushPerProject bounds the trace-policy pushes of one project that load
-// rows and send at the same time (a variable so tests can change it).
-var tracePushPerProject = 4
+// defaultTracePushPerProject bounds the trace-policy pushes of one project that
+// load rows and send at the same time.
+const defaultTracePushPerProject = 4
+
+// A push whose rows could not be read is tried again, this many times this far
+// apart: nothing else sends the change to an agent that stays connected.
+const tracePushRetries, defaultTracePushRetryDelay = 5, 2 * time.Second
 
 // tracePushScheduler serialises and coalesces trace-policy pushes per agent
 // and bounds them per project. There is no process-wide lock: one project's
@@ -15,9 +20,9 @@ var tracePushPerProject = 4
 // slots, never in front of another tenant's push.
 type tracePushScheduler struct {
 	mu       sync.Mutex
-	agents   map[string]*tracePushAgent      // agent id → push in progress
-	projects map[string]*tracePushProject    // project id → slots (refcounted)
-	pushFn   func(agentID, projectID string) // tests only; nil = pushTracePoliciesOnce
+	agents   map[string]*tracePushAgent           // agent id → push in progress
+	projects map[string]*tracePushProject         // project id → slots (refcounted)
+	pushFn   func(agentID, projectID string) bool // tests only; nil = pushTracePoliciesOnce
 }
 
 type tracePushAgent struct {
@@ -65,20 +70,26 @@ func (s *Server) scheduleTracePush(agentID, projectID string) {
 	t.agents[agentID] = a
 	p := t.projects[projectID]
 	if p == nil {
-		p = &tracePushProject{slots: make(chan struct{}, max(1, tracePushPerProject))}
+		p = &tracePushProject{slots: make(chan struct{}, cmp.Or(s.tracePushPerProject, defaultTracePushPerProject))}
 		t.projects[projectID] = p
 	}
 	p.refs++
 	t.mu.Unlock()
 
-	for {
+	push := s.pushTracePoliciesOnce
+	if t.pushFn != nil {
+		push = t.pushFn
+	}
+	for failed := 0; ; {
 		p.slots <- struct{}{}
-		if t.pushFn != nil {
-			t.pushFn(agentID, projectID)
-		} else {
-			s.pushTracePoliciesOnce(agentID, projectID)
-		}
+		loaded := push(agentID, projectID)
 		<-p.slots
+		if !loaded && failed < tracePushRetries {
+			failed++
+			time.Sleep(cmp.Or(s.tracePushRetryDelay, defaultTracePushRetryDelay))
+			continue
+		}
+		failed = 0
 		t.mu.Lock()
 		if a.pending {
 			a.pending = false

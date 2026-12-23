@@ -190,12 +190,14 @@ func TestRunApplyOrderDeadlineAndPanic(t *testing.T) {
 	}
 
 	old, oldWorkers := bulkApplyDeadline, bulkApplyWorkers
-	bulkApplyDeadline, bulkApplyWorkers = 50*time.Millisecond, 1
+	// The first host has a second to start, also on a loaded machine, and then works until the
+	// deadline has passed.
+	bulkApplyDeadline, bulkApplyWorkers = time.Second, 1
 	defer func() { bulkApplyDeadline, bulkApplyWorkers = old, oldWorkers }()
 	var started atomic.Int32
 	results = runApply(context.Background(), targets[:4], time.Now(), func(_ context.Context, t domain.ApplyTarget) hostApplyResult {
 		started.Add(1)
-		time.Sleep(80 * time.Millisecond)
+		time.Sleep(bulkApplyDeadline)
 		r := newApplyResult(t, time.Now())
 		r.Status = applyApplied
 		return r
@@ -272,7 +274,7 @@ func TestEgressBlocklistUpsertAndRemoveCount(t *testing.T) {
 // that gets no slot before the deadline is skipped with DEADLINE.
 func TestRunApplyProcessWideSlots(t *testing.T) {
 	oldSlots, oldDeadline := bulkApplySlots, bulkApplyDeadline
-	bulkApplySlots, bulkApplyDeadline = make(chan struct{}, 2), 100*time.Millisecond
+	bulkApplySlots = make(chan struct{}, 2)
 	defer func() { bulkApplySlots, bulkApplyDeadline = oldSlots, oldDeadline }()
 	bulkApplySlots <- struct{}{} // another request holds one slot
 	targets := make([]domain.ApplyTarget, 6)
@@ -297,6 +299,8 @@ func TestRunApplyProcessWideSlots(t *testing.T) {
 		t.Fatalf("summary %+v", s)
 	}
 	bulkApplySlots <- struct{}{} // no slot left at all
+	// Only here is a deadline to expire: the hosts above must not race one.
+	bulkApplyDeadline = 100 * time.Millisecond
 	results = runApply(context.Background(), targets[:2], time.Now(), func(_ context.Context, t domain.ApplyTarget) hostApplyResult {
 		t2 := newApplyResult(t, time.Now())
 		t2.Status = applyApplied

@@ -399,6 +399,16 @@ func statusMessage(cs *agentv1.CertificateStatus) *agentv1.AgentMessage {
 	return &agentv1.AgentMessage{Kind: &agentv1.AgentMessage_CertificateStatus{CertificateStatus: cs}}
 }
 
+// streamOf is a push target of the credential, nil when it has none. The caller holds s.mu.
+func (s *Server) streamOf(credID string) *streamHandle {
+	for _, h := range s.streams {
+		if h.credentialID == credID {
+			return h
+		}
+	}
+	return nil
+}
+
 // pendingInstalls is how many installs wait for their ack.
 func (s *Server) pendingInstalls() int {
 	s.certMu.Lock()

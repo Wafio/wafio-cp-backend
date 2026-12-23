@@ -21,6 +21,8 @@ const (
 	MaxTransformsPerCondition = 16
 	MaxValueLen               = 2048
 	MaxRulesPerApp            = 200
+	// Each regex component is held to MaxRuleRegexProgram as well.
+	maxTuningComponents = 256
 )
 
 // FieldSpec describes one matchable condition field for the UI and validator.
@@ -98,6 +100,12 @@ var conditionFieldBases = func() map[string]FieldSpec {
 // known, transform names valid, value length, and operator-specific value
 // syntax (int/float/regex/cidr/wildcard compile).
 func ValidateCondition(c RuleCondition) error {
+	return validateCondition(c, new(int), nil)
+}
+
+// validateCondition is ValidateCondition within a rule: cost adds up the class cost of its new
+// regexes, and a stored regex passes unchecked.
+func validateCondition(c RuleCondition, cost *int, stored *StoredValues) error {
 	field := strings.TrimSpace(c.Field)
 	if field == "" {
 		return errors.New("field is required")
@@ -106,13 +114,13 @@ func ValidateCondition(c RuleCondition) error {
 	base = strings.ToLower(base)
 	spec, known := conditionFieldBases[base]
 	if !known {
-		return fmt.Errorf("unknown condition field %q", c.Field)
+		return fmt.Errorf("unknown condition field %.30q", c.Field)
 	}
 	switch base {
 	case "json":
 		// bare "json" (whole doc) is valid; a present pointer must be RFC 6901
 		if hasName && name != "" && !strings.HasPrefix(name, "/") {
-			return fmt.Errorf("json pointer in field %q must start with '/'", c.Field)
+			return fmt.Errorf("json pointer in field %.30q must start with '/'", c.Field)
 		}
 	case "multipart":
 		if !hasName || name == "" {
@@ -132,7 +140,7 @@ func ValidateCondition(c RuleCondition) error {
 		return errors.New("operator is required")
 	}
 	if !knownConditionOperators[op] {
-		return fmt.Errorf("unknown operator %q", c.Operator)
+		return fmt.Errorf("unknown operator %.30q", c.Operator)
 	}
 	if len(c.Value) > MaxValueLen {
 		return fmt.Errorf("value exceeds %d bytes", MaxValueLen)
@@ -142,14 +150,14 @@ func ValidateCondition(c RuleCondition) error {
 	}
 	for _, t := range c.Transforms {
 		if _, ok := ValidTransforms[strings.TrimSpace(t)]; !ok {
-			return fmt.Errorf("unknown transform %q", t)
+			return fmt.Errorf("unknown transform %.30q", t)
 		}
 	}
 	if c.BodyScope != "" {
 		switch strings.ToLower(strings.TrimSpace(c.BodyScope)) {
 		case "all", "key", "value":
 		default:
-			return fmt.Errorf("invalid body_scope %q (all|key|value)", c.BodyScope)
+			return fmt.Errorf("invalid body_scope %.30q (all|key|value)", c.BodyScope)
 		}
 	}
 
@@ -163,12 +171,19 @@ func ValidateCondition(c RuleCondition) error {
 			return fmt.Errorf("operator %q requires a numeric value", op)
 		}
 	case "matches", "regex":
-		if _, _, err := CompileRuleRegex(c.Value); err != nil {
-			return fmt.Errorf("invalid regex %q: %w", c.Value, err)
+		if stored.holds(storedCondition, c.Value) {
+			return nil
+		}
+		*cost += classCost(c.Value)
+		if err := checkClassCost(*cost); err != nil {
+			return err
+		}
+		if _, err := regexProgram(c.Value, MaxRuleRegexProgram); err != nil {
+			return fmt.Errorf("invalid regex: %w", err)
 		}
 	case "wildcard":
 		if _, err := filepath.Match(c.Value, ""); err != nil {
-			return fmt.Errorf("invalid wildcard pattern %q", c.Value)
+			return errors.New("invalid wildcard pattern")
 		}
 	case "cidr", "not_cidr":
 		if _, _, err := net.ParseCIDR(strings.TrimSpace(c.Value)); err != nil {
@@ -181,14 +196,20 @@ func ValidateCondition(c RuleCondition) error {
 // ValidateGUIConditions validates a condition list plus its logic connector:
 // count cap, logic enum, then each condition via ValidateCondition.
 func ValidateGUIConditions(conds []RuleCondition, logic string) error {
+	return ValidateGUIConditionsReplacing(conds, logic, nil)
+}
+
+// ValidateGUIConditionsReplacing is ValidateGUIConditions for a save over a stored rule.
+func ValidateGUIConditionsReplacing(conds []RuleCondition, logic string, stored *StoredValues) error {
 	if len(conds) > MaxConditionsPerRule {
 		return fmt.Errorf("too many conditions (max %d)", MaxConditionsPerRule)
 	}
 	if l := strings.ToLower(strings.TrimSpace(logic)); l != "" && l != "and" && l != "or" {
-		return fmt.Errorf("invalid condition logic %q (and|or)", logic)
+		return fmt.Errorf("invalid condition logic %.30q (and|or)", logic)
 	}
+	cost := 0
 	for i := range conds {
-		if err := ValidateCondition(conds[i]); err != nil {
+		if err := validateCondition(conds[i], &cost, stored); err != nil {
 			return fmt.Errorf("condition %d: %w", i+1, err)
 		}
 	}
@@ -203,7 +224,15 @@ func ValidateGUIConditions(conds []RuleCondition, logic string) error {
 // engine, and so is the effect key weaken (from before action); NormalizeTuningRules
 // drops or rewrites them.
 func ValidateTuningRule(t TuningRule) error {
-	if err := ValidateGUIConditions(t.Scope.Conditions, t.Scope.Logic); err != nil {
+	return ValidateTuningRuleReplacing(t, nil)
+}
+
+// ValidateTuningRuleReplacing is ValidateTuningRule for a save over a stored rule.
+func ValidateTuningRuleReplacing(t TuningRule, stored *StoredValues) error {
+	if err := checkTargetSize(t.Target, storedRuleTarget, new(int), stored); err != nil {
+		return fmt.Errorf("target: %w", err)
+	}
+	if err := ValidateGUIConditionsReplacing(t.Scope.Conditions, t.Scope.Logic, stored); err != nil {
 		return fmt.Errorf("scope: %w", err)
 	}
 	switch strings.ToLower(strings.TrimSpace(t.Engine)) {
@@ -211,26 +240,59 @@ func ValidateTuningRule(t TuningRule) error {
 	default:
 		return fmt.Errorf("invalid engine %q (semantic)", t.Engine)
 	}
-	return validateTuningEffect(t.Effect, t.Target, true)
+	return validateTuningEffect(t.Effect, t.Target, true, stored)
 }
 
-func validateTuningTarget(t *TuningTarget) error {
+// checkTargetSize bounds a tuning target before any of its components is compiled, adding the class
+// cost of its new regexes to cost. Only saves and dry runs call it, so a stored target over it still
+// loads. list names the target among the stored values.
+func checkTargetSize(t TuningTarget, list string, cost *int, stored *StoredValues) error {
+	regex := isRegexTarget(t)
+	kind := storedComponent
+	if regex {
+		kind = storedRegexComponent
+	}
+	if stored.tooLong(list, len(t.Components), maxTuningComponents) {
+		return fmt.Errorf("max %d components allowed (got %d)", maxTuningComponents, len(t.Components))
+	}
+	for i, c := range t.Components {
+		if stored.holds(kind, c) {
+			continue
+		}
+		if len(c) > MaxValueLen {
+			return fmt.Errorf("components[%d] too long (max %d bytes)", i, MaxValueLen)
+		}
+		if regex {
+			*cost += classCost(c)
+			if err := checkClassCost(*cost); err != nil {
+				return fmt.Errorf("components[%d]: %w", i, err)
+			}
+		}
+	}
+	return nil
+}
+
+func isRegexTarget(t TuningTarget) bool {
+	return strings.ToLower(strings.TrimSpace(t.Match)) == "regex"
+}
+
+func validateTuningTarget(t *TuningTarget, stored *StoredValues) error {
 	mode := strings.ToLower(strings.TrimSpace(t.Match))
 	switch mode {
 	case "", "exact", "prefix", "regex", "any":
 	default:
 		return fmt.Errorf("invalid match mode %q (exact|prefix|regex|any)", t.Match)
 	}
-	for _, comp := range t.Components {
-		if err := validateTargetComponent(comp, mode); err != nil {
-			return err
+	for i, comp := range t.Components {
+		if err := validateTargetComponent(comp, mode, stored); err != nil {
+			return fmt.Errorf("components[%d]: %w", i, err)
 		}
 	}
 	return nil
 }
 
-func validateTargetComponent(comp, mode string) error {
-	comp = strings.TrimSpace(comp)
+func validateTargetComponent(raw, mode string, stored *StoredValues) error {
+	comp := strings.TrimSpace(raw)
 	if comp == "" {
 		return errors.New("empty target component")
 	}
@@ -248,22 +310,22 @@ func validateTargetComponent(comp, mode string) error {
 		}
 	}
 	if prefix == "" {
-		return fmt.Errorf("target component %q must use a known prefix (query:|form:|json:|header:|cookie:|multipart:) or be 'request'/'args'", comp)
+		return errors.New("a target component starts with query, form, json, header, cookie or multipart and a colon, or is 'request' or 'args'")
 	}
 	name := strings.TrimSpace(comp[len(prefix):])
 	if name == "" {
-		return fmt.Errorf("target component %q requires a name after the prefix", comp)
+		return errors.New("a target component needs a name after the prefix")
 	}
 	if prefix == "json:" && !strings.HasPrefix(name, "/") {
-		return fmt.Errorf("json target component %q requires an RFC 6901 pointer starting with '/'", comp)
+		return errors.New("a json target component needs an RFC 6901 pointer starting with '/'")
 	}
-	if mode == "regex" {
+	if mode == "regex" && !stored.holds(storedRegexComponent, raw) {
 		pattern := name
 		if prefix == "json:" {
 			pattern = pointerToDottedName(name)
 		}
-		if _, _, err := CompileRuleRegex(pattern); err != nil {
-			return fmt.Errorf("target component %q is not a valid regex: %w", comp, err)
+		if _, err := regexProgram(pattern, MaxRuleRegexProgram); err != nil {
+			return fmt.Errorf("not a valid regex: %w", err)
 		}
 	}
 	return nil
@@ -288,8 +350,8 @@ var knownSemanticEngineKeys = map[string]bool{
 // rule the scan mode is owned by the path's inspection_off switch, so a
 // tuning scan_mode would be dead config; reject it with a pointer at that
 // switch instead.
-func validateTuningEffect(effect TuningEffect, target TuningTarget, allowScanMode bool) error {
-	if err := validateTuningTarget(&target); err != nil {
+func validateTuningEffect(effect TuningEffect, target TuningTarget, allowScanMode bool, stored *StoredValues) error {
+	if err := validateTuningTarget(&target, stored); err != nil {
 		return fmt.Errorf("target: %w", err)
 	}
 	e := &effect
