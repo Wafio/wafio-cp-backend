@@ -50,7 +50,7 @@ func TestDesiredStateLockoutGuardRejectsBeforeStore(t *testing.T) {
 		message string
 	}{
 		{"full config disables conntrack", &ebpfDesiredState{Config: &hostpolicy.FullConfigAPI{}, PortPolicyConfig: ingressDeny}, "CONNTRACK_REQUIRED", "connection tracking"},
-		{"config missing", &ebpfDesiredState{PortPolicyConfig: ingressDeny}, "CONNTRACK_REQUIRED", "connection tracking"},
+		{"config missing and no ingress allow", &ebpfDesiredState{PortPolicyConfig: ingressDeny}, "SSH_ALLOW_REQUIRED", "22/tcp"},
 		{"no ingress allow", &ebpfDesiredState{Config: tracked(), PortPolicyConfig: ingressDeny}, "SSH_ALLOW_REQUIRED", "22/tcp"},
 		{"ingress deny with only 80/udp", &ebpfDesiredState{
 			Config: tracked(), PortPolicyConfig: ingressDeny,
@@ -78,6 +78,17 @@ func TestDesiredStateLockoutGuardRejectsBeforeStore(t *testing.T) {
 				t.Fatalf("got %d %q %q, want 400 %q containing %q", status, code, message, tc.code, tc.message)
 			}
 		})
+	}
+}
+
+// A host whose config was never saved gets the default one, which tracks connections.
+func TestDesiredStateWithoutConfigTracksConnections(t *testing.T) {
+	_, err := (&HostPolicyHandler{}).validateStateFor(&ebpfDesiredState{
+		PortPolicyConfig: &hostpolicy.PortPolicyConfigAPI{Enabled: true, DefaultIngress: "deny", DefaultEgress: "deny"},
+		PortPolicies:     []hostpolicy.PortPolicyAPI{{Port: 22, Proto: "tcp", Direction: "ingress", Action: "allow"}},
+	}, nil, nil)
+	if err != nil {
+		t.Fatalf("deny all on a host with no saved config: %v", err)
 	}
 }
 

@@ -154,8 +154,13 @@ func leavesOutOtherProtocols(s *ebpfDesiredState, features []string) bool {
 // single-host handlers and the multi-host apply share it.
 func (h *HostPolicyHandler) validateStateFor(s *ebpfDesiredState, sshPorts []uint16, features []string) ([]hostpolicy.FirewallWarning, error) {
 	normalizeGeoState(s)
+	cfg := s.Config
+	if cfg == nil {
+		def := hostpolicy.DefaultFullConfigAPI() // the config a host gets for a state without one
+		cfg = &def
+	}
 	warnings, err := hostpolicy.ValidateFirewallSafety(hostpolicy.FirewallSafetyInput{
-		Config:               s.Config,
+		Config:               cfg,
 		PortPolicyConfig:     s.PortPolicyConfig,
 		PortPolicies:         s.PortPolicies,
 		Blocklist:            s.Blocklist,
