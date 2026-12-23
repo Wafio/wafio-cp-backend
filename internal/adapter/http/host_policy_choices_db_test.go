@@ -161,3 +161,30 @@ func TestDBHostOtherProtocolsNoteNeedsAnOlderAgent(t *testing.T) {
 		t.Error("expired rule: note")
 	}
 }
+
+// Both status reads carry the list, and the trace status the coverage key, also before the agent
+// sent any status: a client tells a control plane without the field from an agent that is away.
+func TestDBHostStatusReadsCarryTheNotes(t *testing.T) {
+	f := newDBFixture(t)
+	agentID := f.registerAgent(t, "owner", "status-notes", "host")
+	get := func(path string) string {
+		t.Helper()
+		r := call(t, f.app, http.MethodGet, "/api/projects/"+f.project+"/host/"+path+"?agent_id="+agentID, f.tokens["owner"], nil)
+		wantStatus(t, path, r, fiber.StatusOK, "")
+		return r.raw
+	}
+	for _, when := range []string{"never reported", "reported"} {
+		if when == "reported" {
+			if _, err := f.repo.DB.Exec(context.Background(),
+				`UPDATE agents SET last_status_json = '{"ebpf":{"running":true},"trace":{"running":true}}' WHERE id = $1`, agentID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := get("status"); !strings.Contains(got, `"coverage_warnings":[]`) {
+			t.Errorf("%s firewall: %s", when, got)
+		}
+		if got := get("trace/status"); !strings.Contains(got, `"coverage_warnings":[]`) || !strings.Contains(got, `"enforcement_coverage_supported":null`) {
+			t.Errorf("%s trace: %s", when, got)
+		}
+	}
+}

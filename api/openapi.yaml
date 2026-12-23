@@ -4043,7 +4043,7 @@ paths:
     get:
       summary: Get the latest firewall status of a host agent
       operationId: HostPolicyHandler_GetStatus
-      description: 'Returns the host agent''s last reported firewall status (the ebpf object) plus control-plane fields: agent_online (telemetry or host heartbeat within 90 seconds), agent_last_seen, agent_name, ingestion (counters since the control plane started) and bundle_status (delivery state of each policy bundle). The agent''s own keys pass through unchanged, so the schema lists only the ones the dashboard reads. Includes jail (addresses the WAF agent jailed at XDP, latest expiry first, at most 100; read-only, separate from the blocklist) and jail_count. conntrack_entries in the metrics counts entries created since the program loaded, not the table size. If the agent never reported a status the answer is {running: false, never_reported: true, agent_online, agent_id, agent_name, agent_last_seen}. Asks the agent to report live status. Agent resolution: agent_id wins over host_id; with neither, the most recently seen host agent of the project.'
+      description: 'Returns the host agent''s last reported firewall status (the ebpf object) plus control-plane fields: agent_online (telemetry or host heartbeat within 90 seconds), agent_last_seen, agent_name, ingestion (counters since the control plane started) and bundle_status (delivery state of each policy bundle). The agent''s own keys pass through unchanged, so the schema lists only the ones the dashboard reads. Includes jail (addresses the WAF agent jailed at XDP, latest expiry first, at most 100; read-only, separate from the blocklist) and jail_count. conntrack_entries in the metrics counts entries created since the program loaded, not the table size. If the agent never reported a status the answer is {running: false, never_reported: true, agent_online, agent_id, agent_name, agent_last_seen, coverage_warnings}. Asks the agent to report live status. Agent resolution: agent_id wins over host_id; with neither, the most recently seen host agent of the project.'
       tags:
         - Hosts
       parameters:
@@ -6432,7 +6432,7 @@ paths:
     get:
       operationId: HostPolicyHandler_GetTraceStatus
       summary: Trace engine status of a host agent
-      description: Returns the trace section of the host agent's latest status snapshot with the control plane's liveness and ingestion data added. Asks a connected agent for a fresh status as a side effect (at most once per 30 seconds per agent). Answers {running:false, agent_online, never_reported:true} when the agent has never reported.
+      description: Returns the trace section of the host agent's latest status snapshot with the control plane's liveness and ingestion data added. Asks a connected agent for a fresh status as a side effect (at most once per 30 seconds per agent). Answers {running:false, agent_online, never_reported:true} when the agent has never reported. Every answer carries enforcement_coverage_supported (null while the agent is not connected) and coverage_warnings ([] when there are none).
       tags:
         - Runtime security
       x-rate-limiter: rateReadByUser
@@ -26409,7 +26409,7 @@ components:
           description: The attached objects carry the reply and control-plane exemptions (agent-reported).
         coverage_warnings:
           type: array
-          description: Coverage warnings reported by the agent, plus the control plane note when the agent gets the policy without its other_protocols settings and port 0 rules.
+          description: Coverage warnings reported by the agent, plus the control plane note when the agent gets the policy without its other_protocols settings and port 0 rules; [] when there are none.
           items:
             type: string
             description: Warning.
@@ -31974,16 +31974,18 @@ components:
     TraceStatus:
       type: object
       additionalProperties: true
-      description: Latest trace status reported by the host agent (the trace section of its status snapshot) plus control-plane fields. The agent defines the content, so unknown keys are allowed; the keys below are the ones the dashboard reads. Fields added by newer agents are absent on older ones. When the agent never reported, the object is {running:false, agent_online, never_reported:true}.
+      description: Latest trace status reported by the host agent (the trace section of its status snapshot) plus control-plane fields. The agent defines the content, so unknown keys are allowed; the keys below are the ones the dashboard reads. Fields added by newer agents are absent on older ones. When the agent never reported, the object is {running:false, agent_online, never_reported:true} with enforcement_coverage_supported and coverage_warnings.
       properties:
         enforcement_coverage_supported:
-          type: boolean
-          description: The connected agent applies enforcement_coverage full. Absent when the agent is not connected.
+          type:
+            - boolean
+            - 'null'
+          description: Whether the connected agent applies enforcement_coverage full; null while no agent is connected. The key is in every answer of a control plane that knows the field.
         coverage_warnings:
           type: array
           items:
             type: string
-          description: Notes such as a stored full policy that this agent applies as standard.
+          description: Notes such as a stored full policy that this agent applies as standard; [] when there are none.
         running:
           type: boolean
           description: The trace engine is loaded and reading events.

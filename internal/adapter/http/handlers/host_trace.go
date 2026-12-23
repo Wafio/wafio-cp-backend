@@ -40,6 +40,15 @@ func (h *HostPolicyHandler) GetTraceStatus(c fiber.Ctx) error {
 		}
 	}
 
+	// Every answer, with or without a status from the agent, carries what the control plane knows
+	// about full coverage.
+	answer := func(status map[string]json.RawMessage) error {
+		if agentErr == nil && agent != nil {
+			h.addEnforcementCoverage(c.Context(), agent.ProjectID, agentID, status)
+		}
+		return c.JSON(status)
+	}
+
 	payload, _, err := h.Repo.EBPF.LatestStatus(c.Context(), agentID)
 	if err != nil {
 		resp := fiber.Map{"running": false, "agent_online": agentOnline, "never_reported": true}
@@ -50,11 +59,11 @@ func (h *HostPolicyHandler) GetTraceStatus(c fiber.Ctx) error {
 				resp["agent_last_seen"] = agent.LastSeen
 			}
 		}
-		return c.JSON(resp)
+		return answer(statusFields(resp))
 	}
 	var m map[string]json.RawMessage
 	if err := json.Unmarshal(payload, &m); err != nil {
-		return c.JSON(fiber.Map{"running": false, "agent_online": agentOnline})
+		return answer(statusFields(fiber.Map{"running": false, "agent_online": agentOnline}))
 	}
 	if traceRaw, ok := m["trace"]; ok {
 		// Inject agent_online so the UI can render liveness without a separate call.
@@ -70,32 +79,31 @@ func (h *HostPolicyHandler) GetTraceStatus(c fiber.Ctx) error {
 			if agentErr == nil && agent != nil && agent.LastSeen != nil {
 				setStatusField(traceMap, "agent_last_seen", agent.LastSeen)
 			}
-			if agentErr == nil && agent != nil {
-				h.addEnforcementCoverage(c.Context(), agent.ProjectID, agentID, traceMap)
-			}
-			return c.JSON(traceMap)
+			return answer(traceMap)
 		}
 	}
-	return c.JSON(fiber.Map{"running": false, "agent_online": agentOnline})
+	return answer(statusFields(fiber.Map{"running": false, "agent_online": agentOnline}))
 }
 
-// addEnforcementCoverage says whether the connected agent applies full coverage, and notes a
-// stored full policy it applies as standard.
+// addEnforcementCoverage sets enforcement_coverage_supported, null while no connected agent can
+// say, so that only a control plane without the field leaves it out. It notes a stored full policy
+// the agent applies as standard.
 func (h *HostPolicyHandler) addEnforcementCoverage(ctx context.Context, projectID, agentID string, status map[string]json.RawMessage) {
-	supported, connected := h.hostFeature(projectID, agentID, hostpolicy.EnforcementCoverageFeature)
-	if !connected {
-		return
+	var supported *bool
+	var notes []string
+	if applies, connected := h.hostFeature(projectID, agentID, hostpolicy.EnforcementCoverageFeature); connected {
+		supported = &applies
+		if !applies {
+			rows, err := h.Repo.EBPF.ListTracePoliciesByAgent(ctx, agentID)
+			if err == nil && slices.ContainsFunc(rows, func(r repository.TracePolicyRow) bool {
+				return r.Enabled && r.EnforcementCoverage == hostpolicy.EnforcementCoverageFull
+			}) {
+				notes = append(notes, enforcementCoverageUnsupported.Message)
+			}
+		}
 	}
 	setStatusField(status, "enforcement_coverage_supported", supported)
-	if supported {
-		return
-	}
-	rows, err := h.Repo.EBPF.ListTracePoliciesByAgent(ctx, agentID)
-	if err == nil && slices.ContainsFunc(rows, func(r repository.TracePolicyRow) bool {
-		return r.Enabled && r.EnforcementCoverage == hostpolicy.EnforcementCoverageFull
-	}) {
-		addCoverageWarning(status, enforcementCoverageUnsupported.Message)
-	}
+	addCoverageWarnings(status, notes...)
 }
 
 // GetTraceEvents returns recent trace events. ?limit= defaults to 500 and is

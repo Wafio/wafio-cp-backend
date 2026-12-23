@@ -127,13 +127,22 @@ func (h *HostPolicyHandler) DeleteAgent(c fiber.Ctx) error {
 // addCoverageNotes adds to the agent's coverage_warnings what only the control plane knows: the
 // parts of the stored policy this agent is not sent.
 func (h *HostPolicyHandler) addCoverageNotes(ctx context.Context, projectID, agentID string, status map[string]json.RawMessage) {
+	var notes []string
 	s, err := h.readState(ctx, agentID)
-	if err != nil || !hostpolicy.NeedsOtherProtocols(s.PortPolicyConfig, s.PortPolicies) {
-		return
+	if err == nil && hostpolicy.NeedsOtherProtocols(s.PortPolicyConfig, s.PortPolicies) &&
+		leavesOutOtherProtocols(s, h.agentFirewallFeatures(ctx, projectID, agentID)) {
+		notes = append(notes, otherProtocolsUnsupported.Message)
 	}
-	if leavesOutOtherProtocols(s, h.agentFirewallFeatures(ctx, projectID, agentID)) {
-		addCoverageWarning(status, otherProtocolsUnsupported.Message)
+	addCoverageWarnings(status, notes...)
+}
+
+// statusFields is a status object built by the control plane, in the form the notes are added to.
+func statusFields(m fiber.Map) map[string]json.RawMessage {
+	out := make(map[string]json.RawMessage, len(m))
+	for k, v := range m {
+		setStatusField(out, k, v)
 	}
+	return out
 }
 
 // setStatusField puts v into a status object whose other values stay as the agent sent them.
@@ -143,12 +152,12 @@ func setStatusField(status map[string]json.RawMessage, key string, v any) {
 	}
 }
 
-func addCoverageWarning(status map[string]json.RawMessage, note string) {
-	var notes []string
-	_ = json.Unmarshal(status["coverage_warnings"], &notes)
-	if encoded, err := json.Marshal(append(notes, note)); err == nil {
-		status["coverage_warnings"] = encoded
-	}
+// addCoverageWarnings appends notes to coverage_warnings and sends the list even when it is empty:
+// the dashboard merges status frames, so a note goes away only when a list replaces it.
+func addCoverageWarnings(status map[string]json.RawMessage, notes ...string) {
+	var reported []string
+	_ = json.Unmarshal(status["coverage_warnings"], &reported)
+	setStatusField(status, "coverage_warnings", append(append([]string{}, reported...), notes...))
 }
 
 // GetStatus returns the latest eBPF + trace status for an agent.
@@ -205,7 +214,11 @@ func (h *HostPolicyHandler) GetStatus(c fiber.Ctx) error {
 					resp["agent_last_seen"] = agent.LastSeen
 				}
 			}
-			return c.JSON(resp)
+			status := statusFields(resp)
+			if agentErr == nil && agent != nil {
+				h.addCoverageNotes(c.Context(), agent.ProjectID, agentID, status)
+			}
+			return c.JSON(status)
 		}
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
 	}

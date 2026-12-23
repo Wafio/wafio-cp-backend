@@ -39,4 +39,19 @@ func TestDBStreamStatusCarriesTheCoverageNotes(t *testing.T) {
 		frame.Trace.Supported == nil || *frame.Trace.Supported {
 		t.Errorf("trace notes: %s", raw)
 	}
+
+	// Nothing left to note: the lists are sent empty, so a merged frame drops the old notes, and a
+	// control plane without a connection to ask says null.
+	if _, err := h.Repo.DB.Exec(ctx, `UPDATE agents SET desired_state = '{}',
+		last_status_json = '{"ebpf":{"running":true},"trace":{"running":true}}' WHERE id = $1`, agentID); err != nil {
+		t.Fatal(err)
+	}
+	out, _ = (&HostStreamHandler{Repo: h.Repo, Policy: &HostPolicyHandler{Repo: h.Repo}}).buildStatus(agentID)
+	raw, err = json.Marshal(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(raw); strings.Count(got, `"coverage_warnings":[]`) != 2 || !strings.Contains(got, `"enforcement_coverage_supported":null`) {
+		t.Errorf("frame with nothing to note: %s", got)
+	}
 }
