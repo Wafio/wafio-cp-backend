@@ -9,6 +9,7 @@ package handlers
 // a 200; re-sending the request, or only the failed hosts, is safe.
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -947,7 +948,8 @@ func (h *HostPolicyHandler) applyTracePoliciesToHost(ctx context.Context, projec
 				return finish().fail("INTERNAL_ERROR", "internal error")
 			}
 			written++
-			audit(repository.AuditTracePolicyUpdated, &pol, map[string]any{})
+			audit(repository.AuditTracePolicyUpdated, &pol, map[string]any{
+				"enforcement_coverage": cmp.Or(row.EnforcementCoverage, ex.EnforcementCoverage)})
 			continue
 		}
 		created++
@@ -967,7 +969,8 @@ func (h *HostPolicyHandler) applyTracePoliciesToHost(ctx context.Context, projec
 			return finish().fail("INTERNAL_ERROR", "internal error")
 		}
 		written++
-		audit(repository.AuditTracePolicyCreated, &pol, map[string]any{"kernel_enforce": pol.KernelEnforce})
+		audit(repository.AuditTracePolicyCreated, &pol, map[string]any{"kernel_enforce": pol.KernelEnforce,
+			"enforcement_coverage": cmp.Or(pol.EnforcementCoverage, hostpolicy.EnforcementCoverageStandard)})
 	}
 	switch {
 	case created+replaced == 0:

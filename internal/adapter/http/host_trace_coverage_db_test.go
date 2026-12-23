@@ -55,3 +55,36 @@ func TestDBTracePolicyEnforcementCoverage(t *testing.T) {
 		}
 	}
 }
+
+// A bulk replace copies the choice of a source host; an inline policy without the field keeps
+// the target's.
+func TestDBBulkTraceApplyEnforcementCoverage(t *testing.T) {
+	f := newDBFixture(t)
+	source, sourceAgent := f.fleetHost(t, "cov-source")
+	target, targetAgent := f.fleetHost(t, "cov-target")
+	p := "/api/projects/" + f.project
+	policy := func(coverage string) map[string]any {
+		m := map[string]any{"name": "kill-nc", "action": "kill", "enabled": true, "match_comm": "netcat", "event_types": []string{"execve"}}
+		if coverage != "" {
+			m["enforcement_coverage"] = coverage
+		}
+		return m
+	}
+	for agent, coverage := range map[string]string{sourceAgent: "", targetAgent: "full"} {
+		r := call(t, f.app, http.MethodPost, p+"/host/trace/policies?agent_id="+agent, f.tokens["memberA"], policy(coverage))
+		wantStatus(t, "create", r, fiber.StatusCreated, "")
+	}
+	apply := func(from map[string]any, want string) {
+		t.Helper()
+		from["targets"] = map[string]any{"host_ids": []string{target}}
+		from["on_conflict"] = "replace"
+		r := call(t, f.app, http.MethodPost, p+"/hosts/apply/trace-policies", f.tokens["memberA"], from)
+		wantStatus(t, "apply", r, fiber.StatusOK, "")
+		rows, err := f.repo.EBPF.ListTracePoliciesByAgent(context.Background(), targetAgent)
+		if err != nil || len(rows) != 1 || rows[0].EnforcementCoverage != want {
+			t.Fatalf("target coverage, want %s: %v %v %s", want, rows, err, r.raw)
+		}
+	}
+	apply(map[string]any{"policies": []any{policy("")}}, "full")
+	apply(map[string]any{"source": map[string]any{"host_id": source, "policy_ids": []int{1}}}, "standard")
+}
