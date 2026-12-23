@@ -172,6 +172,7 @@ func (h *WafCustomRulesHandler) Create(c fiber.Ctx) error {
 		rule.Priority = *body.Priority
 	}
 
+	keepEachValue(nil, &rule)
 	created, err := h.Repo.WafCustomRules.Create(c.Context(), appID, rule)
 	if err != nil {
 		apiErr := ResolveDBError(err, "custom_rule")
@@ -182,7 +183,8 @@ func (h *WafCustomRulesHandler) Create(c fiber.Ctx) error {
 		ProjectID: projectID, ActorUserID: userID,
 		Action:     repository.AuditCustomRuleCreated,
 		TargetType: "custom_rule", TargetID: created.ID, TargetName: created.Name,
-		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
+		MetadataJSON: eachValueAudit(nil, created),
+		IP:           c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
 	})
 
 	_ = h.Repo.WAF.BumpBundleForApp(c.Context(), appID)
@@ -286,6 +288,7 @@ func (h *WafCustomRulesHandler) Update(c fiber.Ctx) error {
 	}
 
 	normalizeLegacyTuning(rule.Tuning)
+	keepEachValue(existing, &rule)
 	if bad, err := h.refuseUnsupportedRule(c, projectID, appID, ruleID, rule); bad {
 		return err
 	}
@@ -315,7 +318,8 @@ func (h *WafCustomRulesHandler) Update(c fiber.Ctx) error {
 		ProjectID: projectID, ActorUserID: userID,
 		Action:     repository.AuditCustomRuleUpdated,
 		TargetType: "custom_rule", TargetID: ruleID, TargetName: updated.Name,
-		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
+		MetadataJSON: eachValueAudit(existing, updated),
+		IP:           c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
 	})
 
 	_ = h.Repo.WAF.BumpBundleForApp(c.Context(), appID)
@@ -818,6 +822,36 @@ func customRulePersistedAction(mode, action string) string {
 	return action
 }
 
+// keepEachValue applies domain.KeepEachValue to the conditions and the tuning scope of rule, which
+// replaces stored (nil for a new one).
+func keepEachValue(stored, rule *domain.CustomRule) {
+	var conds, scope []domain.CustomRuleCondition
+	if stored != nil {
+		conds = stored.Conditions
+		if stored.Tuning != nil {
+			scope = stored.Tuning.Scope.Conditions
+		}
+	}
+	domain.KeepEachValue(conds, rule.Conditions)
+	if rule.Tuning != nil {
+		domain.KeepEachValue(scope, rule.Tuning.Scope.Conditions)
+	}
+}
+
+// eachValueAudit says how many conditions of a rule read every value, before and after a save; nil when
+// none did and none does.
+func eachValueAudit(before, after *domain.CustomRule) map[string]any {
+	var had int
+	if before != nil {
+		had = before.EachValueCount()
+	}
+	has := after.EachValueCount()
+	if had == 0 && has == 0 {
+		return nil
+	}
+	return map[string]any{"each_value_before": had, "each_value_after": has}
+}
+
 // withRegexError fills a rule's computed regex_error: the check agents
 // apply at load, so the dashboard can badge the rules they drop (a rule saved
 // before the program budget existed). "" for script rules, usable ones and
@@ -861,7 +895,7 @@ func toEngineRuleConditions(conds []domain.CustomRuleCondition) []engine.RuleCon
 			CaseSensitive: c.CaseSensitive,
 			Transforms:    c.Transforms,
 			BodyScope:     c.BodyScope,
-			EachValue:     c.EachValue,
+			EachValue:     c.EachValue != nil && *c.EachValue,
 		}
 	}
 	return out

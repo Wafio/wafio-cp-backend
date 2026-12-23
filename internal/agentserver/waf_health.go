@@ -14,7 +14,7 @@ import (
 // health counters. Narrow so ingestion can be tested without a database.
 type wafHealthWriter interface {
 	UpdateAgentWAFHealth(ctx context.Context, projectID, agentID string, h repository.AgentWAFHealth) error
-	UpdateAgentFeatures(ctx context.Context, projectID, agentID string, scriptRules, maintenance, tlsCertificates *bool, hostBound bool) error
+	UpdateAgentFeatures(ctx context.Context, projectID, agentID string, scriptRules, maintenance, tlsCertificates, eachValue *bool, hostBound bool) error
 }
 
 // wafHealthFromHeartbeat extracts the inspection-health fields (5-8, 11-20)

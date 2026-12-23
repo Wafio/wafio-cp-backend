@@ -1,6 +1,9 @@
 package domain
 
-import "time"
+import (
+	"slices"
+	"time"
+)
 
 // CustomRule is an app-scoped WAF custom rule (GUI, script, or tuning mode).
 type CustomRule struct {
@@ -39,8 +42,54 @@ type CustomRuleCondition struct {
 	// ("value"), or both ("all", default). GUI rules only.
 	BodyScope string `json:"body_scope,omitempty"`
 	// EachValue lets a condition of a block, challenge or log rule also hold for any one value of its
-	// target. GUI rules only.
-	EachValue bool `json:"each_value,omitempty"`
+	// target. GUI rules only. Stored as true or not at all; nil in a request means the client did not
+	// say (see KeepEachValue).
+	EachValue *bool `json:"each_value,omitempty"`
+}
+
+// KeepEachValue gives each condition of sent that has no each_value the value of the stored condition it
+// replaces, so that an editor that does not know the field changes nothing by saving. That is the stored
+// condition equal in everything else, or else the first one left of the same field. A false is then
+// dropped: it is stored as absent.
+func KeepEachValue(stored, sent []CustomRuleCondition) {
+	used := make([]bool, len(stored))
+	matched := make([]bool, len(sent))
+	pass := func(same func(a, b CustomRuleCondition) bool) {
+		for i := range sent {
+			for j := 0; !matched[i] && j < len(stored); j++ {
+				if !used[j] && same(sent[i], stored[j]) {
+					matched[i], used[j] = true, true
+					if sent[i].EachValue == nil {
+						sent[i].EachValue = stored[j].EachValue
+					}
+				}
+			}
+		}
+	}
+	pass(func(a, b CustomRuleCondition) bool {
+		return a.Field == b.Field && a.Operator == b.Operator && a.Value == b.Value && a.Negate == b.Negate &&
+			a.CaseSensitive == b.CaseSensitive && a.BodyScope == b.BodyScope && slices.Equal(a.Transforms, b.Transforms)
+	})
+	pass(func(a, b CustomRuleCondition) bool { return a.Field == b.Field })
+	for i := range sent {
+		if sent[i].EachValue != nil && !*sent[i].EachValue {
+			sent[i].EachValue = nil
+		}
+	}
+}
+
+// EachValueCount is how many conditions of the rule have each_value.
+func (r CustomRule) EachValueCount() (n int) {
+	conds := r.Conditions
+	if r.Mode == "tuning" && r.Tuning != nil {
+		conds = r.Tuning.Scope.Conditions
+	}
+	for _, c := range conds {
+		if c.EachValue != nil && *c.EachValue {
+			n++
+		}
+	}
+	return n
 }
 
 // CustomRuleTuning is the config payload of a mode="tuning" rule:

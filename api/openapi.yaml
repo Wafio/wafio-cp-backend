@@ -10295,7 +10295,7 @@ paths:
     get:
       operationId: WAFAgentHandler_GetAppAgent
       summary: Get the WAF agent assigned to an application
-      description: Returns the WAF agent that serves the application, the enforcement mode and script_rules (whether it can run script rules, true, false, or null when unknown). Answers 404 WAF_AGENT_NOT_ASSIGNED when no agent is assigned.
+      description: Returns the WAF agent that serves the application, the enforcement mode script_rules (whether it can run script rules, true, false, or null when unknown) and rule_each_value (whether it applies each_value in custom rules). Answers 404 WAF_AGENT_NOT_ASSIGNED when no agent is assigned.
       tags:
         - Applications
         - WAF agents
@@ -10315,6 +10315,7 @@ paths:
                 agent_id: a1f0c2d4-8e5b-4a77-b1c9-5d1c2e3f4a5b
                 mode: block
                 script_rules: true
+                rule_each_value: true
         '401':
           description: 'Missing, invalid or revoked token. Codes: UNAUTHORIZED, TOKEN_REVOKED.'
           content:
@@ -20702,10 +20703,16 @@ components:
             - boolean
             - 'null'
           description: Whether that agent can run script rules, as it reported in its last Hello. true = it can; false = its Hello carries no_script_rules, so a script rule would leave every request of the application unfinished (LOG); null = unknown (never connected, an agent built before Hello.features existed, or the value could not be read). Always present.
+        rule_each_value:
+          type:
+            - boolean
+            - 'null'
+          description: Whether that agent applies each_value in a condition of a custom rule, as it reported in its last Hello. false = it is older and reads such a condition as if each_value were absent; null = unknown (never connected, or the value could not be read). Always present.
       required:
         - agent_id
         - mode
         - script_rules
+        - rule_each_value
       additionalProperties: false
     AppWafDecisionPage:
       type: object
@@ -21414,7 +21421,7 @@ components:
           description: Compare case-sensitively. Omitted when false.
         each_value:
           type: boolean
-          description: 'In a block, challenge or log rule, also hold when the condition holds for any one value of its target: of a JSON body, a repeated query or form name, a header or a cookie. Off, a condition reads its target as one text. Omitted when false.'
+          description: 'In a block, challenge or log rule, also hold when the condition holds for any one value of its target: of a JSON body, a repeated query or form name, a header or a cookie. Off, a condition reads its target as one text. Omitted when false. A create or update that does not send it keeps the value of the stored condition it replaces; false removes it. An agent applies it only when the assignment reports rule_each_value true.'
         transforms:
           type: array
           description: Transformations applied to the request value before comparing, in order (at most 16). Omitted when none.

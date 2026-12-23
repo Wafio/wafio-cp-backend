@@ -20,6 +20,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -636,7 +638,8 @@ func TestStreamStoresAgentFeaturesFromHello(t *testing.T) {
 			waitUntil(t, "features stored", func() bool {
 				return len(env.health.featuresCalls()) == 1
 			})
-			if got, want := env.health.featuresCalls()[0], (featuresCall{e2eProject, e2eAgentID, tc.wantScripts, tc.wantMaintMode, tc.tls, false}); got != want {
+			if got, want := env.health.featuresCalls()[0], (featuresCall{e2eProject, e2eAgentID, tc.wantScripts, tc.wantMaintMode, tc.tls,
+				strconv.FormatBool(slices.Contains(tc.features, engine.FeatureRuleEachValue)), false}); got != want {
 				t.Fatalf("stored features %+v, want %+v", got, want)
 			}
 		})

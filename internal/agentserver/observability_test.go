@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -131,12 +132,12 @@ type fakeHealthWriter struct {
 	featuresErr error
 }
 
-// featuresCall is one UpdateAgentFeatures call; scripts, maintenance and tls are "true", "false" or
+// featuresCall is one UpdateAgentFeatures call; scripts, maintenance, tls and each are "true", "false" or
 // "unknown".
 // hostBound is what the stream's credential was.
 type featuresCall struct {
-	projectID, agentID, scripts, maintenance, tls string
-	hostBound                                     bool
+	projectID, agentID, scripts, maintenance, tls, each string
+	hostBound                                           bool
 }
 
 func tristate(v *bool) string {
@@ -146,10 +147,10 @@ func tristate(v *bool) string {
 	return strconv.FormatBool(*v)
 }
 
-func (f *fakeHealthWriter) UpdateAgentFeatures(_ context.Context, projectID, agentID string, scriptRules, maintenance, tlsCertificates *bool, hostBound bool) error {
+func (f *fakeHealthWriter) UpdateAgentFeatures(_ context.Context, projectID, agentID string, scriptRules, maintenance, tlsCertificates, eachValue *bool, hostBound bool) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.features = append(f.features, featuresCall{projectID, agentID, tristate(scriptRules), tristate(maintenance), tristate(tlsCertificates), hostBound})
+	f.features = append(f.features, featuresCall{projectID, agentID, tristate(scriptRules), tristate(maintenance), tristate(tlsCertificates), tristate(eachValue), hostBound})
 	if f.onFeatures != nil {
 		f.onFeatures()
 	}
@@ -212,13 +213,15 @@ func TestStoreAgentFeaturesFromHello(t *testing.T) {
 		{"an agent that serves TLS", []string{engine.FeatureScriptRules, engine.FeatureTLSCertificates}, "true", "false", "true"},
 		{"a v1 agent that runs scripts", []string{"semantic_keys_jwt_graphql", "field_rules_v2", "custom_rule_field_paths", "semantic_only"}, "true", "false", "false"},
 		{"a v1 agent without scripts", []string{"semantic_keys_jwt_graphql", "semantic_only", engine.FeatureNoScriptRules}, "false", "false", "false"},
+		{"an agent that applies each_value", []string{engine.FeatureScriptRules, engine.FeatureRuleEachValue}, "true", "false", "false"},
 		{"agent without features", nil, "unknown", "false", "false"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fw := &fakeHealthWriter{}
 			s := &Server{wafHealth: fw}
 			s.storeAgentFeatures("proj-1", "agent-uuid", tc.features, false)
-			if got := fw.featuresCalls(); len(got) != 1 || got[0] != (featuresCall{"proj-1", "agent-uuid", tc.wantScripts, tc.wantMnt, tc.tls, false}) {
+			if got := fw.featuresCalls(); len(got) != 1 || got[0] != (featuresCall{"proj-1", "agent-uuid", tc.wantScripts, tc.wantMnt, tc.tls,
+				strconv.FormatBool(slices.Contains(tc.features, engine.FeatureRuleEachValue)), false}) {
 				t.Fatalf("stored features %+v, want scripts %s, maintenance %s and TLS %s for agent-uuid", got, tc.wantScripts, tc.wantMnt, tc.tls)
 			}
 		})

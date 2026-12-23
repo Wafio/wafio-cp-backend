@@ -284,7 +284,7 @@ func TestDryRunEachValueAndCoverage(t *testing.T) {
 	sample := map[string]any{"headers": map[string]any{"x-a": []any{"x", "admin"}}, "content_type": "application/json", "body": `{"role":`}
 	each := cond("header:x-a", "equals", "admin")
 	for want, flag := range map[bool]bool{false: false, true: true} {
-		each.EachValue = flag
+		each.EachValue = &flag
 		if status, got := guiDryRun(t, sample, each); status != fiber.StatusOK || got["matched"] != want || got["coverage"] != nil {
 			t.Errorf("each_value %v: %d %v", flag, status, got)
 		}

@@ -59,6 +59,18 @@ func AgentTLSCertificates(features []string) *bool {
 	return &can
 }
 
+// FeatureRuleEachValue is the Hello.features entry a WAF agent sends when it applies each_value in a
+// condition of a custom rule. An agent without it skips the key and reads the rule as if it were absent.
+const FeatureRuleEachValue = "rule_each_value"
+
+// AgentRuleEachValue says whether the WAF agent that sent these Hello.features applies each_value. As
+// for maintenance mode, an agent that said Hello without the name is older than it, so the answer is no;
+// only an agent that never connected stays unknown, and that is the stored NULL.
+func AgentRuleEachValue(features []string) *bool {
+	can := slices.Contains(features, FeatureRuleEachValue)
+	return &can
+}
+
 // The WAF agent names each part of the edge settings of an app that it applies from the bundle and
 // reports in EdgeStatus: the main host redirect and the path prefix, compression, files from a
 // folder, and the response cache. A build that has the cache sends FeatureEdgeCache whether or not
