@@ -68,6 +68,15 @@ func TestRefusedHelloCountsForItsAddressOnly(t *testing.T) {
 	if credential, address := counted(e2eCred), counted(e2eAddressKey); credential != 1 || address != 3 {
 		t.Fatalf("after an accepted one: %d for the credential and %d for the address, want 1 and 3", credential, address)
 	}
+	cancel()
+	waitUntil(t, "stream closed", func() bool {
+		env.s.liveMu.Lock()
+		defer env.s.liveMu.Unlock()
+		return env.s.connects[e2eCred].open == 0
+	})
+	if credential := counted(e2eCred); credential != 1 {
+		t.Fatalf("after it closed: %d for the credential, want the accepted stream still counted", credential)
+	}
 }
 
 // Refused streams of one IPv6 /64 count together, IPv4 addresses one by one.
