@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"maps"
 	"slices"
 	"sort"
 	"sync"
@@ -177,12 +178,23 @@ type fwIPAccEntry struct {
 	blocklist, rateLimit, synFlood, geoBlock, portScan, portPolicy, egress, other int
 }
 
+// Bounds of what a window holds of an agent's own words, which become map keys and are stored. Far
+// above what agents send, though a flood of spoofed sources can reach the last one.
+const (
+	accKeyBytes   = 64
+	accCategories = 64
+	accSources    = 1 << 17
+)
+
+func accKey(s string) string { return liveCut(sanitizeStoredText(s), accKeyBytes) }
+
 // fwWindowAcc accumulates firewall events for a single agent in a 30-second window.
 type fwWindowAcc struct {
 	mu          sync.Mutex
 	dropCount   int64
 	allowCount  int64
 	srcIPs      map[string]*fwIPAccEntry
+	more        fwIPAccEntry // the sources past accSources, together
 	windowStart int64
 }
 
@@ -201,10 +213,15 @@ func (a *fwWindowAcc) addEvent(e *fwEventInMem) {
 		a.allowCount++
 	}
 	if e.SrcIP != "" {
-		entry, ok := a.srcIPs[e.SrcIP]
-		if !ok {
+		ip := accKey(e.SrcIP)
+		entry, ok := a.srcIPs[ip]
+		switch {
+		case ok:
+		case len(a.srcIPs) < accSources:
 			entry = &fwIPAccEntry{}
-			a.srcIPs[e.SrcIP] = entry
+			a.srcIPs[ip] = entry
+		default:
+			entry = &a.more
 		}
 		switch e.Reason {
 		case "blocklist":
@@ -248,10 +265,15 @@ func newSecWindowAcc() *secWindowAcc {
 func (a *secWindowAcc) addEvent(severityName, category string) {
 	a.mu.Lock()
 	a.totalEvents++
-	if severityName != "" {
+	switch severityName {
+	case "info", "low", "medium", "high", "critical": // the ones stored
 		a.sevCounts[severityName]++
 	}
 	if category != "" {
+		category = accKey(category)
+		if _, ok := a.catCounts[category]; !ok && len(a.catCounts) >= accCategories {
+			category = "other"
+		}
 		a.catCounts[category]++
 	}
 	a.mu.Unlock()
@@ -845,6 +867,8 @@ func (s *HostEventStore) flushFWAccumulator(agentID string, acc *fwWindowAcc, no
 	snapDrop := acc.dropCount
 	snapAllow := acc.allowCount
 	snapIPs := acc.srcIPs
+	more := acc.more
+	acc.more = fwIPAccEntry{}
 	acc.dropCount = 0
 	acc.allowCount = 0
 	acc.srcIPs = make(map[string]*fwIPAccEntry)
@@ -852,7 +876,7 @@ func (s *HostEventStore) flushFWAccumulator(agentID string, acc *fwWindowAcc, no
 	acc.mu.Unlock()
 
 	var rBlocklist, rSynFlood, rRateLimit, rGeoBlock, rPortScan, rPortPolicy, rEgress, rOther int64
-	for _, e := range snapIPs {
+	for _, e := range append(slices.Collect(maps.Values(snapIPs)), &more) {
 		rBlocklist += int64(e.blocklist)
 		rSynFlood += int64(e.synFlood)
 		rRateLimit += int64(e.rateLimit)
