@@ -1,17 +1,18 @@
 package agentserver
 
 import (
+	"cmp"
 	"sync"
 	"time"
 )
 
-// tracePushPerProject bounds the trace-policy pushes of one project that load
-// rows and send at the same time (a variable so tests can change it).
-var tracePushPerProject = 4
+// defaultTracePushPerProject bounds the trace-policy pushes of one project that
+// load rows and send at the same time.
+const defaultTracePushPerProject = 4
 
 // A push whose rows could not be read is tried again, this many times this far
 // apart: nothing else sends the change to an agent that stays connected.
-var tracePushRetries, tracePushRetryDelay = 5, 2 * time.Second
+const tracePushRetries, defaultTracePushRetryDelay = 5, 2 * time.Second
 
 // tracePushScheduler serialises and coalesces trace-policy pushes per agent
 // and bounds them per project. There is no process-wide lock: one project's
@@ -69,7 +70,7 @@ func (s *Server) scheduleTracePush(agentID, projectID string) {
 	t.agents[agentID] = a
 	p := t.projects[projectID]
 	if p == nil {
-		p = &tracePushProject{slots: make(chan struct{}, max(1, tracePushPerProject))}
+		p = &tracePushProject{slots: make(chan struct{}, cmp.Or(s.tracePushPerProject, defaultTracePushPerProject))}
 		t.projects[projectID] = p
 	}
 	p.refs++
@@ -85,7 +86,7 @@ func (s *Server) scheduleTracePush(agentID, projectID string) {
 		<-p.slots
 		if !loaded && failed < tracePushRetries {
 			failed++
-			time.Sleep(tracePushRetryDelay)
+			time.Sleep(cmp.Or(s.tracePushRetryDelay, defaultTracePushRetryDelay))
 			continue
 		}
 		failed = 0

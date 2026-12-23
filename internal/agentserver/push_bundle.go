@@ -22,7 +22,7 @@ import (
 //
 // Pushes are serialised per agent and coalesced (a request arriving while a
 // push for the agent is in progress causes one more push, which reads the
-// rows afresh), and at most tracePushPerProject pushes of one project load
+// rows afresh), and at most defaultTracePushPerProject pushes of one project load
 // and send at once (push_trace.go): a multi-host apply never queues its
 // pushes in front of another tenant's.
 func (s *Server) PushTracePoliciesViaGRPC(agentID, projectID string) {

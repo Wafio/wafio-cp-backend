@@ -48,10 +48,7 @@ func TestTracePushCoalescesPerAgent(t *testing.T) {
 
 // One project's pushes are bounded and never hold back another project's.
 func TestTracePushBoundedPerProject(t *testing.T) {
-	old := tracePushPerProject
-	tracePushPerProject = 2
-	t.Cleanup(func() { tracePushPerProject = old })
-	s := &Server{}
+	s := &Server{tracePushPerProject: 2}
 	release := make(chan struct{})
 	var mu sync.Mutex
 	inFlight := map[string]int{}
@@ -93,14 +90,17 @@ func TestTracePushBoundedPerProject(t *testing.T) {
 
 // A push that could not read the rows is tried again, a bounded number of times.
 func TestTracePushRetriesAFailedRead(t *testing.T) {
-	old := tracePushRetryDelay
-	tracePushRetryDelay = time.Millisecond
-	t.Cleanup(func() { tracePushRetryDelay = old })
 	for failures, want := range map[int]int{2: 3, 100: 1 + tracePushRetries} {
-		s := &Server{}
+		s := &Server{tracePushRetryDelay: time.Millisecond}
 		calls := 0
 		s.tracePush.pushFn = func(string, string) bool { calls++; return calls > failures }
 		s.PushTracePoliciesViaGRPC("a1", "p1")
+		if calls != want {
+			t.Errorf("%d failed reads: %d pushes, want %d", failures, calls, want)
+		}
+	}
+}
+
 // A takeover starts a restore loop on a stream whose earlier one still waits: only one stays.
 func TestOneTracePolicyRestoreLoopPerStream(t *testing.T) {
 	s := &Server{streams: map[string]*streamHandle{}, traceRestoreDelay: time.Millisecond}
@@ -118,12 +118,6 @@ func TestOneTracePolicyRestoreLoopPerStream(t *testing.T) {
 	waitUntil(t, "one loop", func() bool { return loops.Load() == 1 })
 	s.unregisterStream(h)
 	waitUntil(t, "no loop", func() bool { return loops.Load() == 0 })
-}
-
-		if calls != want {
-			t.Errorf("%d failed reads: %d pushes, want %d", failures, calls, want)
-		}
-	}
 }
 
 func TestNextTracePushGenerationIncreases(t *testing.T) {

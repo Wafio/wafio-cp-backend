@@ -164,6 +164,10 @@ type Server struct {
 	// traceRestoreDelay is the first wait for a connected host to confirm its trace policies; 0
 	// means defaultTraceRestoreDelay. Tests only.
 	traceRestoreDelay time.Duration
+	// tracePushPerProject and tracePushRetryDelay override the defaults of push_trace.go; 0 means
+	// the default. Tests only.
+	tracePushPerProject int
+	tracePushRetryDelay time.Duration
 	// credLookup and helloValidator replace the database lookups (tests
 	// only); nil means Repo.AgentGRPC and validateHello.
 	credLookup     func(ctx context.Context, fp string) (*repository.MTLSCredential, error)

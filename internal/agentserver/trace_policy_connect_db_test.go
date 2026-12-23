@@ -139,13 +139,9 @@ func TestDBTracePoliciesSentOnEveryConnect(t *testing.T) {
 		}
 	}
 
-	// Restored after the server below has stopped.
-	retryDelay := tracePushRetryDelay
-	tracePushRetryDelay = time.Millisecond
-	t.Cleanup(func() { tracePushRetryDelay = retryDelay })
 	env := newE2EEnv(t)
 	env.s.Repo.EBPF = repo.EBPF
-	env.s.traceRestoreDelay = 50 * time.Millisecond
+	env.s.traceRestoreDelay, env.s.tracePushRetryDelay = 50*time.Millisecond, time.Millisecond
 	var unreadable, reads atomic.Int32
 	env.s.tracePush.pushFn = func(agentID, projectID string) bool {
 		reads.Add(1)
