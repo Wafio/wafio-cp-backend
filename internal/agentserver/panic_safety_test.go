@@ -176,8 +176,7 @@ func (panickingLoader) LoadBundle(context.Context, string, string) ([]byte, int6
 // handle or its component status.
 func TestReconnectOverlapKeepsNewHandle(t *testing.T) {
 	s := &Server{
-		streams:         make(map[string]*streamHandle),
-		agentCompStatus: make(map[string]map[string]AgentComponentInfo),
+		streams: make(map[string]*streamHandle),
 	}
 	var aSent, bSent atomic.Int32
 	a := &streamHandle{credentialID: "cred-1", projectID: "p1", agentName: "old",

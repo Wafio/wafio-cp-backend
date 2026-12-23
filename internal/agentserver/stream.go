@@ -92,8 +92,7 @@ func (s *Server) Stream(stream agentv1.AgentControl_StreamServer) error {
 
 	handle := s.newStreamHandle(ctx, stream, live, rx, hello, id)
 	// Register before loading the first bundle so a push that lands in between
-	// reaches this connection rather than a predecessor with the same
-	// credential. sendHostBundle rejects an older generation, so the initial
+	// reaches this connection rather than a predecessor of the same agent. sendHostBundle rejects an older generation, so the initial
 	// bundle cannot overwrite a newer pushed one.
 	rx.handle = handle
 	s.registerStream(handle)

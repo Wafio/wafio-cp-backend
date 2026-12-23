@@ -193,12 +193,9 @@ func (s *Server) AgentBundleStatus(agentID, projectID string) map[string]HostBun
 	if s == nil {
 		return result
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	for _, h := range s.streams {
-		if (h.agentID != agentID && h.ebpfAgentID != agentID) || h.projectID != projectID {
-			continue
-		}
+	for _, h := range s.oldestFirst(func(h *streamHandle) bool {
+		return (h.agentID == agentID || h.ebpfAgentID == agentID) && h.projectID == projectID
+	}) {
 		h.bundleMu.Lock()
 		for kind, state := range h.bundleStates {
 			result[kind] = state
@@ -210,19 +207,14 @@ func (s *Server) AgentBundleStatus(agentID, projectID string) map[string]HostBun
 
 // EBPFStateSummaries returns the ebpf_state delivery status of every
 // connected host agent of one project, keyed by agent id, in one
-// read-locked pass over the streams (the fleet view; never per agent).
+// pass over the streams (the fleet view; never per agent).
 // Another project's streams are never read.
 func (s *Server) EBPFStateSummaries(projectID string) map[string]domain.BundleApplyState {
 	out := make(map[string]domain.BundleApplyState)
 	if s == nil || projectID == "" {
 		return out
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	for _, h := range s.streams {
-		if h.projectID != projectID || h.ebpfAgentID == "" {
-			continue
-		}
+	for _, h := range s.oldestFirst(func(h *streamHandle) bool { return h.projectID == projectID && h.ebpfAgentID != "" }) {
 		h.bundleMu.Lock()
 		state, ok := h.bundleStates["ebpf_state"]
 		h.bundleMu.Unlock()

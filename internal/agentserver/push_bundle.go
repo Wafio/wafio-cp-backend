@@ -115,8 +115,8 @@ func (s *Server) PushBundleToProject(projectID string) {
 	if len(handles) == 0 {
 		return
 	}
-	// One message per agent name: the bundle does not depend on the agent, so two connections with the
-	// same name (a tableflip upgrade overlapping its predecessor) get the same one.
+	// One message per agent name: the bundle depends on the name alone, so replicas that share one
+	// get the same message.
 	type loaded struct {
 		msg *agentv1.ServerMessage
 		ok  bool

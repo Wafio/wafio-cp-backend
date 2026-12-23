@@ -52,7 +52,8 @@ func TestWAFBundleStatusIsTenantScopedAndManagementAckCannotApplyConfig(t *testi
 	if err := h.sendHostBundle("waf_config", &agentv1.ServerMessage{Kind: &agentv1.ServerMessage_Bundle{Bundle: &agentv1.BundleUpdate{CommandId: "config-1", Generation: 7}}}); err != nil {
 		t.Fatal(err)
 	}
-	s := &Server{streams: map[string]*streamHandle{"credential": h}}
+	s := &Server{streams: map[string]*streamHandle{}}
+	s.registerStream(h)
 	if len(s.AgentBundleStatus("waf-agent", "other")) != 0 {
 		t.Fatal("cross tenant status exposed")
 	}
@@ -64,7 +65,7 @@ func TestWAFBundleStatusIsTenantScopedAndManagementAckCannotApplyConfig(t *testi
 	if s.AgentBundleStatus("waf-agent", "project")["waf_config"].AppliedGeneration != 7 {
 		t.Fatal("matching WAF ACK not recorded")
 	}
-	delete(s.streams, "credential")
+	s.unregisterStream(h)
 	if len(s.AgentBundleStatus("waf-agent", "project")) != 0 {
 		t.Fatal("disconnected evidence retained as current")
 	}

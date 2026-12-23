@@ -96,10 +96,7 @@ func TestBundleForAgentReducesLegacySettings(t *testing.T) {
 // An agent that still lists the legacy "crs" component in its component status
 // (a v1 agent) does not make the component appear.
 func TestAgentComponentStatusDropsTheRuleSet(t *testing.T) {
-	s := &Server{
-		streams:         make(map[string]*streamHandle),
-		agentCompStatus: make(map[string]map[string]AgentComponentInfo),
-	}
+	s := &Server{streams: make(map[string]*streamHandle)}
 	h := &streamHandle{credentialID: "cred-1", projectID: "p1", agentName: "a"}
 	s.registerStream(h)
 	s.setAgentComponentStatus(h, map[string]AgentComponentInfo{"crs": {Exists: true}, "ja4": {Exists: true}})

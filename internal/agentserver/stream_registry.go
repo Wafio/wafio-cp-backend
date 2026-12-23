@@ -3,6 +3,8 @@ package agentserver
 import (
 	"fmt"
 	"maps"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -40,63 +42,72 @@ func (s *Server) BroadcastFetchSecurityData(components []string, force bool) int
 	return s.fanOut(handles, "fetch-security-data", func(h *streamHandle) error { return h.send(msg) })
 }
 
-// registerStream makes h the push target for its credential. A newer
-// connection with the same credential (tableflip reload, replicas sharing a
-// certificate) replaces an older one.
-func (s *Server) registerStream(h *streamHandle) {
-	s.mu.Lock()
-	s.streams[h.credentialID] = h
-	s.mu.Unlock()
+// pushKey names the agent a stream speaks for among those of its credential: by what it calls
+// itself and the address it comes from, and by kind, so that the WAF agent and the host agent of
+// one machine do not replace each other.
+func (h *streamHandle) pushKey() string {
+	return strings.Join([]string{h.credentialID, strconv.FormatBool(isHostAgentKind(h.agentKind)), h.hostname, h.agentName, h.peerIP}, "\x00")
 }
 
-// unregisterStream removes h and its cached component status, but only while
-// h still owns the credential's slot: an older connection closing after a
-// newer one registered must not unhook the newer one.
-//
-// Lock order agentCompMu -> mu, as in GetAgentComponentStatusPerAgent.
+// registerStream makes h the push target for its agent. A newer connection of the same agent
+// (tableflip reload) replaces the older one; other agents on the same credential keep theirs.
+func (s *Server) registerStream(h *streamHandle) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := h.pushKey()
+	if older := s.streams[key]; older != nil {
+		h.older, older.newer = older, h
+		h.components = older.components // shown until h reports its own
+	}
+	s.streams[key] = h
+}
+
+// unregisterStream takes h out of its agent's streams. An older connection that closes after a
+// newer one registered does not unhook the newer one, and when the newest closes first the one
+// before it is the push target again.
 func (s *Server) unregisterStream(h *streamHandle) {
 	// An ack can no longer come from this stream, so its installs need not wait out their timeout.
 	s.dropCertInstallsOf(h)
-	s.agentCompMu.Lock()
-	defer s.agentCompMu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.streams[h.credentialID] != h {
-		return
+	if h.older != nil {
+		h.older.newer = h.newer
 	}
-	delete(s.streams, h.credentialID)
-	delete(s.agentCompStatus, h.credentialID)
+	switch key := h.pushKey(); {
+	case h.newer != nil:
+		h.newer.older = h.older
+	case s.streams[key] != h: // not registered
+	case h.older != nil:
+		s.streams[key] = h.older
+	default:
+		delete(s.streams, key)
+	}
+	h.older, h.newer = nil, nil
 }
 
-// setAgentComponentStatus caches a component-status report from h. A report
-// from a connection that no longer owns the credential is dropped so it
-// cannot overwrite the current connection's report. It says whether the
-// cached report changed.
+// setAgentComponentStatus keeps a component-status report with the stream that sent it; the views
+// read the newest stream of each agent. It says whether the stream's report changed.
 func (s *Server) setAgentComponentStatus(h *streamHandle, status map[string]AgentComponentInfo) bool {
-	s.agentCompMu.Lock()
-	defer s.agentCompMu.Unlock()
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if s.streams[h.credentialID] != h {
-		return false
-	}
 	// A v1 agent still lists the "crs" component (the rule set it downloaded);
 	// no component of that name is shown.
 	delete(status, "crs")
-	old, held := s.agentCompStatus[h.credentialID]
-	s.agentCompStatus[h.credentialID] = status
-	return !held || !maps.Equal(old, status)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	changed := h.components == nil || !maps.Equal(h.components, status)
+	h.components = status
+	return changed
 }
 
 // GetAgentComponentStatus returns a merged map of component info across all
 // connected agents.  For each component, the entry from the most-recently
 // connected agent that has it installed wins.
 func (s *Server) GetAgentComponentStatus() map[string]AgentComponentInfo {
-	s.agentCompMu.RLock()
-	defer s.agentCompMu.RUnlock()
+	handles := s.oldestFirst(func(*streamHandle) bool { return true })
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	merged := make(map[string]AgentComponentInfo)
-	for _, status := range s.agentCompStatus {
-		for comp, info := range status {
+	for _, h := range handles {
+		for comp, info := range h.components {
 			if info.Exists {
 				merged[comp] = info
 			}
@@ -116,20 +127,19 @@ type AgentComponentReport struct {
 }
 
 // GetAgentComponentStatusPerAgent returns per-agent component status reports
-// for all currently connected agents.
+// for all currently connected agents, the newest connection first: where replicas
+// share an agent row, the first report of that row is the one shown.
 func (s *Server) GetAgentComponentStatusPerAgent() []AgentComponentReport {
-	s.agentCompMu.RLock()
-	defer s.agentCompMu.RUnlock()
+	handles := s.oldestFirst(func(h *streamHandle) bool { return h.agentID != "" })
+	slices.Reverse(handles)
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	reports := make([]AgentComponentReport, 0, len(s.agentCompStatus))
-	for credID, comps := range s.agentCompStatus {
-		h, ok := s.streams[credID]
-		if !ok || h.agentID == "" {
-			continue
+	reports := make([]AgentComponentReport, 0, len(handles))
+	for _, h := range handles {
+		if h.components != nil {
+			reports = append(reports, AgentComponentReport{AgentID: h.agentID, ProjectID: h.projectID, AgentName: h.agentName, CredentialID: h.credentialID, AgentKind: h.agentKind, Components: h.components})
 		}
-		reports = append(reports, AgentComponentReport{AgentID: h.agentID, ProjectID: h.projectID, AgentName: h.agentName, CredentialID: credID, AgentKind: h.agentKind, Components: comps})
 	}
 
 	return reports

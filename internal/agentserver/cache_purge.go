@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
@@ -100,39 +101,59 @@ func (s *Server) purgeRetryAfter() time.Duration {
 	return purgeBusyRetry
 }
 
-// DeliverCachePurges sends the purges that wait for an app to the stream of the agent that serves
-// it, if that agent is connected and applies the cache. A purge for an agent that is not connected
-// stays pending and goes out when it connects.
+// DeliverCachePurges sends the purges that wait for an app to the streams of the agents that serve
+// it, if they are connected and apply the cache. A purge for an agent that is not connected stays
+// pending and goes out when it connects.
 func (s *Server) DeliverCachePurges(projectID, appID string) {
 	defer recoverPanic("deliver-cache-purges")
 	if s == nil || projectID == "" || appID == "" {
 		return
 	}
+	// The reads go one at a time; the sends of each stream go on their own, so that a stuck one
+	// holds up no other.
+	var sends sync.WaitGroup
+	defer sends.Wait()
 	for _, h := range s.streamsWhere(func(h *streamHandle) bool { return h.projectID == projectID && h.mayReceivePurges() }) {
-		s.sendPendingPurges(h, appID)
+		if claimed := s.claimPendingPurges(h, appID); len(claimed) > 0 {
+			sends.Go(func() { s.sendPurges(h, claimed) })
+		}
 	}
 }
 
 // sendPendingPurges sends the pending purges of the stream's agent: those of one app, or of every
 // app it serves when appID is "".
 func (s *Server) sendPendingPurges(h *streamHandle, appID string) {
+	s.sendPurges(h, s.claimPendingPurges(h, appID))
+}
+
+func (s *Server) sendPurges(h *streamHandle, purges []repository.CachePurge) {
+	defer recoverPanic("send-pending-purges")
+	for _, p := range purges {
+		s.sendPurge(h, p)
+	}
+}
+
+// claimPendingPurges reads the pending purges and returns those now claimed for h.
+func (s *Server) claimPendingPurges(h *streamHandle, appID string) []repository.CachePurge {
 	defer recoverPanic("send-pending-purges")
 	store := s.edgeStore()
 	if store == nil || !h.mayReceivePurges() {
-		return
+		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	purges, err := store.PendingCachePurges(ctx, h.projectID, h.agentID, appID)
 	cancel()
 	if err != nil {
 		log.Printf("[agentserver] pending cache purges not read agent=%s: %v", h.agentID, err)
-		return
+		return nil
 	}
+	claimed := purges[:0]
 	for _, p := range purges {
 		if h.claimPurge(p) {
-			s.sendPurge(h, p)
+			claimed = append(claimed, p)
 		}
 	}
+	return claimed
 }
 
 // sendPurge sends one claimed purge. A send that fails gives the claim back; the row stays pending.

@@ -135,7 +135,7 @@ type Server struct {
 	// only used for monitoring; future PRs can add command push.
 	// Pushes copy handles under mu and send after releasing it.
 	mu      sync.RWMutex
-	streams map[string]*streamHandle // key: credential_id
+	streams map[string]*streamHandle // newest stream of each agent, key: streamHandle.pushKey
 	// pushSendTimeout bounds one pushed Send; 0 means defaultPushSendTimeout.
 	pushSendTimeout time.Duration
 	// pushFailed counts pushed Sends that failed or missed their deadline;
@@ -169,11 +169,6 @@ type Server struct {
 	// Repo.EBPF.GetAgentHostID (tests only).
 	hostRevokedLookup func(ctx context.Context, projectID, hostID string) (bool, error)
 	agentHostLookup   func(agentID string) string
-
-	// agentCompStatus caches the last component-status report received from
-	// each connected agent (keyed by credentialID).
-	agentCompMu     sync.RWMutex
-	agentCompStatus map[string]map[string]AgentComponentInfo // credentialID → component → info
 
 	// Lookup caches for live-decision enrichment + persistence.
 	// listenCache maps project_id → (host:port → app_id) so we can resolve
@@ -253,6 +248,10 @@ type streamHandle struct {
 	bound   bool
 	// peerIP is the address of the agent as the transport saw it, for audit rows.
 	peerIP string
+	// older and newer link the open streams of one agent, and components is the last component
+	// status this stream reported; all three under Server.mu.
+	older, newer *streamHandle
+	components   map[string]AgentComponentInfo
 	// The worker that delivers keys on this stream is started by the first request and ended with the
 	// stream (certificate_install.go). queued counts the requests that wait or are being served.
 	workerMu        sync.Mutex
@@ -290,15 +289,14 @@ type streamHandle struct {
 
 func NewServer(repo *repository.Repository, loader BundleLoader, broker *DecisionBroker) *Server {
 	s := &Server{
-		Repo:            repo,
-		BundleLoader:    loader,
-		Broker:          broker,
-		BlockWindow:     NewBlockWindowStore(),
-		writer:          newDecisionWriterFor(repo),
-		streams:         make(map[string]*streamHandle),
-		listenCache:     make(map[string]listenCacheEntry),
-		agentIDCache:    make(map[string]string),
-		agentCompStatus: make(map[string]map[string]AgentComponentInfo),
+		Repo:         repo,
+		BundleLoader: loader,
+		Broker:       broker,
+		BlockWindow:  NewBlockWindowStore(),
+		writer:       newDecisionWriterFor(repo),
+		streams:      make(map[string]*streamHandle),
+		listenCache:  make(map[string]listenCacheEntry),
+		agentIDCache: make(map[string]string),
 	}
 	if s.writer != nil {
 		s.writer.onGoneAgent = s.ForgetAgent
