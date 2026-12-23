@@ -589,6 +589,84 @@ func TestIngestRejectedTraceBatchDoesNotUseTheWindow(t *testing.T) {
 	}
 }
 
+// An update admitted before the refused batch with its event is sent again would find no event,
+// so it waits. Only that one: refusals of other events hold nothing back.
+func TestOutcomeUpdatesWaitForTheirRefusedEvent(t *testing.T) {
+	c, clock := newRepeatTestCap()
+	store := &fakeTelemetryStore{projectID: "p-cap", hostID: "h"}
+	svc := &HostTelemetryIngest{Telemetry: store, Hosts: fakeHeartbeats{}, Rules: &fakeRules{}, Incidents: &fakeIncidents{}, repeats: c}
+	full := false
+	svc.traceAdmission = func(context.Context, string, []domain.TraceEventRow) error {
+		if full {
+			return errors.New("queue full")
+		}
+		return nil
+	}
+	event := func(id string, update bool) TraceEventPayload {
+		outcome := "requested"
+		if update {
+			outcome = "accepted"
+		}
+		return TraceEventPayload{Timestamp: clock.t.Format(time.RFC3339Nano), EventID: id, EventName: "kill",
+			Category: "process", Severity: 4, SeverityName: "critical", OutcomeUpdate: update, SignalOutcome: outcome}
+	}
+	send := func(agentID, batchID string, events ...TraceEventPayload) error {
+		return svc.IngestDecoded(context.Background(), "p-cap", agentID, "", &HostTelemetryPayload{BatchID: batchID, TraceEvents: events})
+	}
+	refuse := func(batchID string, events ...TraceEventPayload) {
+		t.Helper()
+		full = true
+		if send("a", batchID, events...) == nil {
+			t.Fatal("a refused batch reported success")
+		}
+		full = false
+	}
+	accept := func(agentID, batchID string, events ...TraceEventPayload) {
+		t.Helper()
+		if err := send(agentID, batchID, events...); err != nil {
+			t.Fatalf("batch %s of %s: %v", batchID, agentID, err)
+		}
+	}
+	waits := func(batchID string, events ...TraceEventPayload) {
+		t.Helper()
+		if err := send("a", batchID, events...); !errors.Is(err, errBehindRefusal) {
+			t.Fatalf("batch %s: %v, want it held", batchID, err)
+		}
+	}
+
+	// A host that has one batch refused after another, and a small batch with an update among them.
+	accept("a", "batch-1", event("stored", false))
+	for i := range 8 {
+		refuse("noise-"+strconv.Itoa(i), event("noise-"+strconv.Itoa(i), false))
+		accept("a", "update-"+strconv.Itoa(i), event("stored", true))
+	}
+
+	refuse("batch-2", event("one", false))
+	waits("batch-3", event("one", true))
+	accept("b", "batch-3", event("one", true))  // another agent
+	accept("a", "", event("one", true))         // never sent again
+	accept("a", "batch-4", event("two", true))  // another event
+	accept("a", "batch-2", event("one", false)) // the refused batch
+	accept("a", "batch-3", event("one", true))
+
+	refuse("batch-5", event("five", false))
+	accept("a", "batch-6", event("five", false), event("five", true)) // carries the event
+
+	refuse("batch-6b", event("six", false), event("other", false))
+	waits("batch-6c", event("other", false), event("other", true), event("six", true)) // carries one of two
+
+	remembered := svc.refused.Len()
+	refuse("batch-long", event(strings.Repeat("x", refusedEventIDMax+1), false))
+	if got := svc.refused.Len(); got != remembered {
+		t.Fatalf("%d refused events remembered, want %d: an id over the limit was kept", got, remembered)
+	}
+
+	refuse("batch-7", event("seven", false))
+	waits("batch-8", event("seven", true))
+	svc.refused.Update("a\x00seven", func(at *time.Time, _ bool) { *at = at.Add(-refusalHold) })
+	accept("a", "batch-8", event("seven", true))
+}
+
 type countingIncidents struct{ counts []int64 }
 
 func (c *countingIncidents) Upsert(_ context.Context, _ domain.HostIncident, count int64) error {

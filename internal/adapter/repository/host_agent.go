@@ -37,7 +37,11 @@ type EBPFRepo struct {
 }
 
 // SetHostEventStore attaches a HostEventStore for TimescaleDB-backed host telemetry.
-func (r *EBPFRepo) SetHostEventStore(s *HostEventStore) { r.store = s }
+func (r *EBPFRepo) SetHostEventStore(s *HostEventStore) {
+	r.store = s
+	// The store shares its write queues between accounts.
+	s.ownerOf = func(agentID string) string { return r.agentTenant(context.Background(), agentID).owner }
+}
 
 // EBPFAgent is defined in domain; the alias keeps this package's API.
 type EBPFAgent = domain.EBPFAgent
@@ -227,18 +231,6 @@ func (r *EBPFRepo) UpsertUnattachedAgent(ctx context.Context, projectID, name, k
 		return id, nil
 	}
 	return "", err
-}
-
-// UpdateAgentCallbackURL is a no-op retained for backward compatibility.
-// The callback_url column was dropped in migration 000031; agents now communicate
-// via the bidirectional gRPC stream instead of the old HTTP callback model.
-func (r *EBPFRepo) UpdateAgentCallbackURL(ctx context.Context, projectID, agentID, callbackURL string) error {
-	// Only update last_seen; callback_url column no longer exists.
-	// Scoped by project_id as the mandatory second isolation layer.
-	_, err := r.pool.Exec(ctx,
-		`UPDATE agents SET last_seen = NOW() WHERE deleted_at IS NULL AND id = $1 AND project_id = $2`,
-		agentID, projectID)
-	return err
 }
 
 // GetAgentByID returns a single agent by id including its last_seen timestamp.

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"sync"
 	"time"
 
@@ -28,6 +29,24 @@ func (s *Server) Stream(stream agentv1.AgentControl_StreamServer) error {
 	// interceptor's lookup and the tracking would otherwise be missed.
 	live, untrack := s.trackLive(credID, projectID)
 	defer untrack()
+	opened := time.Now()
+	leave, ok := s.admit(credID, "credential="+credID, maxStreamsPerCredential, maxConnectsPerCredentialInMinute, opened)
+	if !ok {
+		return status.Error(codes.ResourceExhausted, "too many streams for this credential")
+	}
+	defer leave()
+	accepted := false
+	defer func() {
+		if !accepted {
+			s.uncount(credID, opened)
+		}
+	}()
+	address := addressStreamKey(ctx, credID)
+	leaveAddress, ok := s.admit(address, "credential="+credID+" address="+peerIP(ctx), maxStreamsPerCredential, maxConnectsPerCredentialInMinute, opened)
+	if !ok {
+		return status.Error(codes.ResourceExhausted, "too many refused streams from this address")
+	}
+	defer leaveAddress()
 	fp, _ := ctx.Value(ctxKeyFingerprint).(string)
 	if !s.credentialStillValid(ctx, fp, credID, projectID) {
 		return errCredentialRevoked
@@ -39,10 +58,18 @@ func (s *Server) Stream(stream agentv1.AgentControl_StreamServer) error {
 	if err != nil {
 		return err
 	}
+	who := fmt.Sprintf("credential=%s name=%.100q host=%.100q", credID, hello.GetAgentName(), hello.GetHostname())
+	leaveAgent, ok := s.admit(agentStreamKey(ctx, credID, hello), who, maxStreamsPerAgent, maxConnectsPerAgentMinute, time.Now())
+	if !ok {
+		return status.Error(codes.ResourceExhausted, "too many streams for this agent")
+	}
+	defer leaveAgent()
 	id, err := s.admitHello(ctx, live, rx, hello, fp, projectID, credID)
 	if err != nil {
 		return err
 	}
+	accepted = true
+	s.uncount(address, opened)
 
 	// The agent's id as the dashboard and the API show it (agents.id), not the credential's. A WAF
 	// agent's row is resolved from its name; a host agent's was resolved by the Hello validation.
@@ -94,13 +121,32 @@ func (s *Server) Stream(stream agentv1.AgentControl_StreamServer) error {
 	// Touch agents.last_seen (and hosts.last_seen when bound to a host) on
 	// connect so the dashboard flips ONLINE immediately, on every heartbeat,
 	// and while the stream waits for the receive budget.
-	touchLive := func() {
-		s.touchStreamLiveness(projectID, id.ebpfAgentID, hello.GetAgentName(), id.hostID)
+	every := s.heartbeatInterval
+	if every <= 0 {
+		every = heartbeatMinInterval
 	}
-	touchLive()
-	rx.onStall = touchLive
+	revoked := func() bool { return live.isRevoked() || live.hostRevokedNow() }
+	touchLive := func() {
+		s.touchStreamLiveness(projectID, id.ebpfAgentID, hello.GetAgentName())
+		s.noteHostTouch(projectID, id.hostID, every, revoked)
+	}
+	// Heartbeats and liveness are written once per interval for one agent, however many streams.
+	agent := id.ebpfAgentID
+	if agent == "" {
+		agent = projectID + "\x00" + strings.TrimSpace(hello.GetAgentName())
+	}
+	// A key of its own, so that the touch on connect does not delay the first heartbeat.
+	touch := func() {
+		s.heartbeats.note("touch\x00"+agent, every, nil, nil, func([]byte, *agentv1.Heartbeat) {
+			if !revoked() {
+				touchLive()
+			}
+		})
+	}
+	touch()
+	rx.onStall = touch
 
-	sess := &streamSession{s: s, ctx: ctx, rx: rx, h: handle, touchLive: touchLive}
+	sess := &streamSession{s: s, ctx: ctx, rx: rx, h: handle, live: live, touchLive: touchLive, agentKey: agent, beatEvery: every}
 	return sess.receive()
 }
 
@@ -265,9 +311,14 @@ type streamSession struct {
 	rx        *streamReceiver
 	h         *streamHandle
 	touchLive func()
+	live      *liveStream
+	agentKey  string        // one per agent, whatever its streams
+	beatEvery time.Duration // shortest time between two writes of agentKey
 
-	lastBundleSource string
+	lastBundleSource string // used by the agent's heartbeat writer only
 	badPayloadLogged bool
+	hostInfoIgnored  bool // logged once per stream
+	statusIgnored    bool // likewise
 }
 
 // receive handles the messages of the agent. It stops on EOF, context cancellation or revocation.
@@ -279,7 +330,7 @@ func (ss *streamSession) receive() error {
 			return ss.recvError(err)
 		}
 		if hb := msg.GetHeartbeat(); hb != nil {
-			ss.onHeartbeat(hb)
+			ss.noteHeartbeat(hb)
 			continue
 		}
 		if dec := msg.GetDecision(); dec != nil {
@@ -324,35 +375,6 @@ func (ss *streamSession) recvError(err error) error {
 	return err
 }
 
-func (ss *streamSession) onHeartbeat(hb *agentv1.Heartbeat) {
-	h := ss.h
-	// Heartbeats keep agents.last_seen (and hosts.last_seen) fresh
-	// so the dashboard online indicator stays green.
-	ss.touchLive()
-	// When the agent includes a HostInfo snapshot, persist it so
-	// the dashboard's Host Info tab stays current.
-	if len(hb.GetHostInfoJson()) > 0 {
-		ss.s.storeAgentHostInfo(h.projectID, h.agentName, h.agentKind, hb.GetHostInfoJson())
-	}
-	// WAF agents report inspection-health counters (panics, partial
-	// coverage, parse budget) for the WAF Agents page.
-	if h.ebpfAgentID != "" {
-		return
-	}
-	if _, ok := wafHealthFromHeartbeat(hb); ok {
-		go ss.s.storeWAFHealth(h.projectID, h.agentName, hb)
-	}
-	// Bundle provenance is stored with the health counters
-	// (migration 000099) and logged when it changes. Only the
-	// sanitized value is logged: the raw field is agent-sent text
-	// of any length and content.
-	if src := bundleSource(hb.BundleSource); src != nil && *src != ss.lastBundleSource {
-		ss.lastBundleSource = *src
-		log.Printf("[agentserver] agent bundle source=%q generation=%d project=%s name=%q",
-			ss.lastBundleSource, hb.GetBundleGeneration(), h.projectID, h.agentName)
-	}
-}
-
 func (ss *streamSession) onDecision(dec *agentv1.WAFDecisionEvent) {
 	h := ss.h
 	ss.s.enrichDecision(h.projectID, dec)
@@ -387,14 +409,34 @@ func (ss *streamSession) onAck(ack *agentv1.CommandAck) error {
 	if ack.GetCommandId() == "secdata:status" {
 		payload := ack.GetError() // Error field carries the JSON payload (same pattern as eBPF telemetry)
 		if payload != "" {
-			var components map[string]AgentComponentInfo
-			if jsonErr := json.Unmarshal([]byte(payload), &components); jsonErr == nil {
-				ss.s.setAgentComponentStatus(h, components)
-				log.Printf("[agentserver] agent %q reported component status: %v", h.agentName, components)
-			}
+			ss.noteComponentStatus(payload)
 		}
 	}
 	return nil
+}
+
+// Bounds of a component-status report, which is held while the agent is connected: agents list
+// about ten components.
+const (
+	maxComponentStatusBytes = 64 << 10
+	maxStatusComponents     = 64
+)
+
+func (ss *streamSession) noteComponentStatus(payload string) {
+	var components map[string]AgentComponentInfo
+	if len(payload) <= maxComponentStatusBytes && json.Unmarshal([]byte(payload), &components) != nil {
+		return
+	}
+	if len(payload) > maxComponentStatusBytes || len(components) > maxStatusComponents {
+		if !ss.statusIgnored {
+			ss.statusIgnored = true
+			log.Printf("[agentserver] component status of %d bytes ignored agent=%q", len(payload), ss.h.agentName)
+		}
+		return
+	}
+	if ss.s.setAgentComponentStatus(ss.h, components) {
+		log.Printf("[agentserver] agent %q reported the status of %d components", ss.h.agentName, len(components))
+	}
 }
 
 // ingestTelemetryAck stores the telemetry batch an ack carries. An error ends the stream: the

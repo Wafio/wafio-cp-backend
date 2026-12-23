@@ -3,12 +3,15 @@ package agentserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"math"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 	"github.com/wafio/wafio-cp-backend/internal/engine"
+	agentv1 "github.com/wafio/wafio-cp-backend/shared/agentpb"
 )
 
 // ForgetAgent drops every cached (project, name) → agentID entry pointing at
@@ -28,10 +31,10 @@ func (s *Server) ForgetAgent(agentID string) {
 	s.agentIDMu.Unlock()
 }
 
-// touchAgentLastSeen runs a non-blocking UPDATE on agents.last_seen for the
-// (project_id, agent_name) pair. Called on connect and every heartbeat so
-// the dashboard ONLINE indicator stays accurate when only the gRPC stream
-// is active (no HTTP bundle pull).
+// touchAgentLastSeen updates agents.last_seen for the (project_id,
+// agent_name) pair. Called on connect and on heartbeats so the dashboard
+// ONLINE indicator stays accurate when only the gRPC stream is active (no
+// HTTP bundle pull).
 func (s *Server) touchAgentLastSeen(projectID, agentName string) {
 	if s == nil || s.Repo == nil || s.Repo.EBPF == nil {
 		return
@@ -39,47 +42,50 @@ func (s *Server) touchAgentLastSeen(projectID, agentName string) {
 	if projectID == "" || agentName == "" {
 		return
 	}
-	go func(pid, name string) {
-		defer recoverPanic("touch-last-seen")
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		if err := s.Repo.EBPF.TouchAgentLastSeenByName(ctx, pid, name); err != nil {
-			log.Printf("[agentserver] touch last_seen failed project=%s name=%q: %v", pid, name, err)
-		}
-	}(projectID, agentName)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := s.Repo.EBPF.TouchAgentLastSeenByName(ctx, projectID, agentName); err != nil {
+		log.Printf("[agentserver] touch last_seen failed project=%s name=%q: %v", projectID, agentName, err)
+	}
 }
 
 // touchStreamLiveness marks a connected agent as seen: agents.last_seen by
-// id for host agents (by project and name for WAF agents), and
-// hosts.last_seen when the stream is bound to a host. Runs non-blocking.
-func (s *Server) touchStreamLiveness(projectID, ebpfAgentID, agentName, hostID string) {
+// id for host agents (by project and name for WAF agents). Synchronous.
+func (s *Server) touchStreamLiveness(projectID, ebpfAgentID, agentName string) {
+	defer recoverPanic("touch-last-seen")
 	if s == nil || s.Repo == nil {
 		return
 	}
 	if ebpfAgentID == "" {
 		s.touchAgentLastSeen(projectID, agentName)
 	} else if s.Repo.EBPF != nil {
-		go func() {
-			defer recoverPanic("touch-last-seen")
-			tCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			defer cancel()
-			_ = s.Repo.EBPF.TouchAgentLastSeen(tCtx, projectID, ebpfAgentID)
-		}()
-	}
-	if hostID != "" && s.Repo.Host != nil {
-		go func() {
-			defer recoverPanic("touch-host-heartbeat")
-			tCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			defer cancel()
-			_ = s.Repo.Host.TouchHeartbeat(tCtx, projectID, hostID)
-		}()
+		tCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = s.Repo.EBPF.TouchAgentLastSeen(tCtx, projectID, ebpfAgentID)
 	}
 }
 
+// noteHostTouch marks the host a stream is bound to as seen, unless revoked says no by then. The
+// agents of a host share one write: each writing for itself, they queued on the host's row.
+func (s *Server) noteHostTouch(projectID, hostID string, every time.Duration, revoked func() bool) {
+	if hostID == "" || s.Repo == nil || s.Repo.Host == nil {
+		return
+	}
+	s.heartbeats.note("host\x00"+hostID, every, nil, nil, func([]byte, *agentv1.Heartbeat) {
+		if revoked() {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = s.Repo.Host.TouchHeartbeat(ctx, projectID, hostID)
+	})
+}
+
 // storeAgentHostInfo decodes a JSON HostInfo blob sent in a Heartbeat and
-// persists it via UpdateAgentHostInfo. Runs non-blocking. Called at most
-// once per 5 minutes (rate controlled by the agent).
+// persists it via UpdateAgentHostInfo. Synchronous; the heartbeat goroutine
+// of the stream calls it.
 func (s *Server) storeAgentHostInfo(projectID, agentName, kind string, hostInfoJSON []byte) {
+	defer recoverPanic("store-host-info")
 	if s == nil || s.Repo == nil || s.Repo.EBPF == nil || len(hostInfoJSON) == 0 {
 		return
 	}
@@ -90,52 +96,49 @@ func (s *Server) storeAgentHostInfo(projectID, agentName, kind string, hostInfoJ
 	if kind == "" {
 		kind = "waf"
 	}
-	go func(id string, raw []byte) {
-		defer recoverPanic("store-host-info")
-		var hi struct {
-			Hostname     string `json:"hostname"`
-			OS           string `json:"os"`
-			OSVersion    string `json:"os_version"`
-			KernelRel    string `json:"kernel_release"`
-			Arch         string `json:"arch"`
-			CPUCount     int    `json:"cpu_count"`
-			MemoryTotal  uint64 `json:"memory_total_bytes"`
-			VirtType     string `json:"virt_type"`
-			AgentVersion string `json:"agent_version"`
-			BootTime     int64  `json:"boot_time"`
+	var hi struct {
+		Hostname     string `json:"hostname"`
+		OS           string `json:"os"`
+		OSVersion    string `json:"os_version"`
+		KernelRel    string `json:"kernel_release"`
+		Arch         string `json:"arch"`
+		CPUCount     int    `json:"cpu_count"`
+		MemoryTotal  uint64 `json:"memory_total_bytes"`
+		VirtType     string `json:"virt_type"`
+		AgentVersion string `json:"agent_version"`
+		BootTime     int64  `json:"boot_time"`
+	}
+	if err := json.Unmarshal(hostInfoJSON, &hi); err != nil {
+		log.Printf("[agentserver] decode host_info_json: %v", err)
+		return
+	}
+	row := repository.AgentHostInfoRow{
+		Raw:         hostInfoJSON,
+		Hostname:    hi.Hostname,
+		OS:          hi.OS,
+		OSVersion:   hi.OSVersion,
+		Kernel:      hi.KernelRel,
+		Arch:        hi.Arch,
+		CPUCount:    hi.CPUCount,
+		MemoryTotal: int64(min(hi.MemoryTotal, math.MaxInt64)), //nolint:gosec // clamped to MaxInt64 by min
+		VirtType:    hi.VirtType,
+		Version:     hi.AgentVersion,
+		Kind:        kind,
+		BootUnix:    hi.BootTime,
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := s.Repo.EBPF.UpdateAgentHostInfo(ctx, projectID, agentID, row); err != nil {
+		log.Printf("[agentserver] update host_info agent=%s: %v", agentID, err)
+	}
+	// Auto-link unattached agent to host if hostname matches a registered host in the project
+	if hi.Hostname != "" && s.Repo.EBPF.GetAgentHostID(ctx, agentID) == "" {
+		if host, err := s.Repo.Host.GetByName(ctx, projectID, hi.Hostname); err == nil && host != nil {
+			_ = s.Repo.EBPF.LinkAgentToHost(ctx, projectID, agentID, host.ID)
+		} else if siblingHostID := s.Repo.EBPF.GetHostIDByHostname(ctx, projectID, hi.Hostname); siblingHostID != "" {
+			_ = s.Repo.EBPF.LinkAgentToHost(ctx, projectID, agentID, siblingHostID)
 		}
-		if err := json.Unmarshal(raw, &hi); err != nil {
-			log.Printf("[agentserver] decode host_info_json: %v", err)
-			return
-		}
-		row := repository.AgentHostInfoRow{
-			Raw:         raw,
-			Hostname:    hi.Hostname,
-			OS:          hi.OS,
-			OSVersion:   hi.OSVersion,
-			Kernel:      hi.KernelRel,
-			Arch:        hi.Arch,
-			CPUCount:    hi.CPUCount,
-			MemoryTotal: int64(min(hi.MemoryTotal, math.MaxInt64)), //nolint:gosec // clamped to MaxInt64 by min
-			VirtType:    hi.VirtType,
-			Version:     hi.AgentVersion,
-			Kind:        kind,
-			BootUnix:    hi.BootTime,
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := s.Repo.EBPF.UpdateAgentHostInfo(ctx, projectID, id, row); err != nil {
-			log.Printf("[agentserver] update host_info agent=%s: %v", id, err)
-		}
-		// Auto-link unattached agent to host if hostname matches a registered host in the project
-		if hi.Hostname != "" && s.Repo.EBPF.GetAgentHostID(ctx, id) == "" {
-			if host, err := s.Repo.Host.GetByName(ctx, projectID, hi.Hostname); err == nil && host != nil {
-				_ = s.Repo.EBPF.LinkAgentToHost(ctx, projectID, id, host.ID)
-			} else if siblingHostID := s.Repo.EBPF.GetHostIDByHostname(ctx, projectID, hi.Hostname); siblingHostID != "" {
-				_ = s.Repo.EBPF.LinkAgentToHost(ctx, projectID, id, siblingHostID)
-			}
-		}
-	}(agentID, hostInfoJSON)
+	}
 }
 
 // uuidPattern matches the canonical 8-4-4-4-12 UUID layout. Used to detect
@@ -159,6 +162,13 @@ func looksLikeUUID(s string) bool {
 	return true
 }
 
+// How long a name without an agent row is remembered, and how many such names: every decision of its
+// stream asked the database again.
+const (
+	agentIDMissTTL = time.Second
+	agentIDMissMax = 4096
+)
+
 // resolveAgentID returns the agent_id row for (project_id, agent_name) with
 // a per-process cache. Returns "" if the agent isn't registered yet.
 func (s *Server) resolveAgentID(projectID, agentName string) string {
@@ -168,13 +178,25 @@ func (s *Server) resolveAgentID(projectID, agentName string) string {
 	key := projectID + "|" + agentName
 	s.agentIDMu.RLock()
 	id, ok := s.agentIDCache[key]
+	missed := s.agentIDMissed[key]
 	s.agentIDMu.RUnlock()
 	if ok && id != "" {
 		return id
 	}
+	if time.Now().Before(missed) {
+		return ""
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	resolved, err := s.Repo.EBPF.LookupAgentIDByName(ctx, projectID, agentName)
+	if errors.Is(err, pgx.ErrNoRows) {
+		s.agentIDMu.Lock()
+		if s.agentIDMissed == nil || len(s.agentIDMissed) >= agentIDMissMax {
+			s.agentIDMissed = map[string]time.Time{}
+		}
+		s.agentIDMissed[key] = time.Now().Add(agentIDMissTTL)
+		s.agentIDMu.Unlock()
+	}
 	if err != nil || resolved == "" {
 		return ""
 	}

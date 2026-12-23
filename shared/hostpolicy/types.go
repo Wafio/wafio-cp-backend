@@ -59,13 +59,13 @@ type PortPolicyConfig struct {
 	Enabled        uint32
 	DefaultIngress uint32 // 0=allow-all, 1=deny-all
 	DefaultEgress  uint32 // 0=allow-all, 1=deny-all
-	Pad            uint32
+	Pad            uint32 // other_protocols in the map: bits 0-7 ingress, 8-15 egress; 0 allow, 1 essential, 2 deny
 }
 
 // PortPolicyAPI is the JSON-friendly representation of a port policy rule.
 type PortPolicyAPI struct {
 	Port      uint16 `json:"port"`
-	Proto     string `json:"proto"`     // "tcp", "udp", "any"
+	Proto     string `json:"proto"`     // "tcp", "udp", "any"; with port 0 a name or number (RuleProtocolNumber)
 	Direction string `json:"direction"` // "ingress", "egress", "both"
 	Action    string `json:"action"`    // "drop", "log", "allow"
 	TTLMs     int64  `json:"ttl_ms,omitempty"`
@@ -79,6 +79,10 @@ type PortPolicyConfigAPI struct {
 	Enabled        bool   `json:"enabled"`
 	DefaultIngress string `json:"default_ingress"` // "allow" or "deny"
 	DefaultEgress  string `json:"default_egress"`  // "allow" or "deny"
+	// What a default deny does with protocols other than TCP and UDP: "allow", "essential" or
+	// "deny". Absent means allow.
+	OtherProtocolsIngress string `json:"other_protocols_ingress,omitempty"`
+	OtherProtocolsEgress  string `json:"other_protocols_egress,omitempty"`
 }
 
 // EgressBlocklistEntry is the JSON-friendly representation of an egress IP block.

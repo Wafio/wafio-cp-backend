@@ -540,8 +540,9 @@ func TestStreamResendLimitAndNewBundleGeneration(t *testing.T) {
 	st.waitFor(t, func(m *agentv1.ServerMessage) bool { return m.GetBundle().GetGeneration() == 8 }, 3*time.Second)
 	sendStatus(t, st, missingStatus())
 	st.install(t, 3*time.Second)
-	if len(f.audit.of(repository.AuditAgentCertificateDelivered)) != 2 {
-		t.Fatalf("%d deliveries audited, want 2", len(f.audit.of(repository.AuditAgentCertificateDelivered)))
+	// The delivery is audited after the send, so the stream can have the message first.
+	if n := len(f.waitAudit(t, repository.AuditAgentCertificateDelivered, 2)); n != 2 {
+		t.Fatalf("%d deliveries audited, want 2", n)
 	}
 }
 

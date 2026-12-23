@@ -150,9 +150,17 @@ type Server struct {
 	// target in streams) so DisconnectCredential can end all of them.
 	liveMu sync.Mutex
 	live   map[string]map[*liveStream]struct{}
+	// connects counts the streams of each credential and agent (admit), under liveMu.
+	connects map[string]*connectWindow
+	sweepAt  int
 	// credentialRecheck is how often an open stream re-reads its credential;
 	// 0 means defaultCredentialRecheck.
 	credentialRecheck time.Duration
+	// heartbeats holds what agents' heartbeats wait to write. heartbeatInterval
+	// is the shortest time between two writes of one agent; 0 means
+	// heartbeatMinInterval.
+	heartbeats        heartbeatWrites
+	heartbeatInterval time.Duration
 	// credLookup and helloValidator replace the database lookups (tests
 	// only); nil means Repo.AgentGRPC and validateHello.
 	credLookup     func(ctx context.Context, fp string) (*repository.MTLSCredential, error)
@@ -175,6 +183,8 @@ type Server struct {
 	listenCache  map[string]listenCacheEntry
 	agentIDMu    sync.RWMutex
 	agentIDCache map[string]string // key: project_id|agent_name
+	// agentIDMissed holds until when a key is known to have no agent row.
+	agentIDMissed map[string]time.Time
 
 	// recvBudget limits the decompressed bytes each owning account's agent
 	// streams hand the control plane, and shares a process-wide total among
@@ -226,6 +236,9 @@ type streamHandle struct {
 	// features is Hello.features: capabilities the agent binary reports
 	// (script_rules, no_script_rules; see engine.AgentScriptRules).
 	features []string
+	// otherProtocols is what the stream's last host info said about the firewall feature
+	// other_protocols; nil before the first one (other_protocols.go).
+	otherProtocols atomic.Pointer[bool]
 	// correlationMu orders the correlation enforcement sends of the stream.
 	correlationMu sync.Mutex
 	// legacyLogged holds the legacy-setting rewrites already logged on this

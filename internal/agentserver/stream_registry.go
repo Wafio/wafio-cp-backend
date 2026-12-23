@@ -2,6 +2,7 @@ package agentserver
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -69,19 +70,22 @@ func (s *Server) unregisterStream(h *streamHandle) {
 
 // setAgentComponentStatus caches a component-status report from h. A report
 // from a connection that no longer owns the credential is dropped so it
-// cannot overwrite the current connection's report.
-func (s *Server) setAgentComponentStatus(h *streamHandle, status map[string]AgentComponentInfo) {
+// cannot overwrite the current connection's report. It says whether the
+// cached report changed.
+func (s *Server) setAgentComponentStatus(h *streamHandle, status map[string]AgentComponentInfo) bool {
 	s.agentCompMu.Lock()
 	defer s.agentCompMu.Unlock()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.streams[h.credentialID] != h {
-		return
+		return false
 	}
 	// A v1 agent still lists the "crs" component (the rule set it downloaded);
 	// no component of that name is shown.
 	delete(status, "crs")
+	old, held := s.agentCompStatus[h.credentialID]
 	s.agentCompStatus[h.credentialID] = status
+	return !held || !maps.Equal(old, status)
 }
 
 // GetAgentComponentStatus returns a merged map of component info across all

@@ -4043,7 +4043,7 @@ paths:
     get:
       summary: Get the latest firewall status of a host agent
       operationId: HostPolicyHandler_GetStatus
-      description: 'Returns the host agent''s last reported firewall status (the ebpf object) plus control-plane fields: agent_online (telemetry or host heartbeat within 90 seconds), agent_last_seen, agent_name, ingestion (counters since the control plane started) and bundle_status (delivery state of each policy bundle). The agent''s own keys pass through unchanged, so the schema lists only the ones the dashboard reads. Includes jail (addresses the WAF agent jailed at XDP, latest expiry first, at most 100; read-only, separate from the blocklist) and jail_count. conntrack_entries in the metrics counts entries created since the program loaded, not the table size. If the agent never reported a status the answer is {running: false, never_reported: true, agent_online, agent_id, agent_name, agent_last_seen}. Asks the agent to report live status. Agent resolution: agent_id wins over host_id; with neither, the most recently seen host agent of the project.'
+      description: 'Returns the host agent''s last reported firewall status (the ebpf object) plus control-plane fields: agent_online (telemetry or host heartbeat within 90 seconds), agent_last_seen, agent_name, ingestion (counters since the control plane started) and bundle_status (delivery state of each policy bundle). The agent''s own keys pass through unchanged, so the schema lists only the ones the dashboard reads. Includes jail (addresses the WAF agent jailed at XDP, latest expiry first, at most 100; read-only, separate from the blocklist) and jail_count. conntrack_entries in the metrics counts entries created since the program loaded, not the table size. If the agent never reported a firewall status the answer has running: false, never_reported: true and agent_id beside the control-plane fields. Asks the agent to report live status. Agent resolution: agent_id wins over host_id; with neither, the most recently seen host agent of the project.'
       tags:
         - Hosts
       parameters:
@@ -4376,8 +4376,8 @@ paths:
         CONNTRACK_REQUIRED: 'Ingress or egress Deny All, or a live 0.0.0.0/0 or ::/0 (ingress or egress) blocklist entry, requires global.enable_conntrack=true: the dataplane recognises replies through connection tracking.'
         SSH_ALLOW_REQUIRED: 'Enabled ingress Deny All requires the SSH port to stay open: for one of the SSH ports the host agent reports in host_info.ssh_ports (else 22), the first live rule in dataplane lookup order (exact protocol before any, ingress before both; for rules sharing a map slot the last written wins) must be a non-expiring ALLOW, with no expiring DROP ahead of it. Replaces INGRESS_ALLOW_REQUIRED.'
         WILDCARD_BLOCK_NEEDS_ALLOWLIST: 'A live family-wide blocklist entry (0.0.0.0/0 or ::/0 in any spelling the agent stores as /0, e.g. 0.0.0.0-255.255.255.255), or live blocks covering half of a family or more, require a lockout-escape allowlist entry (IP, CIDR or range) of the same address family: non-expiring, and either without ports or with a tcp/any port scope covering an SSH port the host agent reports (else 22, with SSH_PORT_ASSUMED). An entry scoped to other ports does not count.'
-        PORT_POLICY_INVALID: A port rule has port 0, an action other than allow, drop or log, a proto other than tcp, udp, any or empty, or a direction other than ingress, egress, both or empty. Values are case-sensitive and never mapped to DROP.
-      x-200-warnings: 'An accepted state may add a top-level warnings array of {code, message}: SSH_PORT_ASSUMED (ingress Deny All guarded on 22/tcp because the host agent reported no SSH listener), EGRESS_CONTROL_PLANE_RULE_MISSING (egress Deny All without a permanent egress ALLOW for the control-plane port over TCP), EGRESS_DNS_RULE_MISSING (without 53/udp), EGRESS_WILDCARD_BLOCK (0.0.0.0/0 or ::/0 egress blocklist entry), GEO_ALLOW_ACTIVE (geo allow mode enforced), GEO_ALLOW_NO_ESCAPE (geo allow mode enforced without a lockout-escape allowlist entry). Replies to inbound connections (SYN-ACKs to tracked SYNs included), the agent''s own control-plane connection, DHCP client requests to broadcast, ff02::1:2 or a server that answered this host, and IPv6 neighbour discovery to link-local or multicast addresses stay open in the dataplane.'
+        PORT_POLICY_INVALID: A port rule has port 0 with tcp, udp, any or no protocol, port 0 with an action other than allow, an action other than allow, drop or log, a proto other than tcp, udp, any or empty with a port, or a direction other than ingress, egress, both or empty. Values are case-sensitive and never mapped to DROP.
+      x-200-warnings: 'An accepted state may add a top-level warnings array of {code, message}: SSH_PORT_ASSUMED (ingress Deny All guarded on 22/tcp because the host agent reported no SSH listener), EGRESS_CONTROL_PLANE_RULE_MISSING (egress Deny All without a permanent egress ALLOW for the control-plane port over TCP), EGRESS_DNS_RULE_MISSING (without 53/udp), EGRESS_WILDCARD_BLOCK (0.0.0.0/0 or ::/0 egress blocklist entry), GEO_ALLOW_ACTIVE (geo allow mode enforced), GEO_ALLOW_NO_ESCAPE (geo allow mode enforced without a lockout-escape allowlist entry), OTHER_PROTOCOLS_TUNNEL (a default deny with essential or deny and no allow rule for esp, gre or ipip), OTHER_PROTOCOLS_PING (deny without an allow rule for icmp or for icmpv6; the message names the missing one), OTHER_PROTOCOLS_UNSUPPORTED (the agent gets the policy without other_protocols_* and the port 0 rules; not for an expired rule or a host that never reported). Replies to inbound connections (SYN-ACKs to tracked SYNs included), the agent''s own control-plane connection, DHCP client requests to broadcast, ff02::1:2 or a server that answered this host, and IPv6 neighbour discovery to link-local or multicast addresses stay open in the dataplane.'
   /api/projects/{id}/host/blocklist:
     get:
       operationId: HostPolicyHandler_ListBlocklist
@@ -4469,7 +4469,7 @@ paths:
         SSH_ALLOW_REQUIRED: Enabled ingress Deny All needs a permanent TCP ingress ALLOW rule for a reported sshd port (else 22).
         WILDCARD_BLOCK_NEEDS_ALLOWLIST: A live family-wide blocklist entry, or blocks covering half a family or more, need a permanent lockout-escape allowlist entry of the same family.
         EGRESS_BLOCK_TOO_BROAD: Live egress entries other than 0.0.0.0/0 and ::/0 cover half of an address family or more.
-        PORT_POLICY_INVALID: A port rule has port 0, an action other than allow, drop or log, a protocol other than tcp, udp or any, a direction other than ingress, egress or both, a negative ttl_ms or a bad expires_at. The guard checks every stored rule on every write.
+        PORT_POLICY_INVALID: A port rule has port 0 with tcp, udp, any or no protocol, port 0 with an action other than allow, an action other than allow, drop or log, a protocol other than tcp, udp or any with a port, a direction other than ingress, egress or both, a negative ttl_ms or a bad expires_at. The guard checks every stored rule on every write.
         ALLOWLIST_NESTING_TOO_DEEP: More than 4 nested allowlist entries that do not decide cover one address (the XDP walk gives up).
         BLOCKLIST_NESTING_TOO_DEEP: The same for the blocklist.
         ALLOWLIST_WILDCARD_SCOPED: Ports on 0.0.0.0/0 or ::/0.
@@ -4479,7 +4479,7 @@ paths:
         GEO_COUNTRY_INVALID: A country code is not two ASCII letters.
         GEO_ALLOW_EMPTY: Geo allow mode needs at least one allowed country.
         GEO_ALLOW_UNACKNOWLEDGED: Geo allow mode needs allow_acknowledged=true when switching to it or removing an allowed country.
-      x-200-warnings: 'An accepted state may add a top-level warnings array of {code, message}: SSH_PORT_ASSUMED (ingress Deny All guarded on 22/tcp because no sshd listener was reported), EGRESS_CONTROL_PLANE_RULE_MISSING (egress Deny All without a permanent egress ALLOW for the control-plane port), EGRESS_DNS_RULE_MISSING (without 53/udp), EGRESS_WILDCARD_BLOCK (a 0.0.0.0/0 or ::/0 egress entry), GEO_ALLOW_ACTIVE (geo allow mode enforced), GEO_ALLOW_NO_ESCAPE (geo allow mode enforced without a lockout-escape allowlist entry). Geo PUT can add GEO_ALLOW_REQUESTER_OUTSIDE and allowlist DELETE GEO_ALLOW_ALLOWLIST_REMOVED.'
+      x-200-warnings: 'An accepted state may add a top-level warnings array of {code, message}: SSH_PORT_ASSUMED (ingress Deny All guarded on 22/tcp because no sshd listener was reported), EGRESS_CONTROL_PLANE_RULE_MISSING (egress Deny All without a permanent egress ALLOW for the control-plane port), EGRESS_DNS_RULE_MISSING (without 53/udp), EGRESS_WILDCARD_BLOCK (a 0.0.0.0/0 or ::/0 egress entry), GEO_ALLOW_ACTIVE (geo allow mode enforced), GEO_ALLOW_NO_ESCAPE (geo allow mode enforced without a lockout-escape allowlist entry), OTHER_PROTOCOLS_TUNNEL (a default deny with essential or deny and no allow rule for esp, gre or ipip), OTHER_PROTOCOLS_PING (deny without an allow rule for icmp or for icmpv6; the message names the missing one), OTHER_PROTOCOLS_UNSUPPORTED (the agent gets the policy without other_protocols_* and the port 0 rules; not for an expired rule or a host that never reported). Geo PUT can add GEO_ALLOW_REQUESTER_OUTSIDE or GEO_BLOCK_REQUESTER_INSIDE and allowlist DELETE GEO_ALLOW_ALLOWLIST_REMOVED.'
       responses:
         '200':
           description: Entries stored and pushed.
@@ -4559,7 +4559,7 @@ paths:
         SSH_ALLOW_REQUIRED: Enabled ingress Deny All needs a permanent TCP ingress ALLOW rule for a reported sshd port (else 22).
         WILDCARD_BLOCK_NEEDS_ALLOWLIST: A live family-wide blocklist entry, or blocks covering half a family or more, need a permanent lockout-escape allowlist entry of the same family.
         EGRESS_BLOCK_TOO_BROAD: Live egress entries other than 0.0.0.0/0 and ::/0 cover half of an address family or more.
-        PORT_POLICY_INVALID: A port rule has port 0, an action other than allow, drop or log, a protocol other than tcp, udp or any, a direction other than ingress, egress or both, a negative ttl_ms or a bad expires_at. The guard checks every stored rule on every write.
+        PORT_POLICY_INVALID: A port rule has port 0 with tcp, udp, any or no protocol, port 0 with an action other than allow, an action other than allow, drop or log, a protocol other than tcp, udp or any with a port, a direction other than ingress, egress or both, a negative ttl_ms or a bad expires_at. The guard checks every stored rule on every write.
         INVALID_IP: An entry is not an address, a CIDR or an IPv4 range a-b.
         ALLOWLIST_NESTING_TOO_DEEP: More than 4 nested allowlist entries that do not decide cover one address (the XDP walk gives up).
         BLOCKLIST_NESTING_TOO_DEEP: The same for the blocklist.
@@ -4570,7 +4570,7 @@ paths:
         GEO_COUNTRY_INVALID: A country code is not two ASCII letters.
         GEO_ALLOW_EMPTY: Geo allow mode needs at least one allowed country.
         GEO_ALLOW_UNACKNOWLEDGED: Geo allow mode needs allow_acknowledged=true when switching to it or removing an allowed country.
-      x-200-warnings: 'An accepted state may add a top-level warnings array of {code, message}: SSH_PORT_ASSUMED (ingress Deny All guarded on 22/tcp because no sshd listener was reported), EGRESS_CONTROL_PLANE_RULE_MISSING (egress Deny All without a permanent egress ALLOW for the control-plane port), EGRESS_DNS_RULE_MISSING (without 53/udp), EGRESS_WILDCARD_BLOCK (a 0.0.0.0/0 or ::/0 egress entry), GEO_ALLOW_ACTIVE (geo allow mode enforced), GEO_ALLOW_NO_ESCAPE (geo allow mode enforced without a lockout-escape allowlist entry). Geo PUT can add GEO_ALLOW_REQUESTER_OUTSIDE and allowlist DELETE GEO_ALLOW_ALLOWLIST_REMOVED.'
+      x-200-warnings: 'An accepted state may add a top-level warnings array of {code, message}: SSH_PORT_ASSUMED (ingress Deny All guarded on 22/tcp because no sshd listener was reported), EGRESS_CONTROL_PLANE_RULE_MISSING (egress Deny All without a permanent egress ALLOW for the control-plane port), EGRESS_DNS_RULE_MISSING (without 53/udp), EGRESS_WILDCARD_BLOCK (a 0.0.0.0/0 or ::/0 egress entry), GEO_ALLOW_ACTIVE (geo allow mode enforced), GEO_ALLOW_NO_ESCAPE (geo allow mode enforced without a lockout-escape allowlist entry), OTHER_PROTOCOLS_TUNNEL (a default deny with essential or deny and no allow rule for esp, gre or ipip), OTHER_PROTOCOLS_PING (deny without an allow rule for icmp or for icmpv6; the message names the missing one), OTHER_PROTOCOLS_UNSUPPORTED (the agent gets the policy without other_protocols_* and the port 0 rules; not for an expired rule or a host that never reported). Geo PUT can add GEO_ALLOW_REQUESTER_OUTSIDE or GEO_BLOCK_REQUESTER_INSIDE and allowlist DELETE GEO_ALLOW_ALLOWLIST_REMOVED.'
       responses:
         '200':
           description: Entries removed.
@@ -4722,14 +4722,14 @@ paths:
         SSH_ALLOW_REQUIRED: Enabled ingress Deny All needs a permanent TCP ingress ALLOW rule for a reported sshd port (else 22).
         WILDCARD_BLOCK_NEEDS_ALLOWLIST: A live family-wide blocklist entry, or blocks covering half a family or more, need a permanent lockout-escape allowlist entry of the same family.
         EGRESS_BLOCK_TOO_BROAD: Live egress entries other than 0.0.0.0/0 and ::/0 cover half of an address family or more.
-        PORT_POLICY_INVALID: A port rule has port 0, an action other than allow, drop or log, a protocol other than tcp, udp or any, a direction other than ingress, egress or both, a negative ttl_ms or a bad expires_at. The guard checks every stored rule on every write.
+        PORT_POLICY_INVALID: A port rule has port 0 with tcp, udp, any or no protocol, port 0 with an action other than allow, an action other than allow, drop or log, a protocol other than tcp, udp or any with a port, a direction other than ingress, egress or both, a negative ttl_ms or a bad expires_at. The guard checks every stored rule on every write.
         ALLOWLIST_NESTING_TOO_DEEP: More than 4 nested allowlist entries that do not decide cover one address (the XDP walk gives up).
         BLOCKLIST_NESTING_TOO_DEEP: The same for the blocklist.
         GEO_MODE_INVALID: Geo mode is not block or allow.
         GEO_COUNTRY_INVALID: A country code is not two ASCII letters.
         GEO_ALLOW_EMPTY: Geo allow mode needs at least one allowed country.
         GEO_ALLOW_UNACKNOWLEDGED: Geo allow mode needs allow_acknowledged=true when switching to it or removing an allowed country.
-      x-200-warnings: 'An accepted state may add a top-level warnings array of {code, message}: SSH_PORT_ASSUMED (ingress Deny All guarded on 22/tcp because no sshd listener was reported), EGRESS_CONTROL_PLANE_RULE_MISSING (egress Deny All without a permanent egress ALLOW for the control-plane port), EGRESS_DNS_RULE_MISSING (without 53/udp), EGRESS_WILDCARD_BLOCK (a 0.0.0.0/0 or ::/0 egress entry), GEO_ALLOW_ACTIVE (geo allow mode enforced), GEO_ALLOW_NO_ESCAPE (geo allow mode enforced without a lockout-escape allowlist entry). Geo PUT can add GEO_ALLOW_REQUESTER_OUTSIDE and allowlist DELETE GEO_ALLOW_ALLOWLIST_REMOVED.'
+      x-200-warnings: 'An accepted state may add a top-level warnings array of {code, message}: SSH_PORT_ASSUMED (ingress Deny All guarded on 22/tcp because no sshd listener was reported), EGRESS_CONTROL_PLANE_RULE_MISSING (egress Deny All without a permanent egress ALLOW for the control-plane port), EGRESS_DNS_RULE_MISSING (without 53/udp), EGRESS_WILDCARD_BLOCK (a 0.0.0.0/0 or ::/0 egress entry), GEO_ALLOW_ACTIVE (geo allow mode enforced), GEO_ALLOW_NO_ESCAPE (geo allow mode enforced without a lockout-escape allowlist entry), OTHER_PROTOCOLS_TUNNEL (a default deny with essential or deny and no allow rule for esp, gre or ipip), OTHER_PROTOCOLS_PING (deny without an allow rule for icmp or for icmpv6; the message names the missing one), OTHER_PROTOCOLS_UNSUPPORTED (the agent gets the policy without other_protocols_* and the port 0 rules; not for an expired rule or a host that never reported). Geo PUT can add GEO_ALLOW_REQUESTER_OUTSIDE or GEO_BLOCK_REQUESTER_INSIDE and allowlist DELETE GEO_ALLOW_ALLOWLIST_REMOVED.'
       responses:
         '200':
           description: Entries stored and pushed.
@@ -4809,7 +4809,7 @@ paths:
         SSH_ALLOW_REQUIRED: Enabled ingress Deny All needs a permanent TCP ingress ALLOW rule for a reported sshd port (else 22).
         WILDCARD_BLOCK_NEEDS_ALLOWLIST: A live family-wide blocklist entry, or blocks covering half a family or more, need a permanent lockout-escape allowlist entry of the same family.
         EGRESS_BLOCK_TOO_BROAD: Live egress entries other than 0.0.0.0/0 and ::/0 cover half of an address family or more.
-        PORT_POLICY_INVALID: A port rule has port 0, an action other than allow, drop or log, a protocol other than tcp, udp or any, a direction other than ingress, egress or both, a negative ttl_ms or a bad expires_at. The guard checks every stored rule on every write.
+        PORT_POLICY_INVALID: A port rule has port 0 with tcp, udp, any or no protocol, port 0 with an action other than allow, an action other than allow, drop or log, a protocol other than tcp, udp or any with a port, a direction other than ingress, egress or both, a negative ttl_ms or a bad expires_at. The guard checks every stored rule on every write.
         INVALID_IP: An entry is not an address, a CIDR or an IPv4 range a-b.
         ALLOWLIST_NESTING_TOO_DEEP: More than 4 nested allowlist entries that do not decide cover one address (the XDP walk gives up).
         BLOCKLIST_NESTING_TOO_DEEP: The same for the blocklist.
@@ -4820,7 +4820,7 @@ paths:
         GEO_COUNTRY_INVALID: A country code is not two ASCII letters.
         GEO_ALLOW_EMPTY: Geo allow mode needs at least one allowed country.
         GEO_ALLOW_UNACKNOWLEDGED: Geo allow mode needs allow_acknowledged=true when switching to it or removing an allowed country.
-      x-200-warnings: 'An accepted state may add a top-level warnings array of {code, message}: SSH_PORT_ASSUMED (ingress Deny All guarded on 22/tcp because no sshd listener was reported), EGRESS_CONTROL_PLANE_RULE_MISSING (egress Deny All without a permanent egress ALLOW for the control-plane port), EGRESS_DNS_RULE_MISSING (without 53/udp), EGRESS_WILDCARD_BLOCK (a 0.0.0.0/0 or ::/0 egress entry), GEO_ALLOW_ACTIVE (geo allow mode enforced), GEO_ALLOW_NO_ESCAPE (geo allow mode enforced without a lockout-escape allowlist entry). Geo PUT can add GEO_ALLOW_REQUESTER_OUTSIDE and allowlist DELETE GEO_ALLOW_ALLOWLIST_REMOVED.'
+      x-200-warnings: 'An accepted state may add a top-level warnings array of {code, message}: SSH_PORT_ASSUMED (ingress Deny All guarded on 22/tcp because no sshd listener was reported), EGRESS_CONTROL_PLANE_RULE_MISSING (egress Deny All without a permanent egress ALLOW for the control-plane port), EGRESS_DNS_RULE_MISSING (without 53/udp), EGRESS_WILDCARD_BLOCK (a 0.0.0.0/0 or ::/0 egress entry), GEO_ALLOW_ACTIVE (geo allow mode enforced), GEO_ALLOW_NO_ESCAPE (geo allow mode enforced without a lockout-escape allowlist entry), OTHER_PROTOCOLS_TUNNEL (a default deny with essential or deny and no allow rule for esp, gre or ipip), OTHER_PROTOCOLS_PING (deny without an allow rule for icmp or for icmpv6; the message names the missing one), OTHER_PROTOCOLS_UNSUPPORTED (the agent gets the policy without other_protocols_* and the port 0 rules; not for an expired rule or a host that never reported). Geo PUT can add GEO_ALLOW_REQUESTER_OUTSIDE or GEO_BLOCK_REQUESTER_INSIDE and allowlist DELETE GEO_ALLOW_ALLOWLIST_REMOVED.'
       responses:
         '200':
           description: Entries removed.
@@ -4929,7 +4929,7 @@ paths:
     put:
       operationId: HostPolicyHandler_UpdateGeoBlocked
       summary: Change geo block list, allow list or mode
-      description: 'Merges a delta into the geo state: countries (blocked true adds, false removes), allowed_countries, and mode block or allow. Allow mode drops every public source outside the allowed countries; switching to it, or removing an allowed country while in it, needs allow_acknowledged=true and a host that reported geo_allow, and turns geo filtering on. The control plane''s GeoIP data must have ranges for the chosen countries and they must fit the geo tables. The state passes the lockout guard, is stored and pushed. The response may warn that the caller''s own address lies outside the allowed countries (GEO_ALLOW_REQUESTER_OUTSIDE). Audit firewall.geo_updated.'
+      description: 'Merges a delta into the geo state: countries (blocked true adds, false removes), allowed_countries, and mode block or allow. Allow mode drops every public source outside the allowed countries; switching to it, or removing an allowed country while in it, needs allow_acknowledged=true and a host that reported geo_allow, and turns geo filtering on. The control plane''s GeoIP data must have ranges for the chosen countries and they must fit the geo tables. The state passes the lockout guard, is stored and pushed. The response may warn that the caller''s own address lies outside the allowed countries (GEO_ALLOW_REQUESTER_OUTSIDE) or in a blocked one (GEO_BLOCK_REQUESTER_INSIDE). Audit firewall.geo_updated.'
       tags:
         - Host firewall
       x-required-project-role: member
@@ -4963,14 +4963,14 @@ paths:
         SSH_ALLOW_REQUIRED: Enabled ingress Deny All needs a permanent TCP ingress ALLOW rule for a reported sshd port (else 22).
         WILDCARD_BLOCK_NEEDS_ALLOWLIST: A live family-wide blocklist entry, or blocks covering half a family or more, need a permanent lockout-escape allowlist entry of the same family.
         EGRESS_BLOCK_TOO_BROAD: Live egress entries other than 0.0.0.0/0 and ::/0 cover half of an address family or more.
-        PORT_POLICY_INVALID: A port rule has port 0, an action other than allow, drop or log, a protocol other than tcp, udp or any, a direction other than ingress, egress or both, a negative ttl_ms or a bad expires_at. The guard checks every stored rule on every write.
+        PORT_POLICY_INVALID: A port rule has port 0 with tcp, udp, any or no protocol, port 0 with an action other than allow, an action other than allow, drop or log, a protocol other than tcp, udp or any with a port, a direction other than ingress, egress or both, a negative ttl_ms or a bad expires_at. The guard checks every stored rule on every write.
         INVALID_IP: An entry is not an address, a CIDR or an IPv4 range a-b.
         ALLOWLIST_NESTING_TOO_DEEP: More than 4 nested allowlist entries that do not decide cover one address (the XDP walk gives up).
         BLOCKLIST_NESTING_TOO_DEEP: The same for the blocklist.
         ALLOWLIST_WILDCARD_SCOPED: Ports on 0.0.0.0/0 or ::/0.
         ALLOWLIST_PORTS_TOO_MANY: More than 8 port ranges on one allowlist entry after merging.
         INVALID_PORTS: A port scope with an unknown protocol, a port outside 1-65535, a range ending before it starts, or two entries on one prefix with different ports.
-      x-200-warnings: 'An accepted state may add a top-level warnings array of {code, message}: SSH_PORT_ASSUMED (ingress Deny All guarded on 22/tcp because no sshd listener was reported), EGRESS_CONTROL_PLANE_RULE_MISSING (egress Deny All without a permanent egress ALLOW for the control-plane port), EGRESS_DNS_RULE_MISSING (without 53/udp), EGRESS_WILDCARD_BLOCK (a 0.0.0.0/0 or ::/0 egress entry), GEO_ALLOW_ACTIVE (geo allow mode enforced), GEO_ALLOW_NO_ESCAPE (geo allow mode enforced without a lockout-escape allowlist entry). Geo PUT can add GEO_ALLOW_REQUESTER_OUTSIDE and allowlist DELETE GEO_ALLOW_ALLOWLIST_REMOVED.'
+      x-200-warnings: 'An accepted state may add a top-level warnings array of {code, message}: SSH_PORT_ASSUMED (ingress Deny All guarded on 22/tcp because no sshd listener was reported), EGRESS_CONTROL_PLANE_RULE_MISSING (egress Deny All without a permanent egress ALLOW for the control-plane port), EGRESS_DNS_RULE_MISSING (without 53/udp), EGRESS_WILDCARD_BLOCK (a 0.0.0.0/0 or ::/0 egress entry), GEO_ALLOW_ACTIVE (geo allow mode enforced), GEO_ALLOW_NO_ESCAPE (geo allow mode enforced without a lockout-escape allowlist entry), OTHER_PROTOCOLS_TUNNEL (a default deny with essential or deny and no allow rule for esp, gre or ipip), OTHER_PROTOCOLS_PING (deny without an allow rule for icmp or for icmpv6; the message names the missing one), OTHER_PROTOCOLS_UNSUPPORTED (the agent gets the policy without other_protocols_* and the port 0 rules; not for an expired rule or a host that never reported). Geo PUT can add GEO_ALLOW_REQUESTER_OUTSIDE or GEO_BLOCK_REQUESTER_INSIDE and allowlist DELETE GEO_ALLOW_ALLOWLIST_REMOVED.'
       responses:
         '200':
           description: Geo state stored and pushed.
@@ -5230,6 +5230,7 @@ paths:
                   default_ingress: allow
                   default_egress: allow
                 count: 1
+                other_protocols_supported: true
         '401':
           description: Not authenticated. Missing, invalid or revoked token.
           content:
@@ -5288,7 +5289,8 @@ paths:
                   action: drop
       x-400-error-codes:
         HOST_TARGET_REQUIRED: The project has more than one host agent and the request names neither agent_id nor host_id.
-        PORT_POLICY_INVALID: A port rule has port 0, an action other than allow, drop or log, a protocol other than tcp, udp or any, a direction other than ingress, egress or both, a negative ttl_ms or a bad expires_at. The guard checks every stored rule on every write.
+        PORT_POLICY_INVALID: A port rule has port 0 with tcp, udp, any or no protocol, port 0 with an action other than allow, an action other than allow, drop or log, a protocol other than tcp, udp or any with a port, a direction other than ingress, egress or both, a negative ttl_ms or a bad expires_at. The guard checks every stored rule on every write.
+        PORT_POLICIES_FULL: The request adds rules past 4096 on the host, the most a host agent takes.
         CONNTRACK_REQUIRED: Ingress or egress Deny All, a live 0.0.0.0/0 or ::/0 blocklist or egress entry, or geo allow mode needs global.enable_conntrack=true.
         SSH_ALLOW_REQUIRED: Enabled ingress Deny All needs a permanent TCP ingress ALLOW rule for a reported sshd port (else 22).
         WILDCARD_BLOCK_NEEDS_ALLOWLIST: A live family-wide blocklist entry, or blocks covering half a family or more, need a permanent lockout-escape allowlist entry of the same family.
@@ -5303,7 +5305,7 @@ paths:
         GEO_COUNTRY_INVALID: A country code is not two ASCII letters.
         GEO_ALLOW_EMPTY: Geo allow mode needs at least one allowed country.
         GEO_ALLOW_UNACKNOWLEDGED: Geo allow mode needs allow_acknowledged=true when switching to it or removing an allowed country.
-      x-200-warnings: 'An accepted state may add a top-level warnings array of {code, message}: SSH_PORT_ASSUMED (ingress Deny All guarded on 22/tcp because no sshd listener was reported), EGRESS_CONTROL_PLANE_RULE_MISSING (egress Deny All without a permanent egress ALLOW for the control-plane port), EGRESS_DNS_RULE_MISSING (without 53/udp), EGRESS_WILDCARD_BLOCK (a 0.0.0.0/0 or ::/0 egress entry), GEO_ALLOW_ACTIVE (geo allow mode enforced), GEO_ALLOW_NO_ESCAPE (geo allow mode enforced without a lockout-escape allowlist entry). Geo PUT can add GEO_ALLOW_REQUESTER_OUTSIDE and allowlist DELETE GEO_ALLOW_ALLOWLIST_REMOVED.'
+      x-200-warnings: 'An accepted state may add a top-level warnings array of {code, message}: SSH_PORT_ASSUMED (ingress Deny All guarded on 22/tcp because no sshd listener was reported), EGRESS_CONTROL_PLANE_RULE_MISSING (egress Deny All without a permanent egress ALLOW for the control-plane port), EGRESS_DNS_RULE_MISSING (without 53/udp), EGRESS_WILDCARD_BLOCK (a 0.0.0.0/0 or ::/0 egress entry), GEO_ALLOW_ACTIVE (geo allow mode enforced), GEO_ALLOW_NO_ESCAPE (geo allow mode enforced without a lockout-escape allowlist entry), OTHER_PROTOCOLS_TUNNEL (a default deny with essential or deny and no allow rule for esp, gre or ipip), OTHER_PROTOCOLS_PING (deny without an allow rule for icmp or for icmpv6; the message names the missing one), OTHER_PROTOCOLS_UNSUPPORTED (the agent gets the policy without other_protocols_* and the port 0 rules; not for an expired rule or a host that never reported). Geo PUT can add GEO_ALLOW_REQUESTER_OUTSIDE or GEO_BLOCK_REQUESTER_INSIDE and allowlist DELETE GEO_ALLOW_ALLOWLIST_REMOVED.'
       responses:
         '200':
           description: Rules stored and pushed.
@@ -5315,7 +5317,7 @@ paths:
                 status: ok
                 count: 1
         '400':
-          description: 'Validation or lockout-guard failure; nothing is stored. Codes: HOST_TARGET_REQUIRED, PORT_POLICY_INVALID, CONNTRACK_REQUIRED, SSH_ALLOW_REQUIRED, WILDCARD_BLOCK_NEEDS_ALLOWLIST, EGRESS_BLOCK_TOO_BROAD, INVALID_IP, ALLOWLIST_NESTING_TOO_DEEP, BLOCKLIST_NESTING_TOO_DEEP, ALLOWLIST_WILDCARD_SCOPED, ALLOWLIST_PORTS_TOO_MANY, INVALID_PORTS, GEO_MODE_INVALID, GEO_COUNTRY_INVALID, GEO_ALLOW_EMPTY, GEO_ALLOW_UNACKNOWLEDGED. A body that is not a rule, a rule array or a policies wrapper, or holds no rule, answers 400 without a code.'
+          description: 'Validation or lockout-guard failure; nothing is stored. Codes: HOST_TARGET_REQUIRED, PORT_POLICY_INVALID, PORT_POLICIES_FULL, CONNTRACK_REQUIRED, SSH_ALLOW_REQUIRED, WILDCARD_BLOCK_NEEDS_ALLOWLIST, EGRESS_BLOCK_TOO_BROAD, INVALID_IP, ALLOWLIST_NESTING_TOO_DEEP, BLOCKLIST_NESTING_TOO_DEEP, ALLOWLIST_WILDCARD_SCOPED, ALLOWLIST_PORTS_TOO_MANY, INVALID_PORTS, GEO_MODE_INVALID, GEO_COUNTRY_INVALID, GEO_ALLOW_EMPTY, GEO_ALLOW_UNACKNOWLEDGED. A body that is not a rule, a rule array or a policies wrapper, or holds no rule, answers 400 without a code.'
           content:
             application/json:
               schema:
@@ -5374,18 +5376,14 @@ paths:
           description: Port to remove; used only when the body is empty.
           schema:
             type: integer
-            minimum: 1
+            minimum: 0
             maximum: 65535
         - name: proto
           in: query
           required: false
-          description: Protocol; used only when the body is empty.
+          description: Protocol, or with port 0 its name or number; used only when the body is empty.
           schema:
             type: string
-            enum:
-              - tcp
-              - udp
-              - any
         - name: direction
           in: query
           required: false
@@ -5412,7 +5410,7 @@ paths:
         SSH_ALLOW_REQUIRED: Enabled ingress Deny All needs a permanent TCP ingress ALLOW rule for a reported sshd port (else 22).
         WILDCARD_BLOCK_NEEDS_ALLOWLIST: A live family-wide blocklist entry, or blocks covering half a family or more, need a permanent lockout-escape allowlist entry of the same family.
         EGRESS_BLOCK_TOO_BROAD: Live egress entries other than 0.0.0.0/0 and ::/0 cover half of an address family or more.
-        PORT_POLICY_INVALID: A port rule has port 0, an action other than allow, drop or log, a protocol other than tcp, udp or any, a direction other than ingress, egress or both, a negative ttl_ms or a bad expires_at. The guard checks every stored rule on every write.
+        PORT_POLICY_INVALID: A port rule has port 0 with tcp, udp, any or no protocol, port 0 with an action other than allow, an action other than allow, drop or log, a protocol other than tcp, udp or any with a port, a direction other than ingress, egress or both, a negative ttl_ms or a bad expires_at. The guard checks every stored rule on every write.
         INVALID_IP: An entry is not an address, a CIDR or an IPv4 range a-b.
         ALLOWLIST_NESTING_TOO_DEEP: More than 4 nested allowlist entries that do not decide cover one address (the XDP walk gives up).
         BLOCKLIST_NESTING_TOO_DEEP: The same for the blocklist.
@@ -5423,7 +5421,7 @@ paths:
         GEO_COUNTRY_INVALID: A country code is not two ASCII letters.
         GEO_ALLOW_EMPTY: Geo allow mode needs at least one allowed country.
         GEO_ALLOW_UNACKNOWLEDGED: Geo allow mode needs allow_acknowledged=true when switching to it or removing an allowed country.
-      x-200-warnings: 'An accepted state may add a top-level warnings array of {code, message}: SSH_PORT_ASSUMED (ingress Deny All guarded on 22/tcp because no sshd listener was reported), EGRESS_CONTROL_PLANE_RULE_MISSING (egress Deny All without a permanent egress ALLOW for the control-plane port), EGRESS_DNS_RULE_MISSING (without 53/udp), EGRESS_WILDCARD_BLOCK (a 0.0.0.0/0 or ::/0 egress entry), GEO_ALLOW_ACTIVE (geo allow mode enforced), GEO_ALLOW_NO_ESCAPE (geo allow mode enforced without a lockout-escape allowlist entry). Geo PUT can add GEO_ALLOW_REQUESTER_OUTSIDE and allowlist DELETE GEO_ALLOW_ALLOWLIST_REMOVED.'
+      x-200-warnings: 'An accepted state may add a top-level warnings array of {code, message}: SSH_PORT_ASSUMED (ingress Deny All guarded on 22/tcp because no sshd listener was reported), EGRESS_CONTROL_PLANE_RULE_MISSING (egress Deny All without a permanent egress ALLOW for the control-plane port), EGRESS_DNS_RULE_MISSING (without 53/udp), EGRESS_WILDCARD_BLOCK (a 0.0.0.0/0 or ::/0 egress entry), GEO_ALLOW_ACTIVE (geo allow mode enforced), GEO_ALLOW_NO_ESCAPE (geo allow mode enforced without a lockout-escape allowlist entry), OTHER_PROTOCOLS_TUNNEL (a default deny with essential or deny and no allow rule for esp, gre or ipip), OTHER_PROTOCOLS_PING (deny without an allow rule for icmp or for icmpv6; the message names the missing one), OTHER_PROTOCOLS_UNSUPPORTED (the agent gets the policy without other_protocols_* and the port 0 rules; not for an expired rule or a host that never reported). Geo PUT can add GEO_ALLOW_REQUESTER_OUTSIDE or GEO_BLOCK_REQUESTER_INSIDE and allowlist DELETE GEO_ALLOW_ALLOWLIST_REMOVED.'
       responses:
         '200':
           description: Rule removed.
@@ -5527,7 +5525,7 @@ paths:
     put:
       operationId: HostPolicyHandler_UpdatePortPolicyConfig
       summary: Replace the port policy settings
-      description: 'Replaces the global port policy settings (enabled, default_ingress, default_egress). default_ingress or default_egress deny with enabled true is Deny All and passes the lockout guard first: connection tracking must be on and, for ingress, a permanent TCP allow rule for the SSH port must exist. Values other than deny count as allow and are stored as sent. The response echoes the stored settings. Audit firewall.port_policy_config_updated.'
+      description: 'Replaces the global port policy settings (enabled, default_ingress, default_egress). default_ingress or default_egress deny with enabled true is Deny All and passes the lockout guard first: connection tracking must be on and, for ingress, a permanent TCP allow rule for the SSH port must exist. Values other than deny count as allow and are stored as sent. other_protocols_ingress and other_protocols_egress say what Deny All does with protocols other than TCP and UDP; a body without one keeps the stored value, and allow is stored as absent. The response echoes the stored settings. Audit firewall.port_policy_config_updated.'
       tags:
         - Host firewall
       x-required-project-role: member
@@ -5547,12 +5545,13 @@ paths:
               default_ingress: deny
               default_egress: allow
       x-400-error-codes:
+        OTHER_PROTOCOLS_INVALID: other_protocols_ingress or other_protocols_egress is not allow, essential, deny or empty.
         HOST_TARGET_REQUIRED: The project has more than one host agent and the request names neither agent_id nor host_id.
         CONNTRACK_REQUIRED: Ingress or egress Deny All, a live 0.0.0.0/0 or ::/0 blocklist or egress entry, or geo allow mode needs global.enable_conntrack=true.
         SSH_ALLOW_REQUIRED: Enabled ingress Deny All needs a permanent TCP ingress ALLOW rule for a reported sshd port (else 22).
         WILDCARD_BLOCK_NEEDS_ALLOWLIST: A live family-wide blocklist entry, or blocks covering half a family or more, need a permanent lockout-escape allowlist entry of the same family.
         EGRESS_BLOCK_TOO_BROAD: Live egress entries other than 0.0.0.0/0 and ::/0 cover half of an address family or more.
-        PORT_POLICY_INVALID: A port rule has port 0, an action other than allow, drop or log, a protocol other than tcp, udp or any, a direction other than ingress, egress or both, a negative ttl_ms or a bad expires_at. The guard checks every stored rule on every write.
+        PORT_POLICY_INVALID: A port rule has port 0 with tcp, udp, any or no protocol, port 0 with an action other than allow, an action other than allow, drop or log, a protocol other than tcp, udp or any with a port, a direction other than ingress, egress or both, a negative ttl_ms or a bad expires_at. The guard checks every stored rule on every write.
         INVALID_IP: An entry is not an address, a CIDR or an IPv4 range a-b.
         ALLOWLIST_NESTING_TOO_DEEP: More than 4 nested allowlist entries that do not decide cover one address (the XDP walk gives up).
         BLOCKLIST_NESTING_TOO_DEEP: The same for the blocklist.
@@ -5563,7 +5562,7 @@ paths:
         GEO_COUNTRY_INVALID: A country code is not two ASCII letters.
         GEO_ALLOW_EMPTY: Geo allow mode needs at least one allowed country.
         GEO_ALLOW_UNACKNOWLEDGED: Geo allow mode needs allow_acknowledged=true when switching to it or removing an allowed country.
-      x-200-warnings: 'An accepted state may add a top-level warnings array of {code, message}: SSH_PORT_ASSUMED (ingress Deny All guarded on 22/tcp because no sshd listener was reported), EGRESS_CONTROL_PLANE_RULE_MISSING (egress Deny All without a permanent egress ALLOW for the control-plane port), EGRESS_DNS_RULE_MISSING (without 53/udp), EGRESS_WILDCARD_BLOCK (a 0.0.0.0/0 or ::/0 egress entry), GEO_ALLOW_ACTIVE (geo allow mode enforced), GEO_ALLOW_NO_ESCAPE (geo allow mode enforced without a lockout-escape allowlist entry). Geo PUT can add GEO_ALLOW_REQUESTER_OUTSIDE and allowlist DELETE GEO_ALLOW_ALLOWLIST_REMOVED.'
+      x-200-warnings: 'An accepted state may add a top-level warnings array of {code, message}: SSH_PORT_ASSUMED (ingress Deny All guarded on 22/tcp because no sshd listener was reported), EGRESS_CONTROL_PLANE_RULE_MISSING (egress Deny All without a permanent egress ALLOW for the control-plane port), EGRESS_DNS_RULE_MISSING (without 53/udp), EGRESS_WILDCARD_BLOCK (a 0.0.0.0/0 or ::/0 egress entry), GEO_ALLOW_ACTIVE (geo allow mode enforced), GEO_ALLOW_NO_ESCAPE (geo allow mode enforced without a lockout-escape allowlist entry), OTHER_PROTOCOLS_TUNNEL (a default deny with essential or deny and no allow rule for esp, gre or ipip), OTHER_PROTOCOLS_PING (deny without an allow rule for icmp or for icmpv6; the message names the missing one), OTHER_PROTOCOLS_UNSUPPORTED (the agent gets the policy without other_protocols_* and the port 0 rules; not for an expired rule or a host that never reported). Geo PUT can add GEO_ALLOW_REQUESTER_OUTSIDE or GEO_BLOCK_REQUESTER_INSIDE and allowlist DELETE GEO_ALLOW_ALLOWLIST_REMOVED.'
       responses:
         '200':
           description: Settings stored and pushed.
@@ -5579,7 +5578,7 @@ paths:
                   - code: SSH_PORT_ASSUMED
                     message: No sshd listener was detected on the host, so the lockout check guards 22/tcp. Make sure your management port is allowed.
         '400':
-          description: 'Validation or lockout-guard failure; nothing is stored. Codes: HOST_TARGET_REQUIRED, CONNTRACK_REQUIRED, SSH_ALLOW_REQUIRED, WILDCARD_BLOCK_NEEDS_ALLOWLIST, EGRESS_BLOCK_TOO_BROAD, PORT_POLICY_INVALID, INVALID_IP, ALLOWLIST_NESTING_TOO_DEEP, BLOCKLIST_NESTING_TOO_DEEP, ALLOWLIST_WILDCARD_SCOPED, ALLOWLIST_PORTS_TOO_MANY, INVALID_PORTS, GEO_MODE_INVALID, GEO_COUNTRY_INVALID, GEO_ALLOW_EMPTY, GEO_ALLOW_UNACKNOWLEDGED. A body that is not valid JSON answers 400 with code BAD_REQUEST.'
+          description: 'Validation or lockout-guard failure; nothing is stored. Codes: HOST_TARGET_REQUIRED, OTHER_PROTOCOLS_INVALID, CONNTRACK_REQUIRED, SSH_ALLOW_REQUIRED, WILDCARD_BLOCK_NEEDS_ALLOWLIST, EGRESS_BLOCK_TOO_BROAD, PORT_POLICY_INVALID, INVALID_IP, ALLOWLIST_NESTING_TOO_DEEP, BLOCKLIST_NESTING_TOO_DEEP, ALLOWLIST_WILDCARD_SCOPED, ALLOWLIST_PORTS_TOO_MANY, INVALID_PORTS, GEO_MODE_INVALID, GEO_COUNTRY_INVALID, GEO_ALLOW_EMPTY, GEO_ALLOW_UNACKNOWLEDGED. A body that is not valid JSON answers 400 with code BAD_REQUEST.'
           content:
             application/json:
               schema:
@@ -5706,7 +5705,7 @@ paths:
         SSH_ALLOW_REQUIRED: Enabled ingress Deny All needs a permanent TCP ingress ALLOW rule for a reported sshd port (else 22).
         WILDCARD_BLOCK_NEEDS_ALLOWLIST: A live family-wide blocklist entry, or blocks covering half a family or more, need a permanent lockout-escape allowlist entry of the same family.
         EGRESS_BLOCK_TOO_BROAD: Live egress entries other than 0.0.0.0/0 and ::/0 cover half of an address family or more.
-        PORT_POLICY_INVALID: A port rule has port 0, an action other than allow, drop or log, a protocol other than tcp, udp or any, a direction other than ingress, egress or both, a negative ttl_ms or a bad expires_at. The guard checks every stored rule on every write.
+        PORT_POLICY_INVALID: A port rule has port 0 with tcp, udp, any or no protocol, port 0 with an action other than allow, an action other than allow, drop or log, a protocol other than tcp, udp or any with a port, a direction other than ingress, egress or both, a negative ttl_ms or a bad expires_at. The guard checks every stored rule on every write.
         ALLOWLIST_NESTING_TOO_DEEP: More than 4 nested allowlist entries that do not decide cover one address (the XDP walk gives up).
         BLOCKLIST_NESTING_TOO_DEEP: The same for the blocklist.
         ALLOWLIST_WILDCARD_SCOPED: Ports on 0.0.0.0/0 or ::/0.
@@ -5716,7 +5715,7 @@ paths:
         GEO_COUNTRY_INVALID: A country code is not two ASCII letters.
         GEO_ALLOW_EMPTY: Geo allow mode needs at least one allowed country.
         GEO_ALLOW_UNACKNOWLEDGED: Geo allow mode needs allow_acknowledged=true when switching to it or removing an allowed country.
-      x-200-warnings: 'An accepted state may add a top-level warnings array of {code, message}: SSH_PORT_ASSUMED (ingress Deny All guarded on 22/tcp because no sshd listener was reported), EGRESS_CONTROL_PLANE_RULE_MISSING (egress Deny All without a permanent egress ALLOW for the control-plane port), EGRESS_DNS_RULE_MISSING (without 53/udp), EGRESS_WILDCARD_BLOCK (a 0.0.0.0/0 or ::/0 egress entry), GEO_ALLOW_ACTIVE (geo allow mode enforced), GEO_ALLOW_NO_ESCAPE (geo allow mode enforced without a lockout-escape allowlist entry). Geo PUT can add GEO_ALLOW_REQUESTER_OUTSIDE and allowlist DELETE GEO_ALLOW_ALLOWLIST_REMOVED.'
+      x-200-warnings: 'An accepted state may add a top-level warnings array of {code, message}: SSH_PORT_ASSUMED (ingress Deny All guarded on 22/tcp because no sshd listener was reported), EGRESS_CONTROL_PLANE_RULE_MISSING (egress Deny All without a permanent egress ALLOW for the control-plane port), EGRESS_DNS_RULE_MISSING (without 53/udp), EGRESS_WILDCARD_BLOCK (a 0.0.0.0/0 or ::/0 egress entry), GEO_ALLOW_ACTIVE (geo allow mode enforced), GEO_ALLOW_NO_ESCAPE (geo allow mode enforced without a lockout-escape allowlist entry), OTHER_PROTOCOLS_TUNNEL (a default deny with essential or deny and no allow rule for esp, gre or ipip), OTHER_PROTOCOLS_PING (deny without an allow rule for icmp or for icmpv6; the message names the missing one), OTHER_PROTOCOLS_UNSUPPORTED (the agent gets the policy without other_protocols_* and the port 0 rules; not for an expired rule or a host that never reported). Geo PUT can add GEO_ALLOW_REQUESTER_OUTSIDE or GEO_BLOCK_REQUESTER_INSIDE and allowlist DELETE GEO_ALLOW_ALLOWLIST_REMOVED.'
       responses:
         '200':
           description: Entries stored and pushed.
@@ -5797,7 +5796,7 @@ paths:
         SSH_ALLOW_REQUIRED: Enabled ingress Deny All needs a permanent TCP ingress ALLOW rule for a reported sshd port (else 22).
         WILDCARD_BLOCK_NEEDS_ALLOWLIST: A live family-wide blocklist entry, or blocks covering half a family or more, need a permanent lockout-escape allowlist entry of the same family.
         EGRESS_BLOCK_TOO_BROAD: Live egress entries other than 0.0.0.0/0 and ::/0 cover half of an address family or more.
-        PORT_POLICY_INVALID: A port rule has port 0, an action other than allow, drop or log, a protocol other than tcp, udp or any, a direction other than ingress, egress or both, a negative ttl_ms or a bad expires_at. The guard checks every stored rule on every write.
+        PORT_POLICY_INVALID: A port rule has port 0 with tcp, udp, any or no protocol, port 0 with an action other than allow, an action other than allow, drop or log, a protocol other than tcp, udp or any with a port, a direction other than ingress, egress or both, a negative ttl_ms or a bad expires_at. The guard checks every stored rule on every write.
         INVALID_IP: An entry is not an address, a CIDR or an IPv4 range a-b.
         ALLOWLIST_NESTING_TOO_DEEP: More than 4 nested allowlist entries that do not decide cover one address (the XDP walk gives up).
         BLOCKLIST_NESTING_TOO_DEEP: The same for the blocklist.
@@ -5808,7 +5807,7 @@ paths:
         GEO_COUNTRY_INVALID: A country code is not two ASCII letters.
         GEO_ALLOW_EMPTY: Geo allow mode needs at least one allowed country.
         GEO_ALLOW_UNACKNOWLEDGED: Geo allow mode needs allow_acknowledged=true when switching to it or removing an allowed country.
-      x-200-warnings: 'An accepted state may add a top-level warnings array of {code, message}: SSH_PORT_ASSUMED (ingress Deny All guarded on 22/tcp because no sshd listener was reported), EGRESS_CONTROL_PLANE_RULE_MISSING (egress Deny All without a permanent egress ALLOW for the control-plane port), EGRESS_DNS_RULE_MISSING (without 53/udp), EGRESS_WILDCARD_BLOCK (a 0.0.0.0/0 or ::/0 egress entry), GEO_ALLOW_ACTIVE (geo allow mode enforced), GEO_ALLOW_NO_ESCAPE (geo allow mode enforced without a lockout-escape allowlist entry). Geo PUT can add GEO_ALLOW_REQUESTER_OUTSIDE and allowlist DELETE GEO_ALLOW_ALLOWLIST_REMOVED.'
+      x-200-warnings: 'An accepted state may add a top-level warnings array of {code, message}: SSH_PORT_ASSUMED (ingress Deny All guarded on 22/tcp because no sshd listener was reported), EGRESS_CONTROL_PLANE_RULE_MISSING (egress Deny All without a permanent egress ALLOW for the control-plane port), EGRESS_DNS_RULE_MISSING (without 53/udp), EGRESS_WILDCARD_BLOCK (a 0.0.0.0/0 or ::/0 egress entry), GEO_ALLOW_ACTIVE (geo allow mode enforced), GEO_ALLOW_NO_ESCAPE (geo allow mode enforced without a lockout-escape allowlist entry), OTHER_PROTOCOLS_TUNNEL (a default deny with essential or deny and no allow rule for esp, gre or ipip), OTHER_PROTOCOLS_PING (deny without an allow rule for icmp or for icmpv6; the message names the missing one), OTHER_PROTOCOLS_UNSUPPORTED (the agent gets the policy without other_protocols_* and the port 0 rules; not for an expired rule or a host that never reported). Geo PUT can add GEO_ALLOW_REQUESTER_OUTSIDE or GEO_BLOCK_REQUESTER_INSIDE and allowlist DELETE GEO_ALLOW_ALLOWLIST_REMOVED.'
       responses:
         '200':
           description: Entries removed.
@@ -6433,7 +6432,7 @@ paths:
     get:
       operationId: HostPolicyHandler_GetTraceStatus
       summary: Trace engine status of a host agent
-      description: Returns the trace section of the host agent's latest status snapshot with the control plane's liveness and ingestion data added. Asks a connected agent for a fresh status as a side effect (at most once per 30 seconds per agent). Answers {running:false, agent_online, never_reported:true} when the agent has never reported.
+      description: Returns the trace section of the host agent's latest status snapshot with the control plane's liveness and ingestion data added. Asks a connected agent for a fresh status as a side effect (at most once per 30 seconds per agent). Answers {running:false, agent_online, never_reported:true} when the agent has never reported. Every answer carries enforcement_coverage_supported (null while the agent is not connected) and coverage_warnings ([] when there are none).
       tags:
         - Runtime security
       x-rate-limiter: rateReadByUser
@@ -12285,7 +12284,7 @@ paths:
     post:
       summary: Apply a firewall list change to many hosts
       operationId: HostPolicyHandler_ApplyFirewall
-      description: 'One-shot fan-out of a blocklist, allowlist, egress blocklist or port-rule change to many hosts. Per host: the firewall lockout guard runs with that host''s sshd ports and features, then the desired state is stored with a compare-and-swap (one retry) and pushed to the agent. There is no force flag: a guard refusal stays on that host (status failed with its code). Hosts without a host agent or revoked are skipped. At most one apply or dry run runs per project at a time. Writes one audit entry per changed host (with the apply_id) and one host.bulk_apply summary entry (not for a dry run). No geo or mode settings. Registered before /hosts/{hostId}. Sending the same request again, or only the failed hosts, is safe.'
+      description: 'One-shot fan-out of a blocklist, allowlist, egress blocklist or port-rule change to many hosts. Per host: the firewall lockout guard runs with that host''s sshd ports and features, then the desired state is stored with a compare-and-swap (one retry) and pushed to the agent. There is no force flag: a guard refusal stays on that host (status failed with its code). Hosts without a host agent or revoked are skipped. At most one apply or dry run runs per project at a time. Writes one audit entry per changed host (with the apply_id) and one host.bulk_apply summary entry (not for a dry run). No geo or mode settings. Registered before /hosts/{hostId}. Sending the same request again, or only the failed hosts, is safe. A port_policies.add that grows a host past 4096 port rules fails for that host with PORT_POLICIES_FULL.'
       tags:
         - Hosts
       parameters:
@@ -19042,6 +19041,11 @@ components:
         tcp_flags:
           type: string
           description: TCP flags.
+        icmp_type:
+          type: integer
+          description: ICMP or ICMPv6 type, on those events only (0 is echo reply). Absent from older agents.
+          minimum: 0
+          maximum: 255
         pkt_len:
           type: integer
           description: Packet length in bytes.
@@ -22539,6 +22543,16 @@ components:
             - dryrun
             - dry-run
             - shadow
+        enforcement_coverage:
+          type: string
+          description: 'How far the policy reaches, for every action. standard: it matches what it matched before the choice existed. full: it also matches the same action done another way, such as setresuid instead of setuid, a link instead of a rename, or a file moved onto a watched path. Present only when full; absent means standard.'
+          enum:
+            - full
+        warnings:
+          type: array
+          items:
+            $ref: '#/components/schemas/FirewallWarning'
+          description: Only on create and update answers. ENFORCEMENT_COVERAGE_UNSUPPORTED when the policy is full and the connected agent applies it as standard.
         kill_acknowledged:
           type: boolean
           description: Operator confirmation that a kill policy without a narrowing match is intended. Required for such a kill policy (otherwise 400 BAD_REQUEST); persisted. UID 0, a "/" path, bare system directories (/usr/, /tmp/) and terms shorter than 3 characters do not narrow.
@@ -22730,6 +22744,13 @@ components:
             - dryrun
             - dry-run
             - shadow
+        enforcement_coverage:
+          type: string
+          description: 'How far the policy reaches, for every action. standard: it matches what it matched before the choice existed. full: it also matches the same action done another way, such as setresuid instead of setuid, a link instead of a rename, or a file moved onto a watched path. Absent or empty: a new policy gets standard, an update keeps the stored value.'
+          enum:
+            - ''
+            - standard
+            - full
         kill_acknowledged:
           type: boolean
           description: Operator confirmation that a kill policy without a narrowing match is intended. Required for such a kill policy (otherwise 400 BAD_REQUEST); persisted. UID 0, a "/" path, bare system directories (/usr/, /tmp/) and terms shorter than 3 characters do not narrow.
@@ -23557,6 +23578,11 @@ components:
         tcp_flags:
           type: string
           description: TCP flags; absent when none.
+        icmp_type:
+          type: integer
+          description: ICMP or ICMPv6 type, on those events only (0 is echo reply). Absent from older agents.
+          minimum: 0
+          maximum: 255
         pkt_len:
           type: integer
           description: Packet length in bytes.
@@ -23831,16 +23857,12 @@ components:
       properties:
         port:
           type: integer
-          description: Port.
-          minimum: 1
+          description: Port; 0 for a rule that names a protocol without ports.
+          minimum: 0
           maximum: 65535
         proto:
           type: string
-          description: Protocol.
-          enum:
-            - tcp
-            - udp
-            - any
+          description: 'Protocol: tcp, udp, any or empty (any) with a port; with port 0 one protocol other than TCP and UDP: icmp, igmp, ipip, gre, esp, ah, icmpv6, vrrp, sctp, udplite, or its number 1..255.'
         direction:
           type: string
           description: Direction.
@@ -23903,6 +23925,22 @@ components:
         default_egress:
           type: string
           description: Default egress action; deny enables egress Deny All, any other value allows.
+        other_protocols_ingress:
+          type: string
+          description: 'What ingress Deny All does with protocols other than TCP and UDP. allow: they pass, as before. essential: only network error messages, ping to this server and answers to its own allowed traffic pass; VPN tunnels such as IPsec or GRE need a rule. deny: only what the network connection itself needs passes; ping and tunnels stop unless a rule allows them. Absent means allow. PUT: a body without the field keeps the stored value.'
+          enum:
+            - ''
+            - allow
+            - essential
+            - deny
+        other_protocols_egress:
+          type: string
+          description: The same for egress Deny All.
+          enum:
+            - ''
+            - allow
+            - essential
+            - deny
       required:
         - enabled
         - default_ingress
@@ -23921,6 +23959,22 @@ components:
         default_egress:
           type: string
           description: Default egress action.
+        other_protocols_ingress:
+          type: string
+          description: 'What ingress Deny All does with protocols other than TCP and UDP. allow: they pass, as before. essential: only network error messages, ping to this server and answers to its own allowed traffic pass; VPN tunnels such as IPsec or GRE need a rule. deny: only what the network connection itself needs passes; ping and tunnels stop unless a rule allows them. Absent means allow. PUT: a body without the field keeps the stored value.'
+          enum:
+            - ''
+            - allow
+            - essential
+            - deny
+        other_protocols_egress:
+          type: string
+          description: The same for egress Deny All.
+          enum:
+            - ''
+            - allow
+            - essential
+            - deny
         warnings:
           type: array
           items:
@@ -23946,10 +24000,14 @@ components:
           type: integer
           description: Number of rules.
           minimum: 0
+        other_protocols_supported:
+          type: boolean
+          description: The host agent reported that it applies other_protocols_ingress, other_protocols_egress and rules with port 0.
       required:
         - policies
         - config
         - count
+        - other_protocols_supported
       additionalProperties: false
     FirewallPortPolicyRemoveRequest:
       type: object
@@ -23957,17 +24015,12 @@ components:
       properties:
         port:
           type: integer
-          description: Port.
-          minimum: 1
+          description: Port; 0 for a rule that names a protocol without ports.
+          minimum: 0
           maximum: 65535
         proto:
           type: string
-          description: Protocol; empty means any.
-          enum:
-            - tcp
-            - udp
-            - any
-            - ''
+          description: 'Protocol: tcp, udp, any or empty (any) with a port; with port 0 one protocol other than TCP and UDP: icmp, igmp, ipip, gre, esp, ah, icmpv6, vrrp, sctp, udplite, or its number 1..255.'
         direction:
           type: string
           description: Direction; empty means ingress.
@@ -23985,17 +24038,12 @@ components:
       properties:
         port:
           type: integer
-          description: Port.
-          minimum: 1
+          description: Port; 0 for a rule that names a protocol without ports.
+          minimum: 0
           maximum: 65535
         proto:
           type: string
-          description: Protocol; empty means any.
-          enum:
-            - tcp
-            - udp
-            - any
-            - ''
+          description: 'Protocol: tcp, udp, any or empty (any) with a port; with port 0 one protocol other than TCP and UDP: icmp, igmp, ipip, gre, esp, ah, icmpv6, vrrp, sctp, udplite, or its number 1..255.'
         direction:
           type: string
           description: Direction; empty means ingress.
@@ -24006,7 +24054,7 @@ components:
             - ''
         action:
           type: string
-          description: Action.
+          description: Action. A rule with port 0 can only allow.
           enum:
             - allow
             - drop
@@ -24126,7 +24174,7 @@ components:
       additionalProperties: false
     FirewallWarning:
       type: object
-      description: 'Non-blocking finding of the lockout check for an accepted state. Codes: SSH_PORT_ASSUMED, EGRESS_CONTROL_PLANE_RULE_MISSING, EGRESS_DNS_RULE_MISSING, EGRESS_WILDCARD_BLOCK, GEO_ALLOW_ACTIVE, GEO_ALLOW_NO_ESCAPE, GEO_ALLOW_REQUESTER_OUTSIDE, GEO_ALLOW_ALLOWLIST_REMOVED.'
+      description: 'Non-blocking finding of the lockout check for an accepted state. Codes: SSH_PORT_ASSUMED, EGRESS_CONTROL_PLANE_RULE_MISSING, EGRESS_DNS_RULE_MISSING, EGRESS_WILDCARD_BLOCK, GEO_ALLOW_ACTIVE, GEO_ALLOW_NO_ESCAPE, GEO_ALLOW_REQUESTER_OUTSIDE, GEO_BLOCK_REQUESTER_INSIDE, GEO_ALLOW_ALLOWLIST_REMOVED, OTHER_PROTOCOLS_TUNNEL, OTHER_PROTOCOLS_PING, OTHER_PROTOCOLS_UNSUPPORTED; trace policy writes: ENFORCEMENT_COVERAGE_UNSUPPORTED.'
       properties:
         code:
           type: string
@@ -25193,17 +25241,12 @@ components:
       properties:
         port:
           type: integer
-          description: Port.
-          minimum: 1
+          description: Port; 0 for a rule that names a protocol without ports.
+          minimum: 0
           maximum: 65535
         proto:
           type: string
-          description: Protocol.
-          enum:
-            - tcp
-            - udp
-            - any
-            - ''
+          description: 'Protocol: tcp, udp, any or empty (any) with a port; with port 0 one protocol other than TCP and UDP: icmp, igmp, ipip, gre, esp, ah, icmpv6, vrrp, sctp, udplite, or its number 1..255.'
         direction:
           type: string
           description: Direction.
@@ -25214,7 +25257,7 @@ components:
             - ''
         action:
           type: string
-          description: Action. port_policies.add only; remove takes the key (port, proto, direction) and ignores it.
+          description: Action. port_policies.add only; remove takes the key (port, proto, direction) and ignores it. A rule with port 0 can only allow.
           enum:
             - allow
             - drop
@@ -25842,6 +25885,11 @@ components:
         tcp_flags:
           type: string
           description: TCP flags. Omitted when none.
+        icmp_type:
+          type: integer
+          description: ICMP or ICMPv6 type, on those events only (0 is echo reply). Absent from older agents.
+          minimum: 0
+          maximum: 255
         pkt_len:
           type: integer
           description: Packet length in bytes.
@@ -26312,7 +26360,7 @@ components:
           description: Firewall running on the host (agent-reported). With never_reported it is false.
         never_reported:
           type: boolean
-          description: 'Only when the agent never sent a firewall status (for example started without --ebpf): always true then, and only running, agent_online, agent_id, agent_name and agent_last_seen accompany it.'
+          description: 'True when the agent never sent a firewall status (just registered, or for example started without --ebpf); running is then false and agent_id is set. A GET answer leaves it out otherwise; a status stream frame sends false, so a merged frame clears it.'
         agent_online:
           type: boolean
           description: 'Control plane liveness: telemetry seen within 90 seconds, or the host heartbeat within 90 seconds.'
@@ -26367,7 +26415,7 @@ components:
           description: The attached objects carry the reply and control-plane exemptions (agent-reported).
         coverage_warnings:
           type: array
-          description: Coverage warnings (agent-reported).
+          description: Coverage warnings reported by the agent, plus the control plane note when the agent gets the policy without its other_protocols settings and port 0 rules; [] when there are none.
           items:
             type: string
             description: Warning.
@@ -27716,11 +27764,11 @@ components:
       properties:
         ebpf:
           type: object
-          description: Firewall status as in GET /host/status (agent-reported JSON) with agent_online added.
+          description: Firewall status as in GET /host/status (agent-reported JSON) with agent_online and the control plane's coverage notes added.
           additionalProperties: true
         trace:
           type: object
-          description: Runtime tracing status (agent-reported JSON) with agent_online added.
+          description: Runtime tracing status (agent-reported JSON) with agent_online added and, as in GET /host/trace/status, enforcement_coverage_supported and the coverage notes.
           additionalProperties: true
         agent_online:
           type: boolean
@@ -28410,6 +28458,11 @@ components:
         tcp_flags:
           type: string
           description: TCP flags. Omitted when none.
+        icmp_type:
+          type: integer
+          description: ICMP or ICMPv6 type, on those events only (0 is echo reply). Absent from older agents.
+          minimum: 0
+          maximum: 255
         pkt_len:
           type: integer
           description: Packet length.
@@ -31927,8 +31980,18 @@ components:
     TraceStatus:
       type: object
       additionalProperties: true
-      description: Latest trace status reported by the host agent (the trace section of its status snapshot) plus control-plane fields. The agent defines the content, so unknown keys are allowed; the keys below are the ones the dashboard reads. Fields added by newer agents are absent on older ones. When the agent never reported, the object is {running:false, agent_online, never_reported:true}.
+      description: Latest trace status reported by the host agent (the trace section of its status snapshot) plus control-plane fields. The agent defines the content, so unknown keys are allowed; the keys below are the ones the dashboard reads. Fields added by newer agents are absent on older ones. When the agent never reported, the object is {running:false, agent_online, never_reported:true} with enforcement_coverage_supported and coverage_warnings.
       properties:
+        enforcement_coverage_supported:
+          type:
+            - boolean
+            - 'null'
+          description: Whether the connected agent applies enforcement_coverage full; null while no agent is connected. The key is in every answer of a control plane that knows the field.
+        coverage_warnings:
+          type: array
+          items:
+            type: string
+          description: Notes such as a stored full policy that this agent applies as standard; [] when there are none.
         running:
           type: boolean
           description: The trace engine is loaded and reading events.
@@ -31937,7 +32000,7 @@ components:
           description: The agent or its host was seen in the last 90 seconds.
         never_reported:
           type: boolean
-          description: Only present (true) when no status snapshot exists for the agent.
+          description: True when no status snapshot exists for the agent. A GET answer leaves it out otherwise; a status stream frame sends false, so a merged frame clears it.
         agent_id:
           type: string
           description: Agent ID. Only on the never-reported answer.

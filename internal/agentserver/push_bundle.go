@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"time"
 
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 	"github.com/wafio/wafio-cp-backend/internal/engine"
 	agentv1 "github.com/wafio/wafio-cp-backend/shared/agentpb"
+	"github.com/wafio/wafio-cp-backend/shared/hostpolicy"
 )
 
 // PushTracePoliciesViaGRPC pushes all persisted trace policies for the given
@@ -43,92 +45,53 @@ func (s *Server) pushTracePoliciesOnce(agentID, projectID string) {
 		return
 	}
 
-	// Build a minimal slice of policy maps for the agent to consume.
-	type policyEntry struct {
-		ID                 int      `json:"id"`
-		Name               string   `json:"name"`
-		Description        string   `json:"description"`
-		Enabled            bool     `json:"enabled"`
-		EventTypes         []string `json:"event_types"`
-		MinSeverity        string   `json:"min_severity"`
-		MatchComm          string   `json:"match_comm"`
-		MatchCommMode      string   `json:"match_comm_mode,omitempty"` // absent = legacy substring on the agent
-		MatchFilename      string   `json:"match_filename"`
-		MatchUID           *uint32  `json:"match_uid,omitempty"`
-		MatchDestPort      string   `json:"match_dest_port"`
-		MatchDestIP        string   `json:"match_dest_ip,omitempty"`
-		Action             string   `json:"action"`
-		KillAcknowledged   bool     `json:"kill_acknowledged,omitempty"`
-		KernelEnforce      bool     `json:"kernel_enforce"`
-		MITRETechniqueID   string   `json:"mitre_technique_id,omitempty"`
-		MITRETechniqueName string   `json:"mitre_technique_name,omitempty"`
-		MITRETactic        string   `json:"mitre_tactic,omitempty"`
-		Severity           string   `json:"severity,omitempty"`
-		Tags               []string `json:"tags,omitempty"`
-	}
-	policies := make([]policyEntry, 0, len(rows))
-	for _, r := range rows {
-		if r.PolicyID == nil || *r.PolicyID <= 0 {
-			log.Printf("[agentserver] refuse invalid trace policy snapshot for agent=%s", agentID)
-			return
-		}
-		var uid *uint32
-		if r.MatchUID != nil {
-			v := uint32(*r.MatchUID)
-			uid = &v
-		}
-		policies = append(policies, policyEntry{
-			ID:                 *r.PolicyID,
-			Name:               r.Name,
-			Description:        r.Description,
-			Enabled:            r.Enabled,
-			EventTypes:         r.EventTypes,
-			MinSeverity:        r.MinSeverity,
-			MatchComm:          r.MatchComm,
-			MatchCommMode:      r.MatchCommMode,
-			MatchFilename:      r.MatchFilename,
-			MatchUID:           uid,
-			MatchDestPort:      r.MatchDestPort,
-			MatchDestIP:        r.MatchDestIP,
-			Action:             r.Action,
-			KillAcknowledged:   r.KillAcknowledged,
-			KernelEnforce:      r.KernelEnforce || r.KernelEnforceRequested,
-			MITRETechniqueID:   r.MITRETechniqueID,
-			MITRETechniqueName: r.MITRETechniqueName,
-			MITRETactic:        r.MITRETactic,
-			Severity:           r.Severity,
-			Tags:               r.Tags,
-		})
-	}
-
-	bundle := map[string]any{"trace_policies": policies}
-	bundleJSON, jerr := json.Marshal(bundle)
-	if jerr != nil {
+	bundleJSON, standardJSON, err := tracePolicyBundles(rows)
+	if err != nil {
+		log.Printf("[agentserver] refuse trace policy snapshot for agent=%s: %v", agentID, err)
 		return
 	}
 
 	nextGeneration := s.nextTracePushGeneration()
-	msg := &agentv1.ServerMessage{
-		Kind: &agentv1.ServerMessage_Bundle{Bundle: &agentv1.BundleUpdate{
-			CommandId:  fmt.Sprintf("trace-policy-push-%d", time.Now().UnixNano()),
-			Generation: nextGeneration,
-			BundleJson: bundleJSON,
-		}},
+	commandID := fmt.Sprintf("trace-policy-push-%d", time.Now().UnixNano())
+	message := func(body []byte) *agentv1.ServerMessage {
+		return &agentv1.ServerMessage{Kind: &agentv1.ServerMessage_Bundle{Bundle: &agentv1.BundleUpdate{
+			CommandId: commandID, Generation: nextGeneration, BundleJson: body,
+		}}}
+	}
+	msg, standard := message(bundleJSON), (*agentv1.ServerMessage)(nil)
+	if standardJSON != nil {
+		standard = message(standardJSON)
 	}
 
 	handles := s.streamsWhere(func(h *streamHandle) bool {
 		return h.projectID == projectID && isHostAgentKind(h.agentKind) && h.ebpfAgentID == agentID
 	})
 	pushed := s.fanOut(handles, "push-trace-policies", func(h *streamHandle) error {
-		if err := h.sendHostBundle("trace_policies", msg); err != nil {
+		m := msg
+		if standard != nil && !slices.Contains(h.features, hostpolicy.EnforcementCoverageFeature) {
+			m = standard
+		}
+		if err := h.sendHostBundle("trace_policies", m); err != nil {
 			return err
 		}
-		log.Printf("[agentserver] pushed %d trace policies to agent=%s", len(policies), h.agentName)
+		log.Printf("[agentserver] pushed %d trace policies to agent=%s", len(rows), h.agentName)
 		return nil
 	})
 	if pushed == 0 {
 		log.Printf("[agentserver] no connected host agent found for agentID=%s to push policies", agentID)
 	}
+}
+
+// HostAgentFeature reports whether a connected stream of the host agent listed feature in Hello;
+// connected is false when it has none.
+func (s *Server) HostAgentFeature(agentID, projectID, feature string) (supported, connected bool) {
+	for _, h := range s.streamsWhere(func(h *streamHandle) bool {
+		return h.projectID == projectID && isHostAgentKind(h.agentKind) && h.ebpfAgentID == agentID
+	}) {
+		connected = true
+		supported = supported || slices.Contains(h.features, feature)
+	}
+	return supported, connected
 }
 
 // PushBundleToProject loads the current bundle for projectID and pushes it
@@ -258,11 +221,90 @@ func (s *Server) SendEBPFStateViaGRPC(agentID, projectID string, state json.RawM
 	handles := s.streamsWhere(func(h *streamHandle) bool {
 		return h.projectID == projectID && isHostAgentKind(h.agentKind) && h.ebpfAgentID == agentID
 	})
+	messageFor := s.ebpfStateSender(agentID, projectID, msg, state)
 	s.fanOut(handles, "send-ebpf-state", func(h *streamHandle) error {
-		if err := h.sendHostBundle("ebpf_state", msg); err != nil {
+		if err := h.sendHostBundle("ebpf_state", messageFor(h)); err != nil {
 			return err
 		}
 		log.Printf("[agentserver] sent ebpf state to agent=%s", h.agentName)
 		return nil
 	})
+}
+
+type tracePolicyEntry struct {
+	ID                  int      `json:"id"`
+	Name                string   `json:"name"`
+	Description         string   `json:"description"`
+	Enabled             bool     `json:"enabled"`
+	EventTypes          []string `json:"event_types"`
+	MinSeverity         string   `json:"min_severity"`
+	MatchComm           string   `json:"match_comm"`
+	MatchCommMode       string   `json:"match_comm_mode,omitempty"` // absent = legacy substring on the agent
+	MatchFilename       string   `json:"match_filename"`
+	MatchUID            *uint32  `json:"match_uid,omitempty"`
+	MatchDestPort       string   `json:"match_dest_port"`
+	MatchDestIP         string   `json:"match_dest_ip,omitempty"`
+	Action              string   `json:"action"`
+	KillAcknowledged    bool     `json:"kill_acknowledged,omitempty"`
+	EnforcementCoverage string   `json:"enforcement_coverage,omitempty"` // full only
+	KernelEnforce       bool     `json:"kernel_enforce"`
+	MITRETechniqueID    string   `json:"mitre_technique_id,omitempty"`
+	MITRETechniqueName  string   `json:"mitre_technique_name,omitempty"`
+	MITRETactic         string   `json:"mitre_tactic,omitempty"`
+	Severity            string   `json:"severity,omitempty"`
+	Tags                []string `json:"tags,omitempty"`
+}
+
+// tracePolicyBundles encodes the policy rows for a host agent: full carries every choice,
+// standard is the bundle for an agent without enforcement_coverage, nil when it would not differ.
+func tracePolicyBundles(rows []repository.TracePolicyRow) (full, standard []byte, err error) {
+	policies := make([]tracePolicyEntry, 0, len(rows))
+	anyFull := false
+	for _, r := range rows {
+		if r.PolicyID == nil || *r.PolicyID <= 0 {
+			return nil, nil, errors.New("a policy has no id")
+		}
+		var uid *uint32
+		if r.MatchUID != nil {
+			v := uint32(*r.MatchUID)
+			uid = &v
+		}
+		coverage := ""
+		if r.EnforcementCoverage == hostpolicy.EnforcementCoverageFull {
+			coverage, anyFull = r.EnforcementCoverage, true
+		}
+		policies = append(policies, tracePolicyEntry{
+			ID:                  *r.PolicyID,
+			Name:                r.Name,
+			Description:         r.Description,
+			Enabled:             r.Enabled,
+			EventTypes:          r.EventTypes,
+			MinSeverity:         r.MinSeverity,
+			MatchComm:           r.MatchComm,
+			MatchCommMode:       r.MatchCommMode,
+			MatchFilename:       r.MatchFilename,
+			MatchUID:            uid,
+			MatchDestPort:       r.MatchDestPort,
+			MatchDestIP:         r.MatchDestIP,
+			Action:              r.Action,
+			KillAcknowledged:    r.KillAcknowledged,
+			EnforcementCoverage: coverage,
+			KernelEnforce:       r.KernelEnforce || r.KernelEnforceRequested,
+			MITRETechniqueID:    r.MITRETechniqueID,
+			MITRETechniqueName:  r.MITRETechniqueName,
+			MITRETactic:         r.MITRETactic,
+			Severity:            r.Severity,
+			Tags:                r.Tags,
+		})
+	}
+
+	encode := func() ([]byte, error) { return json.Marshal(map[string]any{"trace_policies": policies}) }
+	if full, err = encode(); err != nil || !anyFull {
+		return full, nil, err
+	}
+	for i := range policies {
+		policies[i].EnforcementCoverage = ""
+	}
+	standard, err = encode()
+	return full, standard, err
 }

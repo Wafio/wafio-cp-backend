@@ -2,7 +2,9 @@ package handlers
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -38,8 +40,17 @@ func (h *HostPolicyHandler) GetTraceStatus(c fiber.Ctx) error {
 		}
 	}
 
+	// Every answer, with or without a status from the agent, carries what the control plane knows
+	// about full coverage.
+	answer := func(status map[string]json.RawMessage) error {
+		if agentErr == nil && agent != nil {
+			h.addEnforcementCoverage(c.Context(), agent.ProjectID, agentID, status)
+		}
+		return c.JSON(status)
+	}
+
 	payload, _, err := h.Repo.EBPF.LatestStatus(c.Context(), agentID)
-	if err != nil {
+	if err != nil || len(payload) == 0 {
 		resp := fiber.Map{"running": false, "agent_online": agentOnline, "never_reported": true}
 		if agentErr == nil && agent != nil {
 			resp["agent_id"] = agent.ID
@@ -48,30 +59,51 @@ func (h *HostPolicyHandler) GetTraceStatus(c fiber.Ctx) error {
 				resp["agent_last_seen"] = agent.LastSeen
 			}
 		}
-		return c.JSON(resp)
+		return answer(statusFields(resp))
 	}
 	var m map[string]json.RawMessage
 	if err := json.Unmarshal(payload, &m); err != nil {
-		return c.JSON(fiber.Map{"running": false, "agent_online": agentOnline})
+		return answer(statusFields(fiber.Map{"running": false, "agent_online": agentOnline}))
 	}
 	if traceRaw, ok := m["trace"]; ok {
 		// Inject agent_online so the UI can render liveness without a separate call.
-		var traceMap map[string]interface{}
-		if json.Unmarshal(traceRaw, &traceMap) == nil {
-			traceMap["agent_online"] = agentOnline
+		var traceMap map[string]json.RawMessage
+		if json.Unmarshal(traceRaw, &traceMap) == nil && traceMap != nil {
+			setStatusField(traceMap, "agent_online", agentOnline)
 			if reader, ok := h.GRPCSrv.(interface {
 				HostBundleStatus(string, string) map[string]agentserver.HostBundleApplyStatus
 			}); ok && agent != nil {
-				traceMap["bundle_status"] = reader.HostBundleStatus(agentID, agent.ProjectID)
-				traceMap["ingestion"] = h.Repo.EBPF.IngestionStatus(agentID)
+				setStatusField(traceMap, "bundle_status", reader.HostBundleStatus(agentID, agent.ProjectID))
+				setStatusField(traceMap, "ingestion", h.Repo.EBPF.IngestionStatus(agentID))
 			}
 			if agentErr == nil && agent != nil && agent.LastSeen != nil {
-				traceMap["agent_last_seen"] = agent.LastSeen
+				setStatusField(traceMap, "agent_last_seen", agent.LastSeen)
 			}
-			return c.JSON(traceMap)
+			return answer(traceMap)
 		}
 	}
-	return c.JSON(fiber.Map{"running": false, "agent_online": agentOnline})
+	return answer(statusFields(fiber.Map{"running": false, "agent_online": agentOnline}))
+}
+
+// addEnforcementCoverage sets enforcement_coverage_supported, null while no connected agent can
+// say, so that only a control plane without the field leaves it out. It notes a stored full policy
+// the agent applies as standard.
+func (h *HostPolicyHandler) addEnforcementCoverage(ctx context.Context, projectID, agentID string, status map[string]json.RawMessage) {
+	var supported *bool
+	var notes []string
+	if applies, connected := h.hostFeature(projectID, agentID, hostpolicy.EnforcementCoverageFeature); connected {
+		supported = &applies
+		if !applies {
+			rows, err := h.Repo.EBPF.ListTracePoliciesByAgent(ctx, agentID)
+			if err == nil && slices.ContainsFunc(rows, func(r repository.TracePolicyRow) bool {
+				return r.Enabled && r.EnforcementCoverage == hostpolicy.EnforcementCoverageFull
+			}) {
+				notes = append(notes, enforcementCoverageUnsupported.Message)
+			}
+		}
+	}
+	setStatusField(status, "enforcement_coverage_supported", supported)
+	addCoverageWarnings(status, notes...)
 }
 
 // GetTraceEvents returns recent trace events. ?limit= defaults to 500 and is

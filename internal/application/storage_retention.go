@@ -48,7 +48,7 @@ import (
 // wait, so a restart loop cannot keep retention off.
 
 const (
-	dataRetentionKey = "data_retention"
+	dataRetentionKey = domain.RetentionSettingsKey
 	dbSizeBudgetKey  = "db_size_budget"
 	dbSizeAlertKey   = "db_size_alert_state"
 	// dataRetentionGraceKey holds when the first control-plane retention

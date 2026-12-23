@@ -7,11 +7,11 @@ import (
 	"fmt"
 	"log"
 	"math"
-	"net"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
+	"github.com/wafio/wafio-cp-backend/internal/agentserver"
 	"github.com/wafio/wafio-cp-backend/internal/application"
 	"github.com/wafio/wafio-cp-backend/internal/domain"
 	"github.com/wafio/wafio-cp-backend/internal/validate"
@@ -34,6 +34,7 @@ type GRPCPolicyPusher interface {
 type HostIngestHandler struct {
 	Repo    *repository.Repository
 	GRPCSrv GRPCPolicyPusher
+	touches agentserver.Touches
 }
 
 // RequireAgentKey validates the bearer credentials presented by an agent.
@@ -117,29 +118,15 @@ func (h *HostIngestHandler) authorizeWithHostKey(c fiber.Ctx, rawKey string) err
 	c.Locals("project_id", host.ProjectID)
 	c.Locals("agent_kind", kind)
 
-	// Touch host heartbeat + legacy callback URL bookkeeping in the
-	// background so the handler doesn't pay DB latency.
-	listenAddr := c.Get("X-Agent-Listen")
-	sourceIP := c.IP()
-	hostID := host.ID
-	projectID := host.ProjectID
-	go func() {
-		// Detached from the request context (the handler returns immediately),
-		// but bounded so a stalled DB can't leak this goroutine indefinitely.
-		bgCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	// Off the request, so that the handler does not pay for the write, and coalesced per agent, so that
+	// many requests do not mean many writes. Only server-side ids are held past the request.
+	projectID, hostID := host.ProjectID, host.ID
+	h.touches.Note(agentID, func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = h.Repo.Host.TouchHeartbeat(bgCtx, projectID, hostID)
-		if listenAddr != "" {
-			_, port, _ := net.SplitHostPort(listenAddr)
-			if port == "" {
-				port = "9999"
-			}
-			cbURL := "http://" + net.JoinHostPort(sourceIP, port)
-			_ = h.Repo.EBPF.UpdateAgentCallbackURL(bgCtx, projectID, agentID, cbURL)
-		} else {
-			_ = h.Repo.EBPF.TouchAgentLastSeen(bgCtx, projectID, agentID)
-		}
-	}()
+		_ = h.Repo.Host.TouchHeartbeat(ctx, projectID, hostID)
+		_ = h.Repo.EBPF.TouchAgentLastSeen(ctx, projectID, agentID)
+	})
 	return c.Next()
 }
 
@@ -215,8 +202,10 @@ func (m firewallRuleHitMerger) MergeFirewallRuleHits(ctx context.Context, projec
 	for _, e := range stats.Allowlist {
 		alMap[e.IP] = e.HitCount
 	}
+	// Canonical: the agent may report a protocol by number where the rule names it.
 	ppKey := func(port uint16, proto, dir string) string {
-		return fmt.Sprintf("%d/%s/%s", port, proto, dir)
+		p := hostpolicy.CanonicalPortPolicy(hostpolicy.PortPolicyAPI{Port: port, Proto: proto, Direction: dir})
+		return fmt.Sprintf("%d/%s/%s", p.Port, p.Proto, p.Direction)
 	}
 	ppMap := make(map[string]uint64, len(stats.PortPolicies))
 	for _, p := range stats.PortPolicies {

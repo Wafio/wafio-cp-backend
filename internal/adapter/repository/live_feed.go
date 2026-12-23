@@ -230,7 +230,7 @@ func (r *EBPFRepo) LiveEnforcementAfter(agentID string, after uint64, limit int)
 	return r.enfLive.after(agentID, after, limit)
 }
 
-// fwEventRow converts a ring event to the API row (as RecentEventsSince).
+// fwEventRow converts a ring event to the API row.
 func fwEventRow(d fwEventInMem) EBPFEventRow {
 	return EBPFEventRow{
 		SrcIP:     d.SrcIP,
@@ -241,6 +241,7 @@ func fwEventRow(d fwEventInMem) EBPFEventRow {
 		Action:    d.Action,
 		Reason:    d.Reason,
 		TCPFlags:  d.TCPFlags,
+		ICMPType:  d.ICMPType,
 		PktLen:    d.PktLen,
 		RuleID:    d.RuleID,
 		EventTime: time.Unix(d.Ts, 0).UTC(),

@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/wafio/wafio-cp-backend/shared/hostpolicy"
 )
@@ -26,6 +27,15 @@ func TestApplyGeoUpdate(t *testing.T) {
 		}
 		if !slices.Equal(got, []string{"CN", "US"}) || !s.Config.Global.EnableGeoblock {
 			t.Fatalf("blocked %v geo %v", got, s.Config.Global.EnableGeoblock)
+		}
+	})
+	t.Run("block list on a host with no saved config turns geo on", func(t *testing.T) {
+		s := &ebpfDesiredState{}
+		if _, err := applyGeoUpdate(s, geoUpdateRequest{Countries: []hostpolicy.CountryEntry{{Code: "cn", Blocked: true}}}); err != nil {
+			t.Fatal(err)
+		}
+		if s.Config == nil || !s.Config.Global.EnableGeoblock || !s.Config.Global.EnableConntrack || !s.Config.Global.MonitorOnly {
+			t.Fatalf("config %+v: want defaults (conntrack on, monitor) with geo on", s.Config)
 		}
 	})
 	t.Run("switch to allow takes the acknowledgement and enables geo", func(t *testing.T) {
@@ -136,5 +146,39 @@ func TestGeoRequesterOutsideWarning(t *testing.T) {
 	h.GeoEnricher = fixedGeoEnricher{iso: "DE"}
 	if _, ok := h.geoRequesterOutside("203.0.113.9", s); ok {
 		t.Fatal("warning in block mode")
+	}
+}
+
+func TestGeoRequesterBlockedWarning(t *testing.T) {
+	h := &HostPolicyHandler{GeoEnricher: fixedGeoEnricher{iso: "de"}}
+	const ip = "203.0.113.9"
+	warns := func(s *ebpfDesiredState) bool {
+		w, ok := h.geoRequesterOutside(ip, s)
+		return ok && w.Code == WarnGeoBlockRequesterInside
+	}
+	de := []hostpolicy.CountryEntry{{Code: "DE", Blocked: true}}
+	if !warns(&ebpfDesiredState{Config: trackedGeo(), GeoMode: "block", GeoBlocked: de}) {
+		t.Fatal("no warning for a requester in a blocked country")
+	}
+	if warns(&ebpfDesiredState{Config: trackedGeo(), GeoBlocked: []hostpolicy.CountryEntry{{Code: "CN", Blocked: true}}}) {
+		t.Fatal("warning for a country that is not blocked")
+	}
+	if warns(&ebpfDesiredState{Config: tracked(), GeoBlocked: de}) {
+		t.Fatal("warning with country filtering off")
+	}
+	past := time.Now().Add(-time.Hour)
+	for _, tc := range []struct {
+		entry hostpolicy.AllowlistEntry
+		want  bool
+	}{
+		{hostpolicy.AllowlistEntry{IP: "203.0.113.0/24"}, false},
+		{hostpolicy.AllowlistEntry{IP: "203.0.113.1-203.0.113.20"}, false},
+		{hostpolicy.AllowlistEntry{IP: "198.51.100.1"}, true},
+		{hostpolicy.AllowlistEntry{IP: ip, ExpiresAt: &past}, true},
+		{hostpolicy.AllowlistEntry{IP: ip, Ports: []hostpolicy.PortScope{{Proto: "tcp", From: 443}}}, true},
+	} {
+		if got := warns(&ebpfDesiredState{Config: trackedGeo(), GeoBlocked: de, Allowlist: []hostpolicy.AllowlistEntry{tc.entry}}); got != tc.want {
+			t.Fatalf("allowlist %+v: warning = %v", tc.entry, got)
+		}
 	}
 }
