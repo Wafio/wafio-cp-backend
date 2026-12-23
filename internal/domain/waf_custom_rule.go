@@ -2,6 +2,8 @@ package domain
 
 import (
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -26,6 +28,9 @@ type CustomRule struct {
 	// budget, "" when all are usable. Agents drop such a rule at load, so the dashboard can
 	// badge it.
 	RegexError string `json:"regex_error"`
+	// EachValueNote is computed per save, not stored: which conditions lost each_value because it could
+	// not be told what they replace (see KeepEachValue). "" otherwise.
+	EachValueNote string `json:"each_value_note,omitempty"`
 }
 
 // CustomRuleCondition is a single predicate in a GUI rule.
@@ -49,47 +54,132 @@ type CustomRuleCondition struct {
 
 // KeepEachValue gives each condition of sent that has no each_value the value of the stored condition it
 // replaces, so that an editor that does not know the field changes nothing by saving. That is the stored
-// condition equal in everything else, or else the first one left of the same field. A false is then
-// dropped: it is stored as absent.
-func KeepEachValue(stored, sent []CustomRuleCondition) {
+// condition equal in everything else, or else, when one condition of a field is left on each side and
+// both have the same operator, that one. Where it cannot be told, each_value is off, and the numbers
+// (from 1) of those conditions of sent are returned. A false is then dropped: it is stored as absent.
+func KeepEachValue(stored, sent []CustomRuleCondition) (unsure []int) {
 	used := make([]bool, len(stored))
 	matched := make([]bool, len(sent))
-	pass := func(same func(a, b CustomRuleCondition) bool) {
-		for i := range sent {
-			for j := 0; !matched[i] && j < len(stored); j++ {
-				if !used[j] && same(sent[i], stored[j]) {
-					matched[i], used[j] = true, true
-					if sent[i].EachValue == nil {
-						sent[i].EachValue = stored[j].EachValue
-					}
-				}
+	keep := func(i, j int) {
+		matched[i], used[j] = true, true
+		if sent[i].EachValue == nil {
+			sent[i].EachValue = stored[j].EachValue
+		}
+	}
+	for i, a := range sent {
+		for j, b := range stored {
+			if !used[j] && sameBut(a, b) {
+				keep(i, j)
+				break
 			}
 		}
 	}
-	pass(func(a, b CustomRuleCondition) bool {
-		return a.Field == b.Field && a.Operator == b.Operator && a.Value == b.Value && a.Negate == b.Negate &&
-			a.CaseSensitive == b.CaseSensitive && a.BodyScope == b.BodyScope && slices.Equal(a.Transforms, b.Transforms)
-	})
-	pass(func(a, b CustomRuleCondition) bool { return a.Field == b.Field })
+	// What is left of each field, before any of it is paired.
+	leftSent, leftStored := map[string]int{}, map[string][]int{}
+	for i, c := range sent {
+		if !matched[i] {
+			leftSent[c.Field]++
+		}
+	}
+	for j, c := range stored {
+		if !used[j] {
+			leftStored[c.Field] = append(leftStored[c.Field], j)
+		}
+	}
+	for i, c := range sent {
+		if matched[i] {
+			continue
+		}
+		left := leftStored[c.Field]
+		if len(left) == 1 && leftSent[c.Field] == 1 && stored[left[0]].Operator == c.Operator {
+			keep(i, left[0])
+		} else if c.EachValue == nil && slices.ContainsFunc(left, func(j int) bool { return isSet(stored[j].EachValue) }) {
+			unsure = append(unsure, i+1)
+		}
+	}
 	for i := range sent {
-		if sent[i].EachValue != nil && !*sent[i].EachValue {
+		if !isSet(sent[i].EachValue) {
 			sent[i].EachValue = nil
 		}
 	}
+	return unsure
 }
 
-// EachValueCount is how many conditions of the rule have each_value.
-func (r CustomRule) EachValueCount() (n int) {
+func isSet(flag *bool) bool { return flag != nil && *flag }
+
+// PreviewEachValue is KeepEachValue for conditions that are not being saved: against the gui rule of
+// stored that has ruleID, or else against one whose conditions are all there is in sent. It returns the
+// note of a save.
+func PreviewEachValue(stored []CustomRule, ruleID string, sent []CustomRuleCondition) string {
+	for _, r := range stored {
+		if r.ID == ruleID && r.Mode == "gui" {
+			return EachValueNote(KeepEachValue(r.Conditions, sent))
+		}
+	}
+	for _, r := range stored {
+		if r.Mode == "gui" && sameConditions(r.Conditions, sent) {
+			return EachValueNote(KeepEachValue(r.Conditions, sent))
+		}
+	}
+	return ""
+}
+
+// sameConditions reports whether the two have the same conditions in any order, each_value aside.
+func sameConditions(a, b []CustomRuleCondition) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	used := make([]bool, len(b))
+	for _, c := range a {
+		found := false
+		for j := 0; !found && j < len(b); j++ {
+			if !used[j] && sameBut(c, b[j]) {
+				used[j], found = true, true
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
+// sameBut reports whether two conditions are equal in everything but each_value.
+func sameBut(a, b CustomRuleCondition) bool {
+	return a.Field == b.Field && a.Operator == b.Operator && a.Value == b.Value && a.Negate == b.Negate &&
+		a.CaseSensitive == b.CaseSensitive && a.BodyScope == b.BodyScope && slices.Equal(a.Transforms, b.Transforms)
+}
+
+// EachValueNote says which conditions KeepEachValue could not tell, "" for none.
+func EachValueNote(unsure []int) string {
+	if len(unsure) == 0 {
+		return ""
+	}
+	numbers := make([]string, len(unsure))
+	for i, n := range unsure {
+		numbers[i] = strconv.Itoa(n)
+	}
+	return "each_value is off for condition " + strings.Join(numbers, ", ") +
+		": it cannot be told which stored condition it replaces; send each_value to set it"
+}
+
+// EachValueConditions names the conditions of the rule that have each_value, as "field operator value"
+// with a long value cut.
+func (r CustomRule) EachValueConditions() (names []string) {
 	conds := r.Conditions
 	if r.Mode == "tuning" && r.Tuning != nil {
 		conds = r.Tuning.Scope.Conditions
 	}
 	for _, c := range conds {
-		if c.EachValue != nil && *c.EachValue {
-			n++
+		if isSet(c.EachValue) {
+			value := []rune(c.Value)
+			if len(value) > 64 {
+				value = append(value[:64], '…')
+			}
+			names = append(names, c.Field+" "+c.Operator+" "+string(value))
 		}
 	}
-	return n
+	return names
 }
 
 // CustomRuleTuning is the config payload of a mode="tuning" rule:

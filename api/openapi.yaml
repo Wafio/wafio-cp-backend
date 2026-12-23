@@ -9206,8 +9206,11 @@ paths:
                   $ref: '#/components/schemas/CustomRuleTuning'
                 sample_request:
                   type: object
-                  description: 'Sample request: method, path, query, ip, country, user_agent, body, content_type (strings), headers and cookies (maps of a name to a string, or to a list of strings for a name the request carries more than once; a condition without each_value shows the first). Missing keys are empty; unknown keys are ignored.'
+                  description: 'Sample request: method, path, query, ip, country, user_agent, body, content_type (strings), headers and cookies (maps of a name to a string, or to a list of strings for a name the request carries more than once; a condition without each_value shows the first of a header and the last of a cookie). Missing keys are empty; unknown keys are ignored.'
                   additionalProperties: true
+                rule_id:
+                  type: string
+                  description: 'The stored rule this dry run previews: conditions without each_value take what a save of that rule would give them. Without it, a stored rule with the same conditions is used.'
               additionalProperties: false
             example:
               mode: gui
@@ -21360,6 +21363,9 @@ components:
         regex_error:
           type: string
           description: Why a regex of the rule is invalid or over the 256-instruction budget; empty when all regexes are usable. Agents drop a rule with a regex error when they load the bundle. Also empty for a pattern past what one response checks.
+        each_value_note:
+          type: string
+          description: Only in the answer to an update, when each_value is off for a condition because it cannot be told which stored condition it replaces. It names the conditions by number, from 1.
       required:
         - id
         - app_id
@@ -21421,7 +21427,7 @@ components:
           description: Compare case-sensitively. Omitted when false.
         each_value:
           type: boolean
-          description: 'In a block, challenge or log rule, also hold when the condition holds for any one value of its target: of a JSON body, a repeated query or form name, a header or a cookie. Off, a condition reads its target as one text. Omitted when false. A create or update that does not send it keeps the value of the stored condition it replaces; false removes it. An agent applies it only when the assignment reports rule_each_value true.'
+          description: 'In a block, challenge or log rule, also hold when the condition holds for any one value of its target: of a JSON body, a repeated query or form name, a header or a cookie. Off, a condition reads its target as one text. Omitted when false. A create or update that does not send it keeps the value of the stored condition it replaces: the one equal in everything else, or else, when one condition of a field is left on each side and both have the same operator, that one. Where that cannot be told it is off, and each_value_note says for which conditions. false removes it. An agent applies it only when the assignment reports rule_each_value true.'
         transforms:
           type: array
           description: Transformations applied to the request value before comparing, in order (at most 16). Omitted when none.

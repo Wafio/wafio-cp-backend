@@ -288,7 +288,7 @@ func (h *WafCustomRulesHandler) Update(c fiber.Ctx) error {
 	}
 
 	normalizeLegacyTuning(rule.Tuning)
-	keepEachValue(existing, &rule)
+	note := keepEachValue(existing, &rule)
 	if bad, err := h.refuseUnsupportedRule(c, projectID, appID, ruleID, rule); bad {
 		return err
 	}
@@ -329,6 +329,7 @@ func (h *WafCustomRulesHandler) Update(c fiber.Ctx) error {
 
 	work := engine.ResponseParseWork
 	withRegexError(updated, &work)
+	updated.EachValueNote = note
 	return c.JSON(updated)
 }
 
@@ -511,6 +512,7 @@ func (h *WafCustomRulesHandler) ValidateGUI(c fiber.Ctx) error {
 		Action         string                       `json:"action"`
 		Tuning         *domain.CustomRuleTuning     `json:"tuning"`
 		SampleRequest  map[string]any               `json:"sample_request"`
+		RuleID         string                       `json:"rule_id"`
 	}
 	if err := c.Bind().Body(&body); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid body"})
@@ -547,6 +549,10 @@ func (h *WafCustomRulesHandler) ValidateGUI(c fiber.Ctx) error {
 	if !validActions[body.Action] {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "action must be one of: block, allow, challenge, log"})
 	}
+	note, err := h.previewEachValue(c, body.RuleID, body.Action, body.Conditions)
+	if err != nil {
+		return err
+	}
 	conds := toEngineRuleConditions(body.Conditions)
 	if err := engine.ValidateGUIConditions(conds, body.ConditionLogic); err != nil {
 		return invalidRuleInput(c, err)
@@ -568,7 +574,30 @@ func (h *WafCustomRulesHandler) ValidateGUI(c fiber.Ctx) error {
 		outcome, action = "matched", body.Action
 	}
 	trace = append(trace, fmt.Sprintf("rule %s: %s", rule.Name, outcome))
+	if note != "" {
+		trace = append(trace, note)
+	}
 	return dryRunAnswer(c, matched, action, trace, ctx)
+}
+
+// previewEachValue gives conditions without each_value what a save would give them: of the rule named,
+// or else of a stored rule with the same conditions. The answer is the note of that save.
+func (h *WafCustomRulesHandler) previewEachValue(c fiber.Ctx, ruleID, action string, conds []domain.CustomRuleCondition) (string, error) {
+	unsaid := slices.ContainsFunc(conds, func(c domain.CustomRuleCondition) bool { return c.EachValue == nil })
+	// An allow rule reads no single value.
+	if !unsaid || action == "allow" || h.Repo == nil {
+		return "", nil
+	}
+	appID := c.Params("appId")
+	if err := h.resolveApp(c, c.Params("id"), appID); err != nil {
+		return "", err
+	}
+	stored, err := h.Repo.WafCustomRules.List(c.Context(), appID)
+	if err != nil {
+		slog.Error("custom_rules_list_failed", "app_id", appID, "err", err)
+		return "", c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to load rules", "code": "INTERNAL_ERROR"})
+	}
+	return domain.PreviewEachValue(stored, ruleID, conds), nil
 }
 
 // dryRunAnswer adds what the agent would flag on the decision: "coverage" lists what the rules could
@@ -825,8 +854,8 @@ func customRulePersistedAction(mode, action string) string {
 }
 
 // keepEachValue applies domain.KeepEachValue to the conditions and the tuning scope of rule, which
-// replaces stored (nil for a new one).
-func keepEachValue(stored, rule *domain.CustomRule) {
+// replaces stored (nil for a new one). It returns the conditions of a gui rule that it could not tell.
+func keepEachValue(stored, rule *domain.CustomRule) string {
 	var conds, scope []domain.CustomRuleCondition
 	if stored != nil {
 		conds = stored.Conditions
@@ -834,24 +863,29 @@ func keepEachValue(stored, rule *domain.CustomRule) {
 			scope = stored.Tuning.Scope.Conditions
 		}
 	}
-	domain.KeepEachValue(conds, rule.Conditions)
+	unsure := domain.KeepEachValue(conds, rule.Conditions)
 	if rule.Tuning != nil {
+		// Exemptions read no single value, so there is nothing to say about a scope.
 		domain.KeepEachValue(scope, rule.Tuning.Scope.Conditions)
 	}
+	return domain.EachValueNote(unsure)
 }
 
-// eachValueAudit says how many conditions of a rule read every value, before and after a save; nil when
+// eachValueAudit says which conditions of a rule read every value, before and after a save; nil when
 // none did and none does.
 func eachValueAudit(before, after *domain.CustomRule) map[string]any {
-	var had int
+	var had []string
 	if before != nil {
-		had = before.EachValueCount()
+		had = before.EachValueConditions()
 	}
-	has := after.EachValueCount()
-	if had == 0 && has == 0 {
+	has := after.EachValueConditions()
+	if len(had) == 0 && len(has) == 0 {
 		return nil
 	}
-	return map[string]any{"each_value_before": had, "each_value_after": has}
+	return map[string]any{
+		"each_value_before": len(had), "each_value_after": len(has),
+		"each_value_conditions_before": had, "each_value_conditions_after": has,
+	}
 }
 
 // withRegexError fills a rule's computed regex_error: the check agents
