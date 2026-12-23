@@ -205,16 +205,16 @@ func newE2EEnv(t *testing.T) *e2eEnv {
 }
 
 // dial opens a client connection presenting cert (nil = no client cert).
-func (e *e2eEnv) dial(t *testing.T, cert *tls.Certificate) agentv1.AgentControlClient {
+func (e *e2eEnv) dial(t *testing.T, cert *tls.Certificate, opts ...grpc.DialOption) agentv1.AgentControlClient {
 	t.Helper()
 	cfg := &tls.Config{RootCAs: e.pki.pool, ServerName: "localhost", MinVersion: tls.VersionTLS13}
 	if cert != nil {
 		cfg.Certificates = []tls.Certificate{*cert}
 	}
-	conn, err := grpc.NewClient("passthrough:///bufnet",
+	conn, err := grpc.NewClient("passthrough:///bufnet", append(opts,
 		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return e.lis.DialContext(ctx) }),
 		grpc.WithTransportCredentials(credentials.NewTLS(cfg)),
-	)
+	)...)
 	if err != nil {
 		t.Fatal(err)
 	}
