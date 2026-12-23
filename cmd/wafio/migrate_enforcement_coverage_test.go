@@ -13,9 +13,9 @@ import (
 const enforcementCoverageMigration = 131
 
 // TestMigrationEnforcementCoverage covers 000131 on data: a trace policy and a desired state that
-// exist before it read as standard and unchanged, the down migration removes the column and keeps
-// the policy, the up migration applies again, and both files run twice without error. It ends with
-// every migration rolled back.
+// exist before it read as standard and unchanged, the down migration removes the column, keeps the
+// policy and takes protocol rules and their settings out of stored states, the up migration applies
+// again, and both files run twice without error. It ends with every migration rolled back.
 //
 // Same opt-in as TestMigrationsRoundTrip: WAFIO_TEST_MIGRATIONS_DSN must point at an EMPTY
 // throwaway database.
@@ -106,10 +106,51 @@ func TestMigrationEnforcementCoverage(t *testing.T) {
 	runFile("up")
 	checkApplied("after a second up")
 
+	// What a version before 000131 refuses, and states the down migration must leave alone.
+	host := func(name string, state any) string {
+		return value(`INSERT INTO agents(user_id,project_id,name,kind,desired_state) VALUES($1,$2,$3,'host',$4::jsonb)
+			RETURNING id`, user, project, name, state)
+	}
+	stored := func(id string) string {
+		return value(`SELECT desired_state::text FROM agents WHERE id = $1`, id)
+	}
+	changed := map[string]string{
+		host("both", `{"_revision":"3","port_policy_config":{"enabled":true,"other_protocols_ingress":"deny","other_protocols_egress":"essential"},
+			"port_policies":[{"port":22,"proto":"tcp"},{"port":0,"proto":"gre","direction":"ingress"},{"port":0,"proto":"esp","direction":"both"}]}`): `{"port_policies": [{"port": 22, "proto": "tcp"}], "port_policy_config": {"enabled": true}}`,
+		host("rules-only", `{"_revision":"3","port_policy_config":null,"port_policies":[{"port":0,"proto":"47"}]}`):            `{"port_policies": [], "port_policy_config": null}`,
+		host("setting-only", `{"_revision":"3","port_policy_config":{"other_protocols_egress":"allow"},"port_policies":null}`): `{"port_policies": null, "port_policy_config": {}}`,
+	}
+	kept := map[string]string{}
+	for name, state := range map[string]string{
+		"plain": `{"_revision":"3","port_policy_config":{"enabled":true},"port_policies":[{"port":22,"proto":"tcp"}]}`,
+		"empty": `{}`,
+	} {
+		id := host(name, state)
+		kept[id] = stored(id)
+	}
+
 	if err := m.Steps(-1); err != nil {
 		t.Fatalf("000131 down: %v", err)
 	}
+	cleaned := map[string]string{}
+	for id, want := range changed {
+		cleaned[id] = stored(id)
+		if got := value(`SELECT (desired_state - '_revision')::text FROM agents WHERE id = $1`, id); got != want {
+			t.Errorf("down left %s, want %s", got, want)
+		}
+		if value(`SELECT ((desired_state ->> '_revision')::bigint > 3)::text FROM agents WHERE id = $1`, id) != "true" {
+			t.Errorf("down did not move the revision: %s", cleaned[id])
+		}
+	}
 	runFile("down")
+	for id, want := range cleaned {
+		kept[id] = want // a second run changes nothing
+	}
+	for id, want := range kept {
+		if got := stored(id); got != want {
+			t.Errorf("a state that had to stay changed: %s, want %s", got, want)
+		}
+	}
 	if columns() != "0" || value(`SELECT name FROM ebpf_trace_policies WHERE agent_id = $1`, agent) != "kill-nc" {
 		t.Fatal("down left the column or lost the policy")
 	}
