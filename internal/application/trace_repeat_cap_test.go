@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -586,6 +587,62 @@ func TestIngestRejectedTraceBatchDoesNotUseTheWindow(t *testing.T) {
 	}
 	if len(store.traceRows) != 20 {
 		t.Fatalf("stored %d rows after the retry, want 20", len(store.traceRows))
+	}
+}
+
+// An update admitted before the refused batch with its event is sent again would leave the event
+// as it was, so it waits; the refused batch itself and other agents do not.
+func TestOutcomeUpdatesWaitForARefusedBatch(t *testing.T) {
+	c, clock := newRepeatTestCap()
+	store := &fakeTelemetryStore{projectID: "p-cap", hostID: "h"}
+	svc := &HostTelemetryIngest{Telemetry: store, Hosts: fakeHeartbeats{}, Rules: &fakeRules{}, Incidents: &fakeIncidents{}, repeats: c}
+	full := false
+	var admitted []string
+	svc.traceAdmission = func(_ context.Context, agentID string, rows []domain.TraceEventRow) error {
+		if full {
+			return errors.New("queue full")
+		}
+		admitted = append(admitted, agentID+" "+rows[0].EventID)
+		return nil
+	}
+	send := func(agentID, batchID, eventID string, update bool) error {
+		return svc.IngestDecoded(context.Background(), "p-cap", agentID, "", &HostTelemetryPayload{BatchID: batchID, TraceEvents: []TraceEventPayload{{
+			Timestamp: clock.t.Format(time.RFC3339Nano), EventID: eventID, EventName: "kill", Category: "process",
+			Severity: 4, SeverityName: "critical", OutcomeUpdate: update,
+		}}})
+	}
+	full = true
+	if send("a", "batch-1", "one", true) == nil {
+		t.Fatal("a refused batch reported success")
+	}
+	full = false
+	if err := send("a", "batch-2", "two", true); !errors.Is(err, errBehindRefusal) {
+		t.Fatalf("update behind a refused batch: %v", err)
+	}
+	for _, ok := range []struct {
+		agent, batch, event string
+		update              bool
+	}{
+		{"b", "batch-9", "other", true},  // another agent
+		{"a", "batch-3", "plain", false}, // no outcome update
+		{"a", "", "http", true},          // never sent again
+		{"a", "batch-1", "one", true},    // the refused batch
+	} {
+		if err := send(ok.agent, ok.batch, ok.event, ok.update); err != nil {
+			t.Fatalf("%+v: %v", ok, err)
+		}
+	}
+	if err := send("a", "batch-2", "two", true); !errors.Is(err, errBehindRefusal) {
+		t.Fatalf("within the hold: %v", err)
+	}
+	v, _ := svc.refused.Load("a")
+	r := v.(refusedBatch)
+	svc.refused.Store("a", refusedBatch{id: r.id, at: r.at.Add(-refusalHold)})
+	if err := send("a", "batch-2", "two", true); err != nil {
+		t.Fatalf("after the hold: %v", err)
+	}
+	if want := []string{"b other", "a plain", "a http", "a one", "a two"}; !slices.Equal(admitted, want) {
+		t.Fatalf("admitted %v, want %v", admitted, want)
 	}
 }
 
