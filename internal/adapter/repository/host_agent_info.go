@@ -128,8 +128,9 @@ func (r *EBPFRepo) UpdateAgentWAFHealth(ctx context.Context, projectID, agentID 
 }
 
 // UpdateAgentFeatures stores what the WAF agent reported in Hello: whether it can run script rules
-// (engine.AgentScriptRules), whether it supports maintenance mode (engine.AgentMaintenanceMode) and
-// whether it serves TLS certificates (engine.AgentTLSCertificates); nil = unknown. Called on every
+// (engine.AgentScriptRules), whether it supports maintenance mode (engine.AgentMaintenanceMode),
+// whether it serves TLS certificates (engine.AgentTLSCertificates) and whether it applies each_value in
+// custom rules (engine.AgentRuleEachValue); nil = unknown. Called on every
 // connect, so an agent replaced by an older build goes back to unknown or false. An unchanged row is
 // not written: many connects of one agent would queue on its row lock and hold the pool.
 //
@@ -140,7 +141,7 @@ func (r *EBPFRepo) UpdateAgentWAFHealth(ctx context.Context, projectID, agentID 
 // flag from any stream, as the other two flags. A row can have a host without such a credential: a
 // project-wide agent that a host was linked to by its host name, whose own stream must still write
 // the flag.
-func (r *EBPFRepo) UpdateAgentFeatures(ctx context.Context, projectID, agentID string, scriptRules, maintenance, tlsCertificates *bool, hostBound bool) error {
+func (r *EBPFRepo) UpdateAgentFeatures(ctx context.Context, projectID, agentID string, scriptRules, maintenance, tlsCertificates, eachValue *bool, hostBound bool) error {
 	if r == nil || r.pool == nil {
 		return nil
 	}
@@ -149,10 +150,11 @@ func (r *EBPFRepo) UpdateAgentFeatures(ctx context.Context, projectID, agentID s
 		               AND c.host_id = agents.host_id AND c.agent_kind = 'waf' AND c.agent_name = agents.name
 		        ) THEN $5::boolean ELSE tls_certificates END`
 	_, err := r.pool.Exec(ctx,
-		`UPDATE agents SET script_rules = $3, maintenance_mode = $4, tls_certificates = `+tlsFlag+`
+		`UPDATE agents SET script_rules = $3, maintenance_mode = $4, tls_certificates = `+tlsFlag+`, rule_each_value = $7
 		 WHERE deleted_at IS NULL AND id = $1 AND project_id = $2
-		   AND (script_rules, maintenance_mode, tls_certificates) IS DISTINCT FROM ($3::boolean, $4::boolean, `+tlsFlag+`)`,
-		agentID, projectID, scriptRules, maintenance, tlsCertificates, hostBound)
+		   AND (script_rules, maintenance_mode, tls_certificates, rule_each_value)
+		       IS DISTINCT FROM ($3::boolean, $4::boolean, `+tlsFlag+`, $7::boolean)`,
+		agentID, projectID, scriptRules, maintenance, tlsCertificates, hostBound, eachValue)
 	return err
 }
 
@@ -166,6 +168,18 @@ func (r *EBPFRepo) AgentScriptRules(ctx context.Context, agentID string) (*bool,
 		err = nil
 	}
 	return scriptRules, err
+}
+
+// AgentRuleEachValue returns what UpdateAgentFeatures stored for the agent: whether it applies each_value
+// in custom rules. nil when unknown, when the agent is a host agent, or when it does not exist.
+func (r *EBPFRepo) AgentRuleEachValue(ctx context.Context, agentID string) (*bool, error) {
+	var eachValue *bool
+	err := r.pool.QueryRow(ctx,
+		`SELECT rule_each_value FROM agents WHERE deleted_at IS NULL AND id = $1`, agentID).Scan(&eachValue)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = nil
+	}
+	return eachValue, err
 }
 
 // AgentMaintenanceMode returns what UpdateAgentFeatures stored for the agent: whether it supports

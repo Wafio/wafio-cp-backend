@@ -240,7 +240,7 @@ func TestDBUpdateAgentFeaturesStoresTLSCertificates(t *testing.T) {
 		{&yes, &yes, &no, [3]string{"true", "true", "false"}},
 		{nil, &no, nil, [3]string{"null", "false", "null"}},
 	} {
-		if err := f.repo.EBPF.UpdateAgentFeatures(ctx, f.project, agent, tc.scripts, tc.maintenance, tc.tls, false); err != nil {
+		if err := f.repo.EBPF.UpdateAgentFeatures(ctx, f.project, agent, tc.scripts, tc.maintenance, tc.tls, nil, false); err != nil {
 			t.Fatal(err)
 		}
 		if got := read(); got != tc.want {
@@ -248,7 +248,7 @@ func TestDBUpdateAgentFeaturesStoresTLSCertificates(t *testing.T) {
 		}
 	}
 	// Another project's call does not touch the agent.
-	if err := f.repo.EBPF.UpdateAgentFeatures(ctx, f.second().project, agent, &yes, &yes, &yes, true); err != nil {
+	if err := f.repo.EBPF.UpdateAgentFeatures(ctx, f.second().project, agent, &yes, &yes, &yes, nil, true); err != nil {
 		t.Fatal(err)
 	}
 	if got := read(); got != [3]string{"null", "false", "null"} {
@@ -288,7 +288,7 @@ func TestDBUpdateAgentFeaturesTLSFlagOfAHostAgent(t *testing.T) {
 
 	write := func(agent string, scripts, tls *bool, bound bool) {
 		t.Helper()
-		if err := f.repo.EBPF.UpdateAgentFeatures(ctx, f.project, agent, scripts, nil, tls, bound); err != nil {
+		if err := f.repo.EBPF.UpdateAgentFeatures(ctx, f.project, agent, scripts, nil, tls, nil, bound); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -326,6 +326,13 @@ func TestWAFObservabilityAgainstPostgres(t *testing.T) {
 	if _, err := pool.Exec(ctx, `ALTER TABLE agents ADD COLUMN maintenance_mode BOOLEAN, ADD COLUMN tls_certificates BOOLEAN`); err != nil {
 		t.Fatalf("feature columns: %v", err)
 	}
+	// 000132 adds rule_each_value, which UpdateAgentFeatures writes too.
+	up132 := readMigration(t, "000132_agent_rule_each_value.up.sql")
+	for i := 0; i < 2; i++ {
+		if _, err := pool.Exec(ctx, up132); err != nil {
+			t.Fatalf("000132 up (run %d): %v", i+1, err)
+		}
+	}
 	// The write of the TLS flag asks whether a credential is bound to the agent row; only the columns it reads exist here.
 	if _, err := pool.Exec(ctx, `CREATE TABLE mtls_credentials (id uuid PRIMARY KEY, project_id uuid, host_id uuid, agent_kind text, agent_name text)`); err != nil {
 		t.Fatalf("credentials table: %v", err)
@@ -418,10 +425,10 @@ func TestWAFObservabilityAgainstPostgres(t *testing.T) {
 		t.Fatalf("an agent that never reported script rules must read NULL: %+v", got)
 	}
 	no := false
-	if err := ebpf.UpdateAgentFeatures(ctx, projectID, wafID, &no, nil, nil, true); err != nil {
+	if err := ebpf.UpdateAgentFeatures(ctx, projectID, wafID, &no, nil, nil, nil, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := ebpf.UpdateAgentFeatures(ctx, otherProject, oldID, &no, nil, nil, true); err != nil {
+	if err := ebpf.UpdateAgentFeatures(ctx, otherProject, oldID, &no, nil, nil, nil, true); err != nil {
 		t.Fatal(err)
 	}
 	if sr, err := ebpf.AgentScriptRules(ctx, wafID); err != nil || sr == nil || *sr {

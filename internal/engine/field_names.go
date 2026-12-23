@@ -15,7 +15,7 @@ import (
 //     through bracket names with any index between the named segments
 //     (FormField: "employees.photo" names employees[0][photo] and
 //     employees[a][photo]).
-//   - JSON: a dot path (RewriteJSONPath). Keys match case-insensitively, a key
+//   - JSON: a dot path (followJSONPath). Keys match case-insensitively, a key
 //     may hold several segments ({"user.email": …}), and arrays are walked at
 //     the root and between segments.
 
@@ -208,54 +208,22 @@ func MultipartPartNames(p *multipart.Part) []string {
 	return names
 }
 
-// RewriteJSONPath replaces every value the dot path field names in node with
-// fn(value). With whole, a named array is one value; otherwise each element
-// is (nested arrays too).
-func RewriteJSONPath(node any, field string, whole bool, fn func(any) any) {
+// followJSONPath calls visit with every value the dot path field names in node (a named array as one
+// value), with every member or with last only the last of a repeated name.
+func followJSONPath(node any, field string, last bool, visit func(any)) {
 	switch v := node.(type) {
-	case map[string]any:
-		for key, child := range v {
-			switch {
+	case JSONObject:
+		for m := range v.members(last) {
+			switch key := m.Name; {
 			case strings.EqualFold(key, field):
-				v[key] = rewriteJSONLeaf(child, whole, fn)
+				visit(m.Value)
 			case len(field) > len(key) && field[len(key)] == '.' && strings.EqualFold(field[:len(key)], key):
-				RewriteJSONPath(child, field[len(key)+1:], whole, fn)
+				followJSONPath(m.Value, field[len(key)+1:], last, visit)
 			}
 		}
 	case []any:
 		for _, elem := range v {
-			RewriteJSONPath(elem, field, whole, fn)
+			followJSONPath(elem, field, last, visit)
 		}
 	}
-}
-
-// WalkJSONPath calls visit with every value the dot path field names in node
-// (a named array as one value), like RewriteJSONPath without writing.
-func WalkJSONPath(node any, field string, visit func(any)) {
-	switch v := node.(type) {
-	case map[string]any:
-		for key, child := range v {
-			switch {
-			case strings.EqualFold(key, field):
-				visit(child)
-			case len(field) > len(key) && field[len(key)] == '.' && strings.EqualFold(field[:len(key)], key):
-				WalkJSONPath(child, field[len(key)+1:], visit)
-			}
-		}
-	case []any:
-		for _, elem := range v {
-			WalkJSONPath(elem, field, visit)
-		}
-	}
-}
-
-func rewriteJSONLeaf(v any, whole bool, fn func(any) any) any {
-	list, ok := v.([]any)
-	if whole || !ok {
-		return fn(v)
-	}
-	for i := range list {
-		list[i] = rewriteJSONLeaf(list[i], whole, fn)
-	}
-	return list
 }
