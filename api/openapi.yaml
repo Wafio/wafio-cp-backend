@@ -27757,11 +27757,11 @@ components:
       properties:
         ebpf:
           type: object
-          description: Firewall status as in GET /host/status (agent-reported JSON) with agent_online added.
+          description: Firewall status as in GET /host/status (agent-reported JSON) with agent_online and the control plane's coverage notes added.
           additionalProperties: true
         trace:
           type: object
-          description: Runtime tracing status (agent-reported JSON) with agent_online added.
+          description: Runtime tracing status (agent-reported JSON) with agent_online added and, as in GET /host/trace/status, enforcement_coverage_supported and the coverage notes.
           additionalProperties: true
         agent_online:
           type: boolean

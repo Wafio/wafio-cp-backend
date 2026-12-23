@@ -58,17 +58,17 @@ func (h *HostPolicyHandler) GetTraceStatus(c fiber.Ctx) error {
 	}
 	if traceRaw, ok := m["trace"]; ok {
 		// Inject agent_online so the UI can render liveness without a separate call.
-		var traceMap map[string]interface{}
-		if json.Unmarshal(traceRaw, &traceMap) == nil {
-			traceMap["agent_online"] = agentOnline
+		var traceMap map[string]json.RawMessage
+		if json.Unmarshal(traceRaw, &traceMap) == nil && traceMap != nil {
+			setStatusField(traceMap, "agent_online", agentOnline)
 			if reader, ok := h.GRPCSrv.(interface {
 				HostBundleStatus(string, string) map[string]agentserver.HostBundleApplyStatus
 			}); ok && agent != nil {
-				traceMap["bundle_status"] = reader.HostBundleStatus(agentID, agent.ProjectID)
-				traceMap["ingestion"] = h.Repo.EBPF.IngestionStatus(agentID)
+				setStatusField(traceMap, "bundle_status", reader.HostBundleStatus(agentID, agent.ProjectID))
+				setStatusField(traceMap, "ingestion", h.Repo.EBPF.IngestionStatus(agentID))
 			}
 			if agentErr == nil && agent != nil && agent.LastSeen != nil {
-				traceMap["agent_last_seen"] = agent.LastSeen
+				setStatusField(traceMap, "agent_last_seen", agent.LastSeen)
 			}
 			if agentErr == nil && agent != nil {
 				h.addEnforcementCoverage(c.Context(), agent.ProjectID, agentID, traceMap)
@@ -81,12 +81,12 @@ func (h *HostPolicyHandler) GetTraceStatus(c fiber.Ctx) error {
 
 // addEnforcementCoverage says whether the connected agent applies full coverage, and notes a
 // stored full policy it applies as standard.
-func (h *HostPolicyHandler) addEnforcementCoverage(ctx context.Context, projectID, agentID string, status map[string]any) {
+func (h *HostPolicyHandler) addEnforcementCoverage(ctx context.Context, projectID, agentID string, status map[string]json.RawMessage) {
 	supported, connected := h.hostFeature(projectID, agentID, hostpolicy.EnforcementCoverageFeature)
 	if !connected {
 		return
 	}
-	status["enforcement_coverage_supported"] = supported
+	setStatusField(status, "enforcement_coverage_supported", supported)
 	if supported {
 		return
 	}
@@ -94,8 +94,7 @@ func (h *HostPolicyHandler) addEnforcementCoverage(ctx context.Context, projectI
 	if err == nil && slices.ContainsFunc(rows, func(r repository.TracePolicyRow) bool {
 		return r.Enabled && r.EnforcementCoverage == hostpolicy.EnforcementCoverageFull
 	}) {
-		notes, _ := status["coverage_warnings"].([]any)
-		status["coverage_warnings"] = append(notes, enforcementCoverageUnsupported.Message)
+		addCoverageWarning(status, enforcementCoverageUnsupported.Message)
 	}
 }
 

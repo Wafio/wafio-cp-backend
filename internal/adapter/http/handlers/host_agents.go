@@ -136,6 +136,13 @@ func (h *HostPolicyHandler) addCoverageNotes(ctx context.Context, projectID, age
 	}
 }
 
+// setStatusField puts v into a status object whose other values stay as the agent sent them.
+func setStatusField(status map[string]json.RawMessage, key string, v any) {
+	if encoded, err := json.Marshal(v); err == nil {
+		status[key] = encoded
+	}
+}
+
 func addCoverageWarning(status map[string]json.RawMessage, note string) {
 	var notes []string
 	_ = json.Unmarshal(status["coverage_warnings"], &notes)

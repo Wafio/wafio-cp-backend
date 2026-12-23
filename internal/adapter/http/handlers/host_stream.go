@@ -30,6 +30,8 @@ type HostStreamHandler struct {
 	// the stream is refused.
 	Guard       StreamGuard
 	activeConns atomic.Int64
+	// Policy adds to a status frame the notes GET status adds; nil = none.
+	Policy *HostPolicyHandler
 	// hub caps open streams and shares one poller per agent.
 	hub hostStreamHub
 	// frameSource replaces the repository reads (tests only). cursor is
@@ -613,7 +615,8 @@ func (h *HostStreamHandler) buildStatus(agentID string) (any, bool) {
 	// Compute agent liveness (same logic as GetStatus REST endpoint).
 	const agentLivenessWindow = 90 * time.Second
 	agentOnline := false
-	if agent, err := h.Repo.EBPF.GetAgentByID(ctx, agentID); err == nil && agent != nil && agent.LastSeen != nil {
+	agent, agentErr := h.Repo.EBPF.GetAgentByID(ctx, agentID)
+	if agentErr == nil && agent != nil && agent.LastSeen != nil {
 		agentOnline = time.Since(*agent.LastSeen) <= agentLivenessWindow
 	}
 	if !agentOnline {
@@ -636,14 +639,20 @@ func (h *HostStreamHandler) buildStatus(agentID string) (any, bool) {
 		return nil, false
 	}
 	for _, key := range []string{"ebpf", "trace"} {
-		if raw, ok := m[key]; ok {
-			var inner map[string]interface{}
-			if json.Unmarshal(raw, &inner) == nil {
-				inner["agent_online"] = agentOnline
-				if updated, err := json.Marshal(inner); err == nil {
-					m[key] = updated
-				}
+		var inner map[string]json.RawMessage
+		if json.Unmarshal(m[key], &inner) != nil || inner == nil {
+			continue
+		}
+		setStatusField(inner, "agent_online", agentOnline)
+		if h.Policy != nil && agentErr == nil && agent != nil {
+			if key == "ebpf" {
+				h.Policy.addCoverageNotes(ctx, agent.ProjectID, agentID, inner)
+			} else {
+				h.Policy.addEnforcementCoverage(ctx, agent.ProjectID, agentID, inner)
 			}
+		}
+		if updated, err := json.Marshal(inner); err == nil {
+			m[key] = updated
 		}
 	}
 	return m, true
