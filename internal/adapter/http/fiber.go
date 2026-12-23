@@ -393,7 +393,7 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	}
 	hostH.StartFirewallCacheWarmer(ctx)
 	go seedBuiltinRules(ctx, repo, startupSeedDelay)
-	hostStream := &handlers.HostStreamHandler{Repo: repo, Guard: streamGuard}
+	hostStream := &handlers.HostStreamHandler{Repo: repo, Guard: streamGuard, Policy: hostH}
 	if agentServer != nil {
 		hostStream.Live = agentServer
 	}

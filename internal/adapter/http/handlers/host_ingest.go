@@ -202,8 +202,10 @@ func (m firewallRuleHitMerger) MergeFirewallRuleHits(ctx context.Context, projec
 	for _, e := range stats.Allowlist {
 		alMap[e.IP] = e.HitCount
 	}
+	// Canonical: the agent may report a protocol by number where the rule names it.
 	ppKey := func(port uint16, proto, dir string) string {
-		return fmt.Sprintf("%d/%s/%s", port, proto, dir)
+		p := hostpolicy.CanonicalPortPolicy(hostpolicy.PortPolicyAPI{Port: port, Proto: proto, Direction: dir})
+		return fmt.Sprintf("%d/%s/%s", p.Port, p.Proto, p.Direction)
 	}
 	ppMap := make(map[string]uint64, len(stats.PortPolicies))
 	for _, p := range stats.PortPolicies {

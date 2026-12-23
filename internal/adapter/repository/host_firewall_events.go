@@ -30,6 +30,7 @@ func (r *EBPFRepo) InsertEvents(ctx context.Context, agentID string, events []EB
 			Action:   e.Action,
 			Reason:   e.Reason,
 			TCPFlags: e.TCPFlags,
+			ICMPType: e.ICMPType,
 			PktLen:   e.PktLen,
 			RuleID:   e.RuleID,
 		}
@@ -45,19 +46,7 @@ func (r *EBPFRepo) RecentEvents(ctx context.Context, agentID string, limit int) 
 	docs := r.store.RecentFirewallEventsAll(agentID, limit)
 	out := make([]EBPFEventRow, len(docs))
 	for i, d := range docs {
-		out[i] = EBPFEventRow{
-			SrcIP:     d.SrcIP,
-			DstIP:     d.DstIP,
-			SrcPort:   d.SrcPort,
-			DstPort:   d.DstPort,
-			Proto:     d.Proto,
-			Action:    d.Action,
-			Reason:    d.Reason,
-			TCPFlags:  d.TCPFlags,
-			PktLen:    d.PktLen,
-			RuleID:    d.RuleID,
-			EventTime: time.Unix(d.Ts, 0).UTC(),
-		}
+		out[i] = fwEventRow(d)
 	}
 	return out, nil
 }
@@ -71,19 +60,7 @@ func (r *EBPFRepo) RecentEventsSince(ctx context.Context, agentID string, since 
 	docs := r.store.RecentFirewallEventsSince(agentID, since.Unix(), limit)
 	out := make([]EBPFEventRow, len(docs))
 	for i, d := range docs {
-		out[i] = EBPFEventRow{
-			SrcIP:     d.SrcIP,
-			DstIP:     d.DstIP,
-			SrcPort:   d.SrcPort,
-			DstPort:   d.DstPort,
-			Proto:     d.Proto,
-			Action:    d.Action,
-			Reason:    d.Reason,
-			TCPFlags:  d.TCPFlags,
-			PktLen:    d.PktLen,
-			RuleID:    d.RuleID,
-			EventTime: time.Unix(d.Ts, 0).UTC(),
-		}
+		out[i] = fwEventRow(d)
 	}
 	return out, nil
 }
@@ -134,19 +111,7 @@ func (r *EBPFRepo) RecentEventsMulti(ctx context.Context, agentIDs []string, lim
 	docs := r.store.RecentFirewallEventsMultiRing(agentIDs, limit)
 	out := make([]EBPFEventRow, len(docs))
 	for i, d := range docs {
-		out[i] = EBPFEventRow{
-			SrcIP:     d.SrcIP,
-			DstIP:     d.DstIP,
-			SrcPort:   d.SrcPort,
-			DstPort:   d.DstPort,
-			Proto:     d.Proto,
-			Action:    d.Action,
-			Reason:    d.Reason,
-			TCPFlags:  d.TCPFlags,
-			PktLen:    d.PktLen,
-			RuleID:    d.RuleID,
-			EventTime: time.Unix(d.Ts, 0).UTC(),
-		}
+		out[i] = fwEventRow(d)
 	}
 	return out, nil
 }
