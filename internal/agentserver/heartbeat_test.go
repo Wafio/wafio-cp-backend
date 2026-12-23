@@ -1,9 +1,6 @@
 package agentserver
 
 import (
-	"bytes"
-	"log"
-	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -22,9 +19,7 @@ func healthBeat(panics uint64, hostInfo string) *agentv1.Heartbeat {
 
 // An oversized HostInfo is ignored and logged once; nothing else of a message is held.
 func TestTrimHeartbeat(t *testing.T) {
-	var logged bytes.Buffer
-	log.SetOutput(&logged)
-	defer log.SetOutput(os.Stderr)
+	logged := captureLog(t)
 	ss := &streamSession{h: &streamHandle{projectID: e2eProject, agentName: e2eAgent}}
 	for range 3 {
 		hb := healthBeat(1, strings.Repeat("x", maxHostInfoBytes+1))
