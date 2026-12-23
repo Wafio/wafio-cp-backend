@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/wafio/wafio-cp-backend/internal/domain"
@@ -172,23 +173,52 @@ func TestDryRunConditionLogic(t *testing.T) {
 	}
 }
 
-func TestDryRunWildcardWork(t *testing.T) {
-	// The limit is 1<<27 pattern bytes × value bytes: 2048×65535 on the URI and 2048×1 on the path.
-	long := strings.Repeat("z", engine.MaxValueLen)
-	atLimit := []domain.CustomRuleCondition{cond("uri", "wildcard", long), cond("path", "wildcard", long)}
-	over := append(slices.Clone(atLimit), cond("path", "wildcard", "z"))
+// A dry run costs at most about a second: a rule and its trace together are refused past that, whatever
+// the operator. A save is not.
+func TestDryRunWork(t *testing.T) {
+	// The limit is 1<<27 units. A wildcard costs its length × the text's, and the trace reads it again.
+	long := cond("uri", "wildcard", strings.Repeat("z", 1000))
 	sample := map[string]any{"path": "/", "query": strings.Repeat("a", maxSampleStringBytes-3)}
+	body := map[string]any{"path": "/", "content_type": "application/json",
+		"body": `{"a":"` + strings.Repeat("a", 1<<20-10) + `"}`}
+	// A program of some 200 instructions over 1 MiB.
+	costly := cond("json", "matches", "(?i)[a-z ]{1,100}z1")
+	// Half a million values, each held against the patterns of every condition. A pattern is compiled
+	// once for a dry run, not once for each value.
+	numbers := map[string]any{"path": "/", "content_type": "application/json", "body": `{"a":[` + strings.Repeat("1,", 520_000) + `1]}`}
+	each := cond("json", "matches", "zz")
+	on := true
+	each.EachValue = &on
 	for name, run := range map[string]func(*testing.T, map[string]any, ...domain.CustomRuleCondition) (int, map[string]any){
 		"gui": guiDryRun, "tuning": tuningDryRun,
 	} {
-		if status, got := run(t, sample, atLimit...); status != fiber.StatusOK {
-			t.Errorf("%s at the limit: %d %v", name, status, got)
+		if status, got := run(t, sample, long); status != fiber.StatusOK {
+			t.Errorf("%s under the limit: %d %v", name, status, got)
 		}
-		status, got := run(t, sample, over...)
-		if status != fiber.StatusBadRequest || !strings.Contains(fmt.Sprint(got["error"]), "too large for these wildcard patterns") {
-			t.Errorf("%s over: %d %v", name, status, got)
+		for what, refused := range map[string]struct {
+			sample map[string]any
+			conds  []domain.CustomRuleCondition
+		}{
+			"two wildcards": {sample, []domain.CustomRuleCondition{long, long}},
+			"a regex":       {body, []domain.CustomRuleCondition{costly}},
+			"many values":   {numbers, slices.Repeat([]domain.CustomRuleCondition{each}, 64)},
+		} {
+			start := time.Now()
+			status, got := run(t, refused.sample, refused.conds...)
+			if status != fiber.StatusBadRequest || got["error"] != engine.ErrDryRunWork.Error() {
+				t.Errorf("%s %s: %d %v", name, what, status, got)
+			}
+			if took := time.Since(start); took > 20*time.Second {
+				t.Errorf("%s %s took %v", name, what, took)
+			}
+		}
+		// A plain look at a long body is cheap, many times over too.
+		many := slices.Repeat([]domain.CustomRuleCondition{cond("json", "contains", "zz")}, 64)
+		if status, got := run(t, body, many...); status != fiber.StatusOK {
+			t.Errorf("%s 64 plain conditions: %d %v", name, status, got)
 		}
 	}
+	over := []domain.CustomRuleCondition{long, long}
 	if err := validateCustomRuleBody("gui", "block", "and", over, "", nil, nil); err != nil {
 		t.Errorf("save: %v", err)
 	}

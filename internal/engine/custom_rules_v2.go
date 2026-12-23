@@ -34,6 +34,20 @@ type ParsedBody struct {
 	// ParseError is non-empty when the body declared JSON/urlencoded/multipart
 	// but failed to parse.
 	ParseError string
+	// texts holds the joined texts of JSON targets already read: a dry run asks for each many times.
+	texts  map[textKey]string
+	byName *namedText
+}
+
+type textKey struct {
+	field, scope string
+	last         bool
+}
+
+// namedText is what "json" without a pointer reads by dotted name.
+type namedText struct {
+	text   string
+	shared bool
 }
 
 // FormValue is one name=value pair of a form body or query string.

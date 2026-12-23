@@ -85,6 +85,8 @@ type WAFRuleContext struct {
 	MoreHeaders, MoreCookies []FormValue
 	// Work bounds testing single values and records what rules could not read. nil = unlimited.
 	Work *RuleWork
+	// CPU bounds what a dry run may cost, over the rule and its trace. nil = unlimited.
+	CPU *DryRunWork
 
 	// Post-decision context, read by the score, action and detected conditions.
 	Score    float64
@@ -182,45 +184,44 @@ func matchGUIRule(r *CustomGUIRule, ctx *WAFRuleContext) bool {
 	return hit && (restricting || !read || !ctx.Parsed.Unread)
 }
 
-// maxWildcardWork bounds the wildcard matching of one dry run, in pattern bytes × value bytes:
-// filepath.Match costs that product, a few nanoseconds a unit at worst.
-const maxWildcardWork = 1 << 27
+// maxDryRunWork bounds what one dry run may cost, the rule and its trace together, in units of one regex
+// instruction over one byte, a few nanoseconds each: about a second of one core.
+const maxDryRunWork = 1 << 27
 
-// CheckWildcardWork refuses a dry run whose wildcard conditions would take too long against ctx.
-// A save is not affected, and a smaller sample tries the same rule.
-func CheckWildcardWork(conds []RuleCondition, ctx *WAFRuleContext) error {
-	work := 0
-	for i := range conds {
-		c := &conds[i]
-		if c.Operator != "wildcard" {
-			continue
-		}
-		add := func(value string) bool {
-			if len(c.Transforms) > 0 {
-				value = applyTransformsSafe(value, c.Transforms)
-			}
-			work += len(c.Value) * len(value)
-			return work > maxWildcardWork
-		}
-		text := getFieldValue(c.Field, c.BodyScope, true, ctx)
-		add(text)
-		if p := ctx.jsonBody(); p != nil && readsJSON(c, ctx) {
-			if named, shared := dottedText(p.JSON, true, true); shared && isBareJSON(c.Field) {
-				add(named)
-			}
-			if full := getFieldValue(c.Field, c.BodyScope, false, ctx); full != text {
-				add(full)
-			}
-		}
-		if c.EachValue {
-			anyValue(c.Field, c.BodyScope, ctx, add)
-		}
-	}
-	if work > maxWildcardWork {
-		return errors.New("the sample is too large for these wildcard patterns: shorten the sample or the patterns")
-	}
-	return nil
+// ErrDryRunWork refuses a dry run that would cost more. A save is not affected, and a smaller sample
+// tries the same rule.
+var ErrDryRunWork = errors.New("the sample is too large for these conditions: shorten the sample or the patterns")
+
+// DryRunWork is what a dry run may still spend. nil = unlimited.
+type DryRunWork struct {
+	left meter
+	// regexes holds the patterns compiled for this dry run: they are not registered, and compiling one
+	// for each value it is held against would cost more than holding it.
+	regexes map[string]ruleRegexEntry
 }
+
+// NewDryRunWork returns the budget of one dry run.
+func NewDryRunWork() *DryRunWork {
+	return &DryRunWork{left: meter{left: maxDryRunWork}, regexes: map[string]ruleRegexEntry{}}
+}
+
+func (w *DryRunWork) regex(pattern string) ruleRegexEntry {
+	if w == nil {
+		return ruleRegexLookup(pattern)
+	}
+	e, ok := w.regexes[pattern]
+	if !ok {
+		e = ruleRegexLookup(pattern)
+		w.regexes[pattern] = e
+	}
+	return e
+}
+
+// pays takes the cost of work about to be done; false when it must not be.
+func (w *DryRunWork) pays(cost int) bool { return w == nil || w.left.take(int64(cost)) }
+
+// Exceeded reports that something was left undone, so that the dry run has no answer.
+func (w *DryRunWork) Exceeded() bool { return w != nil && w.left.spent }
 
 // evalOperator applies an operator to a RESOLVED value. caseSensitive only
 // affects string operators (default insensitive); regex is always sensitive.
@@ -377,6 +378,25 @@ func containsWordBounded(hay, needle string) bool {
 // bodyScope is the per-condition BodyScope, used by json fields only. With
 // last, only the last value of a repeated JSON name is read.
 func getFieldValue(field, bodyScope string, last bool, ctx *WAFRuleContext) string {
+	base, _ := splitField(field)
+	p := ctx.jsonBody()
+	if p == nil || base != "json" && base != "param" {
+		return readFieldValue(field, bodyScope, last, ctx)
+	}
+	key := textKey{field, bodyScope, last}
+	text, kept := p.texts[key]
+	if !kept {
+		text = readFieldValue(field, bodyScope, last, ctx)
+		ctx.CPU.pays(len(text))
+		if p.texts == nil {
+			p.texts = map[textKey]string{}
+		}
+		p.texts[key] = text
+	}
+	return text
+}
+
+func readFieldValue(field, bodyScope string, last bool, ctx *WAFRuleContext) string {
 	base, name, hasName := strings.Cut(field, ":")
 	switch strings.ToLower(base) {
 	case "path":

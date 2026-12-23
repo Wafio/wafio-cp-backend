@@ -188,6 +188,9 @@ func evalCondition(c *RuleCondition, ctx *WAFRuleContext) bool {
 	return held
 }
 
+// callWork is what testing one value costs a dry run besides its bytes, in the units of maxDryRunWork.
+const callWork = 32
+
 // pays says which regex budget a text is paid from.
 type pays int
 
@@ -211,8 +214,8 @@ func onJoinedTexts(c *RuleCondition, ctx *WAFRuleContext, restricting, every boo
 	all = held
 	var others []string
 	if bare {
-		if named, shared := dottedText(ctx.Parsed.JSON, true, true); shared {
-			others = append(others, named)
+		if named := ctx.textByName(); named.shared {
+			others = append(others, named.text)
 		}
 	}
 	if every && json && (bare || ctx.Parsed.Repeats) {
@@ -225,6 +228,16 @@ func onJoinedTexts(c *RuleCondition, ctx *WAFRuleContext, restricting, every boo
 		held, all = held || hit, all && hit
 	}
 	return held, all
+}
+
+func (ctx *WAFRuleContext) textByName() *namedText {
+	p := ctx.Parsed
+	if p.byName == nil {
+		text, shared := dottedText(p.JSON, true, true)
+		ctx.CPU.pays(len(text))
+		p.byName = &namedText{text, shared}
+	}
+	return p.byName
 }
 
 // onText is c against one text. When that of a long JSON body cannot be paid for, a rule that restricts
@@ -260,6 +273,10 @@ func paidValue(c *RuleCondition, value string, budget pays, ctx *WAFRuleContext,
 		if long && !single && !ctx.Work.paysForTransforms(c.Transforms, sent) {
 			return false, false
 		}
+		// What a dry run cannot pay for is not done, and it then has no answer at all.
+		if !ctx.CPU.pays(len(c.Transforms) * sent) {
+			return false, true
+		}
 		value = applyTransformsSafe(value, c.Transforms)
 	}
 	if single && strings.TrimSpace(value) == "" {
@@ -272,21 +289,35 @@ func paidValue(c *RuleCondition, value string, budget pays, ctx *WAFRuleContext,
 				return false, false
 			}
 		}
+		work := (len(value) + len(c.Value)) / 4
+		switch c.Operator {
+		case "wildcard":
+			work = len(c.Value) * len(value)
+		case "in", "not_in": // the list is split and compared entry by entry
+			work = len(value)/4 + len(c.Value)
+		}
+		if !ctx.CPU.pays(callWork + work) {
+			return false, true
+		}
 		return evalOperator(c.Operator, c.Value, value, c.CaseSensitive) != c.Negate, true
 	}
 	// An invalid or over-budget pattern never matches, negated or not: a negated condition that cannot
 	// match would match every request. Neither does one the request's regex budget cannot pay for; the
 	// caller then marks the verdict incomplete.
-	e := ruleRegexLookup(c.Value)
+	e := ctx.CPU.regex(c.Value)
 	if e.re == nil {
 		return false, true
 	}
 	read := max(len(value), sent) // a transform that shortens the text still read all of it
 	if budget == paysRequest {
-		return ctx.RegexBudget.charge(e.insts, read) && e.re.MatchString(value) != c.Negate, true
+		return ctx.RegexBudget.charge(e.insts, read) && ctx.CPU.pays(callWork+e.insts*len(value)) &&
+			e.re.MatchString(value) != c.Negate, true
 	}
 	if !ctx.RegexBudget.chargeJSON(read, budget == paysLongerJSON) {
 		return false, false
+	}
+	if !ctx.CPU.pays(callWork + e.insts*len(value)) {
+		return false, true
 	}
 	return e.re.MatchString(value) != c.Negate, true
 }
@@ -319,7 +350,7 @@ func onAValue(c *RuleCondition, ctx *WAFRuleContext) bool {
 		if v == text { // tested with the texts
 			return false
 		}
-		if !ctx.Work.paysForValue(c.Transforms, len(v)) {
+		if ctx.CPU.Exceeded() || !ctx.Work.paysForValue(c.Transforms, len(v)) {
 			return true
 		}
 		hit, paid := holdsValue(c, v, paysJSON, ctx, true)

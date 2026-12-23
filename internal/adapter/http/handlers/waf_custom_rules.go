@@ -532,9 +532,6 @@ func (h *WafCustomRulesHandler) ValidateGUI(c fiber.Ctx) error {
 		}
 
 		ctx := buildSampleRuleContext(body.SampleRequest)
-		if err := engine.CheckWildcardWork(tr.Scope.Conditions, ctx); err != nil {
-			return invalidRuleInput(c, err)
-		}
 		plan := engine.ResolveTuningPlan([]engine.TuningRule{tr}, ctx)
 		matched := plan != nil && containsString(plan.MatchedRuleIDs, tr.ID)
 		return dryRunAnswer(c, matched, "", traceTuningScope(tr, matched, ctx), ctx)
@@ -556,9 +553,6 @@ func (h *WafCustomRulesHandler) ValidateGUI(c fiber.Ctx) error {
 	}
 
 	ctx := buildSampleRuleContext(body.SampleRequest)
-	if err := engine.CheckWildcardWork(conds, ctx); err != nil {
-		return invalidRuleInput(c, err)
-	}
 	rule := engine.CustomGUIRule{
 		ID: "preview", Name: "preview", Enabled: true,
 		Logic: logicOrAnd(body.ConditionLogic), Conditions: conds, Action: body.Action,
@@ -580,6 +574,9 @@ func (h *WafCustomRulesHandler) ValidateGUI(c fiber.Ctx) error {
 // dryRunAnswer adds what the agent would flag on the decision: "coverage" lists what the rules could
 // not evaluate and is left out when they evaluated everything.
 func dryRunAnswer(c fiber.Ctx, matched bool, action string, trace []string, ctx *engine.WAFRuleContext) error {
+	if ctx.CPU.Exceeded() {
+		return invalidRuleInput(c, engine.ErrDryRunWork)
+	}
 	answer := fiber.Map{"matched": matched, "action": action}
 	coverage := ctx.Coverage()
 	if len(coverage) > 0 {
@@ -656,6 +653,7 @@ func buildSampleRuleContext(sample map[string]any) *engine.WAFRuleContext {
 		Parsed:        engine.ParseRequestBody(strFromMap(sample, "content_type"), []byte(bodyStr)),
 		RegexBudget:   engine.NewRegexBudget(),
 		Work:          engine.NewRuleWork(),
+		CPU:           engine.NewDryRunWork(),
 	}
 }
 
