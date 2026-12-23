@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 	"github.com/wafio/wafio-cp-backend/internal/engine"
 	agentv1 "github.com/wafio/wafio-cp-backend/shared/agentpb"
 )
@@ -105,5 +106,23 @@ func TestLockoutCacheTTL(t *testing.T) {
 	}
 	if _, ok := c.get("p|a", now.Add(lockoutCacheTTL)); ok {
 		t.Fatal("expired entry served")
+	}
+}
+
+// A request that is only too large is not listed as an active block, whichever agent refused it.
+func TestSizeLimitIsNotAnActiveBlock(t *testing.T) {
+	s := &Server{
+		Repo:         &repository.Repository{EBPF: &repository.EBPFRepo{}},
+		BlockWindow:  NewBlockWindowStore(),
+		agentIDCache: map[string]string{"p1|waf": "a1"},
+	}
+	for _, category := range []string{"BodyLimit", "body_limit", "SQLi"} {
+		s.recordBlockWindowEntry("p1", "waf", &agentv1.WAFDecisionEvent{
+			Action: "block", RemoteIp: "203.0.113.7", Uri: "/upload", Categories: []string{category},
+		}, "/upload")
+	}
+	got := s.BlockWindow.ListActive("p1", "a1")
+	if len(got) != 1 || got[0].Reason != "SQLi" {
+		t.Fatalf("active blocks %+v, want the SQLi one only", got)
 	}
 }
