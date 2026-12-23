@@ -80,6 +80,10 @@ func normalizeContentType(ct string) string {
 func parseJSONBody(raw []byte, p *ParsedBody) {
 	framed := isFramedJSON(p.ContentType)
 	over := !framed && len(raw) > MaxJSONParseBytes
+	// Documents one to a line over the limit are not read and not marked, as on an agent.
+	if over && startsAsJSONLines(raw[:MaxBodyParseBytes]) {
+		return
+	}
 	whole := framed || over
 	if whole {
 		raw = raw[:min(len(raw), MaxBodyParseBytes)]
@@ -93,9 +97,10 @@ func parseJSONBody(raw []byte, p *ParsedBody) {
 	}
 	// Some frameworks read the first document and ignore the rest, so the rules read it too.
 	doc, repeats, trailing, err := decodeJSONTree(raw)
-	// Documents one to a line (bulk requests, log shipping) are a format of their own: up to 64 KiB an
-	// agent reads none of them and marks nothing.
-	if err == nil && !whole && trailing && isJSONLines(raw) {
+	// Documents one to a line (bulk requests, log shipping) are a format of their own: an agent marks
+	// nothing. Up to 64 KiB it reads none, of a longer body the first.
+	lines := err == nil && !whole && trailing && isJSONLines(raw)
+	if lines && len(raw) <= MaxBodyParseBytes {
 		p.ParseError = "invalid json body"
 		return
 	}
@@ -105,22 +110,32 @@ func parseJSONBody(raw []byte, p *ParsedBody) {
 	switch {
 	case over:
 		p.Unread, p.ParseError = true, "body exceeds MaxBodyParseBytes"
-	case err != nil || trailing:
+	case err != nil || trailing && !lines:
 		p.Unread, p.ParseError = !framed, "invalid json body"
 	}
 }
 
 // isJSONLines reports whether each line of raw that is not blank is a whole document.
 func isJSONLines(raw []byte) bool {
-	if len(raw) > MaxBodyParseBytes {
-		return false
-	}
 	for line := range bytes.SplitSeq(raw, []byte("\n")) {
 		if len(bytes.TrimLeft(line, " \t\r")) > 0 && !json.Valid(line) {
 			return false
 		}
 	}
 	return true
+}
+
+// startsAsJSONLines reports whether start, the start of a longer body, is documents one to a line: two
+// lines at least that are not blank, and each line before the last line break a whole document.
+func startsAsJSONLines(start []byte) bool {
+	n := 0
+	for line := range bytes.SplitSeq(start, []byte("\n")) {
+		if len(bytes.TrimLeft(line, " \t\r")) > 0 {
+			n++
+		}
+	}
+	end := bytes.LastIndexByte(start, '\n')
+	return n >= 2 && end >= 0 && isJSONLines(start[:end])
 }
 
 func parseFormBody(raw []byte, p *ParsedBody) {
