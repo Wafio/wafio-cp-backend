@@ -55,6 +55,28 @@ func TestDBCustomRuleEachValue(t *testing.T) {
 		has(what, want)
 	}
 	save("turned on", rule("a", true), true)
+
+	// A dry run of a condition without the key reads what a save of it would keep.
+	for _, tc := range []struct {
+		name, value, ruleID string
+		each                any
+		want                bool
+	}{
+		{"as stored", "a", "", nil, true},
+		{"edited, the rule named", "b", id, nil, true},
+		{"edited, no rule named", "b", "", nil, false},
+		{"said off", "a", id, false, false},
+	} {
+		body := rule(tc.value, tc.each)
+		delete(body, "name")
+		body["rule_id"] = tc.ruleID
+		body["sample_request"] = map[string]any{"path": "/", "content_type": "application/json", "body": `{"k":"` + tc.value + `","k":"y"}`}
+		r := call(t, f.app, http.MethodPost, rulesURL+"/validate-gui", tok, body)
+		wantStatus(t, tc.name, r, fiber.StatusOK, "")
+		if r.body["matched"] != tc.want {
+			t.Fatalf("dry run, %s: matched %v, want %v: %s", tc.name, r.body["matched"], tc.want, r.raw)
+		}
+	}
 	save("saved by an editor without the field", rule("a", nil), true)
 	save("value edited without the field", rule("b", nil), true)
 	save("toggled", map[string]any{"enabled": true}, true)

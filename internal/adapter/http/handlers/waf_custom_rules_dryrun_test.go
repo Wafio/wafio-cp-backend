@@ -325,3 +325,14 @@ func TestDryRunEachValueAndCoverage(t *testing.T) {
 		t.Errorf("unread body: %d %v", status, got)
 	}
 }
+
+// A condition shows the value of a repeated cookie that an agent does: the last.
+func TestDryRunShowsTheLastCookie(t *testing.T) {
+	sample := map[string]any{"path": "/", "cookies": map[string]any{"c": []any{"x", "admin"}}}
+	for value, want := range map[string]bool{"admin": true, "x": false} {
+		status, got := guiDryRun(t, sample, cond("cookie:c", "equals", value))
+		if status != fiber.StatusOK || got["matched"] != want {
+			t.Errorf("cookie equals %s: %d %v, want matched %v", value, status, got, want)
+		}
+	}
+}
