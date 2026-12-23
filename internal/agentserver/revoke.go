@@ -2,8 +2,12 @@ package agentserver
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"log"
+	"maps"
+	"net"
+	"strings"
 	"sync"
 	"time"
 
@@ -11,6 +15,7 @@ import (
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 	agentv1 "github.com/wafio/wafio-cp-backend/shared/agentpb"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 )
@@ -99,42 +104,77 @@ func (l *liveStream) ending() bool {
 // markStuck ends the stream because a push could not be delivered in time.
 func (l *liveStream) markStuck() { l.stuckOnce.Do(func() { close(l.stuck) }) }
 
-// Bounds of one credential, far above what an agent does: it holds one stream, two for a moment on a
-// reload or one for each replica sharing the credential, and it reconnects with a growing wait.
+// Bounds on the streams agents hold and open, far above what an agent does: it holds one stream, two
+// for a moment on a reload, and reconnects with a growing wait. A project credential is shared by every
+// agent the operator installs it on, a whole fleet at once after a restart of this server, so its own
+// bounds only stop a runaway.
 const (
-	maxStreamsPerCredential = 64
-	maxConnectsPerMinute    = 120
+	maxStreamsPerAgent               = 256
+	maxConnectsPerAgentMinute        = 600
+	maxStreamsPerCredential          = 8192
+	maxConnectsPerCredentialInMinute = 8192
 )
 
 type connectWindow struct {
 	start   time.Time
-	n       int
+	n, open int  // streams opened since start, streams open now
 	refused bool // logged once per window
 }
 
-// admitStream says whether a tracked stream of credID may go on. Every stream costs queries, a bundle
-// or the host's desired state, and memory while it is open.
-func (s *Server) admitStream(credID string, now time.Time) bool {
+// admit counts one more stream of key and returns the function that ends it, or false past a bound;
+// who names the key in the log. Every stream costs queries, a bundle or the host's desired state, and
+// memory while it is open.
+func (s *Server) admit(key, who string, maxOpen, maxInMinute int, now time.Time) (func(), bool) {
 	s.liveMu.Lock()
 	defer s.liveMu.Unlock()
-	if s.connects == nil {
-		s.connects = map[string]connectWindow{}
+	w := s.connects[key]
+	if w == nil {
+		s.sweepConnects(now)
+		w = &connectWindow{}
+		s.connects[key] = w
 	}
-	w := s.connects[credID]
 	if now.Sub(w.start) >= time.Minute {
-		w = connectWindow{start: now}
+		w.start, w.n, w.refused = now, 0, false
 	}
-	// The caller's own stream is among the open ones, so streams that arrive together cannot all pass.
-	ok := w.n < maxConnectsPerMinute && len(s.live[credID]) <= maxStreamsPerCredential
-	switch {
-	case ok:
-		w.n++
-	case !w.refused:
-		w.refused = true
-		log.Printf("[agentserver] too many streams credential=%s open=%d opened in the last minute=%d", credID, len(s.live[credID]), w.n)
+	if w.open >= maxOpen || w.n >= maxInMinute {
+		if !w.refused {
+			w.refused = true
+			log.Printf("[agentserver] too many streams %s: %d open (limit %d), %d in the last minute (limit %d)",
+				who, w.open, maxOpen, w.n, maxInMinute)
+		}
+		return nil, false
 	}
-	s.connects[credID] = w
-	return ok
+	w.n++
+	w.open++
+	return func() {
+		s.liveMu.Lock()
+		defer s.liveMu.Unlock()
+		w.open--
+	}, true
+}
+
+// sweepConnects forgets the keys with nothing open and an old window once there are many: an agent
+// names itself, so it could otherwise add keys without end. Called with liveMu held.
+func (s *Server) sweepConnects(now time.Time) {
+	if s.connects == nil {
+		s.connects, s.sweepAt = map[string]*connectWindow{}, 1024
+	}
+	if len(s.connects) < s.sweepAt {
+		return
+	}
+	maps.DeleteFunc(s.connects, func(_ string, w *connectWindow) bool { return w.open == 0 && now.Sub(w.start) >= time.Minute })
+	s.sweepAt = max(1024, 2*len(s.connects))
+}
+
+// agentStreamKey names one agent among those that share a credential: by what it calls itself and the
+// address it comes from, so that hosts cloned from one image are not taken for one agent.
+func agentStreamKey(ctx context.Context, credID string, hello *agentv1.Hello) string {
+	addr := ""
+	if p, ok := peer.FromContext(ctx); ok && p.Addr != nil {
+		addr, _, _ = net.SplitHostPort(p.Addr.String())
+	}
+	sum := sha256.Sum256([]byte(strings.Join([]string{credID, hello.GetHostname(), hello.GetAgentName(), addr}, "\x00")))
+	return string(sum[:])
 }
 
 // trackLive records a stream for credID of projectID and returns the handle

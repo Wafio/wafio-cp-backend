@@ -29,9 +29,11 @@ func (s *Server) Stream(stream agentv1.AgentControl_StreamServer) error {
 	// interceptor's lookup and the tracking would otherwise be missed.
 	live, untrack := s.trackLive(credID, projectID)
 	defer untrack()
-	if !s.admitStream(credID, time.Now()) {
+	leave, ok := s.admit(credID, "credential="+credID, maxStreamsPerCredential, maxConnectsPerCredentialInMinute, time.Now())
+	if !ok {
 		return status.Error(codes.ResourceExhausted, "too many streams for this credential")
 	}
+	defer leave()
 	fp, _ := ctx.Value(ctxKeyFingerprint).(string)
 	if !s.credentialStillValid(ctx, fp, credID, projectID) {
 		return errCredentialRevoked
@@ -43,6 +45,12 @@ func (s *Server) Stream(stream agentv1.AgentControl_StreamServer) error {
 	if err != nil {
 		return err
 	}
+	who := fmt.Sprintf("credential=%s name=%.100q host=%.100q", credID, hello.GetAgentName(), hello.GetHostname())
+	leaveAgent, ok := s.admit(agentStreamKey(ctx, credID, hello), who, maxStreamsPerAgent, maxConnectsPerAgentMinute, time.Now())
+	if !ok {
+		return status.Error(codes.ResourceExhausted, "too many streams for this agent")
+	}
+	defer leaveAgent()
 	id, err := s.admitHello(ctx, live, rx, hello, fp, projectID, credID)
 	if err != nil {
 		return err
