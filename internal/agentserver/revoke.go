@@ -7,6 +7,7 @@ import (
 	"log"
 	"maps"
 	"net"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -174,6 +175,18 @@ func (s *Server) sweepConnects(now time.Time) {
 	}
 	maps.DeleteFunc(s.connects, func(_ string, w *connectWindow) bool { return w.open == 0 && now.Sub(w.start) >= time.Minute })
 	s.sweepAt = max(1024, 2*len(s.connects))
+}
+
+// addressStreamKey names where the streams of a credential come from: an IPv4 address whole, an
+// IPv6 one by its /64, any address of which one host may use.
+func addressStreamKey(ctx context.Context, credID string) string {
+	addr := peerIP(ctx)
+	if a, err := netip.ParseAddr(addr); err == nil && a.Is6() && !a.Is4In6() {
+		if p, perr := a.Prefix(64); perr == nil {
+			addr = p.String()
+		}
+	}
+	return "address\x00" + credID + "\x00" + addr
 }
 
 // agentStreamKey names one agent among those that share a credential: by what it calls itself and the

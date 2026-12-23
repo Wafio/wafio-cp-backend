@@ -41,7 +41,7 @@ func (s *Server) Stream(stream agentv1.AgentControl_StreamServer) error {
 			s.uncount(credID, opened)
 		}
 	}()
-	address := "address\x00" + credID + "\x00" + peerIP(ctx)
+	address := addressStreamKey(ctx, credID)
 	leaveAddress, ok := s.admit(address, "credential="+credID+" address="+peerIP(ctx), maxStreamsPerCredential, maxConnectsPerCredentialInMinute, opened)
 	if !ok {
 		return status.Error(codes.ResourceExhausted, "too many refused streams from this address")

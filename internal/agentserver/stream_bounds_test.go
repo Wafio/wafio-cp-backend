@@ -2,11 +2,14 @@ package agentserver
 
 import (
 	"context"
+	"net"
+	"net/netip"
 	"testing"
 	"time"
 
 	agentv1 "github.com/wafio/wafio-cp-backend/shared/agentpb"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/peer"
 )
 
 // bufconn peers have no IP address.
@@ -64,5 +67,26 @@ func TestRefusedHelloCountsForItsAddressOnly(t *testing.T) {
 	recvWithin(t, st, 5*time.Second) // Welcome
 	if credential, address := counted(e2eCred), counted(e2eAddressKey); credential != 1 || address != 3 {
 		t.Fatalf("after an accepted one: %d for the credential and %d for the address, want 1 and 3", credential, address)
+	}
+}
+
+// Refused streams of one IPv6 /64 count together, IPv4 addresses one by one.
+func TestAddressStreamKey(t *testing.T) {
+	key := func(addr string) string {
+		ctx := peer.NewContext(context.Background(), &peer.Peer{Addr: net.TCPAddrFromAddrPort(netip.MustParseAddrPort(addr))})
+		return addressStreamKey(ctx, e2eCred)
+	}
+	for _, tc := range []struct {
+		a, b string
+		same bool
+	}{
+		{"[2001:db8:1:2::1]:1", "[2001:db8:1:2:ffff:ffff:ffff:ffff]:2", true},
+		{"[2001:db8:1:2::1]:1", "[2001:db8:1:3::1]:1", false},
+		{"192.0.2.1:1", "192.0.2.2:1", false},
+		{"[::ffff:192.0.2.1]:1", "[::ffff:192.0.2.2]:1", false},
+	} {
+		if got := key(tc.a) == key(tc.b); got != tc.same {
+			t.Errorf("%s and %s: same key %t, want %t", tc.a, tc.b, got, tc.same)
+		}
 	}
 }
