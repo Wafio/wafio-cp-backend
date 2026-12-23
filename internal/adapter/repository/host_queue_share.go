@@ -19,6 +19,9 @@ type queueShare struct {
 // take charges n rows to an agent of owner if afterwards the account holds no more than the queue has
 // free, and the agent no more than half of that.
 func (q *queueShare) take(owner, agentID string, n, free int) bool {
+	if n == 0 {
+		return true // nothing to queue, whatever the tenant already holds
+	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	owner, free = q.held.OwnerOf(owner, agentID), free-n

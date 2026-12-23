@@ -3,6 +3,7 @@ package repository
 import (
 	"errors"
 	"testing"
+	"time"
 )
 
 // A tenant that floods the queue fills its own share only: the next agent of the account and the next
@@ -24,6 +25,11 @@ func TestHostQueueIsSharedByTenants(t *testing.T) {
 	}
 	if err := insert("a1", 1); !errors.Is(err, ErrTelemetryQueueFull) {
 		t.Fatalf("flooding agent: %v, want queue full", err)
+	}
+	// A batch that sampling leaves nothing of is no queue row.
+	s.secKeepDays.Store(1)
+	if err := s.InsertSecurityEvents("a1", []TraceEventRow{{SeverityName: "critical", EventTime: time.Now().Add(-72 * time.Hour)}}); err != nil {
+		t.Fatalf("batch with nothing to queue: %v", err)
 	}
 	for agent, rows := range map[string]int{"a2": 1000, "b1": 1000} {
 		if err := insert(agent, rows); err != nil {
