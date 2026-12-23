@@ -26,8 +26,10 @@ func TestKeepEachValue(t *testing.T) {
 		{"turned off", `[{"field":"json","operator":"contains","value":"a","each_value":false}]`, "-", "[]"},
 		{"turned on", `[{"field":"json","operator":"contains","value":"b","each_value":true}]`, "true", "[]"},
 		{"said for an edited one", `[{"field":"path","operator":"starts_with","value":"/x","each_value":true}]`, "true", "[]"},
-		{"a new field", `[{"field":"body","operator":"contains","value":"a"}]`, "-", "[]"},
-		{"one stored condition answers once", `[{"field":"path","operator":"equals","value":"/x"},{"field":"path","operator":"equals","value":"/x"}]`, "true,-", "[]"},
+		{"field changed", `[{"field":"body","operator":"contains","value":"a"}]`, "-", "[1]"},
+		{"field changed, each_value said", `[{"field":"body","operator":"contains","value":"a","each_value":false}]`, "-", "[]"},
+		{"a condition added", `[{"field":"json","operator":"contains","value":"a"},{"field":"json","operator":"contains","value":"b"},{"field":"path","operator":"equals","value":"/x"},{"field":"body","operator":"contains","value":"c"}]`, "true,-,true,-", "[]"},
+		{"one stored condition answers once", `[{"field":"json","operator":"contains","value":"a"},{"field":"json","operator":"contains","value":"b"},{"field":"path","operator":"equals","value":"/x"},{"field":"path","operator":"equals","value":"/x"}]`, "true,-,true,-", "[]"},
 	} {
 		var had, sent []CustomRuleCondition
 		if err := json.Unmarshal([]byte(stored), &had); err != nil {

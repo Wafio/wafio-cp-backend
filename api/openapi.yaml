@@ -21365,7 +21365,7 @@ components:
           description: Why a regex of the rule is invalid or over the 256-instruction budget; empty when all regexes are usable. Agents drop a rule with a regex error when they load the bundle. Also empty for a pattern past what one response checks.
         each_value_note:
           type: string
-          description: Only in the answer to an update, when each_value is off for a condition because it cannot be told which stored condition it replaces. It names the conditions by number, from 1.
+          description: Only in the answer to an update, when each_value is off for a condition because it cannot be told which stored condition, if any, it replaces. It names the conditions by number, from 1.
       required:
         - id
         - app_id

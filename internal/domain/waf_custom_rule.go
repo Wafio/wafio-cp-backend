@@ -56,7 +56,8 @@ type CustomRuleCondition struct {
 // replaces, so that an editor that does not know the field changes nothing by saving. That is the stored
 // condition equal in everything else, or else, when one condition of a field is left on each side and
 // both have the same operator, that one. Where it cannot be told, each_value is off, and the numbers
-// (from 1) of those conditions of sent are returned. A false is then dropped: it is stored as absent.
+// (from 1) of those conditions of sent are returned: those that may replace a stored one with each_value,
+// of their own field or of a field that has none left. A false is then dropped: it is stored as absent.
 func KeepEachValue(stored, sent []CustomRuleCondition) (unsure []int) {
 	used := make([]bool, len(stored))
 	matched := make([]bool, len(sent))
@@ -86,6 +87,12 @@ func KeepEachValue(stored, sent []CustomRuleCondition) (unsure []int) {
 			leftStored[c.Field] = append(leftStored[c.Field], j)
 		}
 	}
+	// A stored condition with each_value whose field none of the rest of sent has: its field may have
+	// been changed to theirs.
+	moved := false
+	for field, left := range leftStored {
+		moved = moved || leftSent[field] == 0 && slices.ContainsFunc(left, func(j int) bool { return isSet(stored[j].EachValue) })
+	}
 	for i, c := range sent {
 		if matched[i] {
 			continue
@@ -93,7 +100,7 @@ func KeepEachValue(stored, sent []CustomRuleCondition) (unsure []int) {
 		left := leftStored[c.Field]
 		if len(left) == 1 && leftSent[c.Field] == 1 && stored[left[0]].Operator == c.Operator {
 			keep(i, left[0])
-		} else if c.EachValue == nil && slices.ContainsFunc(left, func(j int) bool { return isSet(stored[j].EachValue) }) {
+		} else if c.EachValue == nil && (moved || slices.ContainsFunc(left, func(j int) bool { return isSet(stored[j].EachValue) })) {
 			unsure = append(unsure, i+1)
 		}
 	}
@@ -160,7 +167,7 @@ func EachValueNote(unsure []int) string {
 		numbers[i] = strconv.Itoa(n)
 	}
 	return "each_value is off for condition " + strings.Join(numbers, ", ") +
-		": it cannot be told which stored condition it replaces; send each_value to set it"
+		": it cannot be told which stored condition, if any, it replaces; send each_value to set it"
 }
 
 // EachValueConditions names the conditions of the rule that have each_value, as "field operator value"
