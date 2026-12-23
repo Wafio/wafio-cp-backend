@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -61,6 +60,10 @@ const refusalHold = 2 * time.Second
 
 const refusedEventsMax = 16384
 
+// refusedEventIDMax keeps an agent from filling memory with long ids; those of our agents are
+// far shorter. The update of a longer one is not held.
+const refusedEventIDMax = 256
+
 var errBehindRefusal = errors.New("outcome updates wait for a refused batch")
 
 func (s *HostTelemetryIngest) refusedEvents() *lru.Cache[time.Time] {
@@ -80,15 +83,29 @@ func (s *HostTelemetryIngest) behindRefusal(agentID, batchID string, rows []doma
 	if batchID == "" {
 		return false
 	}
-	return slices.ContainsFunc(rows, func(update domain.TraceEventRow) bool {
-		held := false
-		if update.OutcomeUpdate {
-			s.refusedEvents().Get(agentID+"\x00"+update.EventID, func(at *time.Time) { held = time.Since(*at) < refusalHold })
+	var carried map[string]struct{} // the events of this batch, once an update must know them
+	for _, update := range rows {
+		if !update.OutcomeUpdate || len(update.EventID) > refusedEventIDMax {
+			continue
 		}
-		return held && !slices.ContainsFunc(rows, func(row domain.TraceEventRow) bool {
-			return !row.OutcomeUpdate && row.EventID == update.EventID
-		})
-	})
+		held := false
+		s.refusedEvents().Get(agentID+"\x00"+update.EventID, func(at *time.Time) { held = time.Since(*at) < refusalHold })
+		if !held {
+			continue
+		}
+		if carried == nil {
+			carried = make(map[string]struct{})
+			for _, row := range rows {
+				if !row.OutcomeUpdate {
+					carried[row.EventID] = struct{}{}
+				}
+			}
+		}
+		if _, ok := carried[update.EventID]; !ok {
+			return true
+		}
+	}
+	return false
 }
 
 // noteAdmission records which events still waiting for an outcome were refused, and forgets
@@ -99,7 +116,7 @@ func (s *HostTelemetryIngest) noteAdmission(agentID, batchID string, rows []doma
 	}
 	now := time.Now()
 	for _, row := range rows {
-		if !awaitsOutcome(row) {
+		if !awaitsOutcome(row) || len(row.EventID) > refusedEventIDMax {
 			continue
 		}
 		key := agentID + "\x00" + row.EventID

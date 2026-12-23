@@ -652,6 +652,15 @@ func TestOutcomeUpdatesWaitForTheirRefusedEvent(t *testing.T) {
 	refuse("batch-5", event("five", false))
 	accept("a", "batch-6", event("five", false), event("five", true)) // carries the event
 
+	refuse("batch-6b", event("six", false), event("other", false))
+	waits("batch-6c", event("other", false), event("other", true), event("six", true)) // carries one of two
+
+	remembered := svc.refused.Len()
+	refuse("batch-long", event(strings.Repeat("x", refusedEventIDMax+1), false))
+	if got := svc.refused.Len(); got != remembered {
+		t.Fatalf("%d refused events remembered, want %d: an id over the limit was kept", got, remembered)
+	}
+
 	refuse("batch-7", event("seven", false))
 	waits("batch-8", event("seven", true))
 	svc.refused.Update("a\x00seven", func(at *time.Time, _ bool) { *at = at.Add(-refusalHold) })
