@@ -5,9 +5,11 @@ import (
 	"log"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 	agentv1 "github.com/wafio/wafio-cp-backend/shared/agentpb"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/encoding/protowire"
@@ -150,6 +152,31 @@ func TestHeartbeatStreamsOfOneAgentShareAWriter(t *testing.T) {
 	n, _ := storedHealth(env)
 	if most := 2 + int(time.Since(start)/interval); n > most {
 		t.Fatalf("%d writes for %d heartbeats, want at most %d", n, last, most)
+	}
+}
+
+// The agents of one host share one write of its row, however many note it.
+func TestHeartbeatAgentsOfOneHostShareAWrite(t *testing.T) {
+	s := &Server{Repo: &repository.Repository{Host: &repository.HostRepo{}}}
+	var writes atomic.Int32
+	hold := make(chan struct{})
+	revoked := func() bool { // runs once per write, and keeps the zero HostRepo unused
+		writes.Add(1)
+		<-hold
+		return true
+	}
+	for range 50 {
+		s.noteHostTouch("p", "h", time.Millisecond, revoked)
+	}
+	waitUntil(t, "first write", func() bool { return writes.Load() == 1 })
+	time.Sleep(20 * time.Millisecond)
+	if n := writes.Load(); n != 1 {
+		t.Fatalf("%d writes at once, want 1", n)
+	}
+	close(hold)
+	waitUntil(t, "quiet key dropped", func() bool { return heldKeys(&s.heartbeats) == 0 })
+	if n := writes.Load(); n > 2 {
+		t.Fatalf("%d writes for 50 notes, want at most 2", n)
 	}
 }
 

@@ -95,22 +95,24 @@ func (s *Server) Stream(stream agentv1.AgentControl_StreamServer) error {
 	// Touch agents.last_seen (and hosts.last_seen when bound to a host) on
 	// connect so the dashboard flips ONLINE immediately, on every heartbeat,
 	// and while the stream waits for the receive budget.
+	every := s.heartbeatInterval
+	if every <= 0 {
+		every = heartbeatMinInterval
+	}
+	revoked := func() bool { return live.isRevoked() || live.hostRevokedNow() }
 	touchLive := func() {
-		s.touchStreamLiveness(projectID, id.ebpfAgentID, hello.GetAgentName(), id.hostID)
+		s.touchStreamLiveness(projectID, id.ebpfAgentID, hello.GetAgentName())
+		s.noteHostTouch(projectID, id.hostID, every, revoked)
 	}
 	// Heartbeats and liveness are written once per interval for one agent, however many streams.
 	agent := id.ebpfAgentID
 	if agent == "" {
 		agent = projectID + "\x00" + strings.TrimSpace(hello.GetAgentName())
 	}
-	every := s.heartbeatInterval
-	if every <= 0 {
-		every = heartbeatMinInterval
-	}
 	// A key of its own, so that the touch on connect does not delay the first heartbeat.
 	touch := func() {
 		s.heartbeats.note("touch\x00"+agent, every, nil, nil, func([]byte, *agentv1.Heartbeat) {
-			if !live.isRevoked() && !live.hostRevokedNow() {
+			if !revoked() {
 				touchLive()
 			}
 		})
