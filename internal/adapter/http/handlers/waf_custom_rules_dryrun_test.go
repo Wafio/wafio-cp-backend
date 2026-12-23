@@ -46,7 +46,7 @@ func budgetLine(got map[string]any) bool {
 func TestDryRunConditionCount(t *testing.T) {
 	// The largest rule a save accepts is also accepted here.
 	conds := slices.Repeat([]domain.CustomRuleCondition{cond("path", "not_equals", strings.Repeat("v", engine.MaxValueLen))}, engine.MaxConditionsPerRule)
-	if err := validateCustomRuleBody("gui", "block", "and", conds, "", nil); err != nil {
+	if err := validateCustomRuleBody("gui", "block", "and", conds, "", nil, nil); err != nil {
 		t.Fatalf("save: %v", err)
 	}
 	if status, got := guiDryRun(t, map[string]any{"path": "/a"}, conds...); status != fiber.StatusOK || got["matched"] != true {
@@ -189,7 +189,7 @@ func TestDryRunWildcardWork(t *testing.T) {
 			t.Errorf("%s over: %d %v", name, status, got)
 		}
 	}
-	if err := validateCustomRuleBody("gui", "block", "and", over, "", nil); err != nil {
+	if err := validateCustomRuleBody("gui", "block", "and", over, "", nil, nil); err != nil {
 		t.Errorf("save: %v", err)
 	}
 }
@@ -205,10 +205,10 @@ func TestLongRuleErrorsReachTheClient(t *testing.T) {
 // A save adds the class cost of a rule's regexes up, as the dry run does.
 func TestSaveClassCostCoversTheRule(t *testing.T) {
 	heavy := cond("path", "matches", "["+strings.Repeat(`\pL`, 300)+"]")
-	if err := validateCustomRuleBody("gui", "block", "and", []domain.CustomRuleCondition{heavy}, "", nil); err != nil {
+	if err := validateCustomRuleBody("gui", "block", "and", []domain.CustomRuleCondition{heavy}, "", nil, nil); err != nil {
 		t.Fatalf("one: %v", err)
 	}
-	err := validateCustomRuleBody("gui", "block", "and", []domain.CustomRuleCondition{heavy, heavy}, "", nil)
+	err := validateCustomRuleBody("gui", "block", "and", []domain.CustomRuleCondition{heavy, heavy}, "", nil, nil)
 	if err == nil || !strings.HasPrefix(err.Error(), "condition 2: ") {
 		t.Errorf("two: %v", err)
 	}

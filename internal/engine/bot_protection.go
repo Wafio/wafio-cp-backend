@@ -45,11 +45,15 @@ func uaPattern(p string) string {
 
 // checkUAList bounds one list. With cost, the agent joins the entries into one regex and drops the
 // whole list when that fails, so each entry has to parse on its own; cost adds up their class cost.
-func checkUAList(name string, list []string, cost *int) error {
-	if len(list) > maxUAPatterns {
+// A stored entry passes unchecked.
+func checkUAList(name string, list []string, cost *int, stored *StoredValues) error {
+	if stored.tooLong(name, len(list), maxUAPatterns) {
 		return fmt.Errorf("%s: max %d patterns allowed (got %d)", name, maxUAPatterns, len(list))
 	}
 	for i, p := range list {
+		if stored.holds(name, p) {
+			continue
+		}
 		if len(p) > maxUAPatternLen {
 			return fmt.Errorf("%s[%d] too long (max %d bytes)", name, i, maxUAPatternLen)
 		}

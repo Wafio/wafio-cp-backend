@@ -1944,7 +1944,7 @@ paths:
     put:
       operationId: ProjectsHandler_PutConfig
       summary: Save the project WAF configuration
-      description: 'Replaces the project''s WAF configuration with the document in rules_json after strict validation, stamps the challenge template version, writes a history revision, bumps the bundle generation of every WAF agent of the project and pushes the new bundle to connected agents. expected_revision is an optimistic lock: send the config_revision you loaded; a stale value answers 409 CONFIG_CONFLICT and a missing one 428. The request field sensitivity is ignored (no engine gates on a detection level): 2 is stored and answered. The saved rules_json is rewritten first: the keys of v1 documents are dropped or replaced as described in the WafRulesJson schema (inspection_off for the old off switches, no skip_coraza_when_clean, no thresholds, base scores or path rule_override; effect.action log for a weaken that held back blocks). A save refuses an unknown key under semantic_policies and an engine field that has no effect (a block_threshold or soft_threshold under jwt, graphql, header_injection, open_redirect, prompt_injection or anomaly) with 400 INVALID_RULES, naming the path and saying to remove it. Writes the audit entry waf.config_saved with a redacted summary (the document is never logged with credentials).'
+      description: 'Replaces the project''s WAF configuration with the document in rules_json after strict validation, stamps the challenge template version, writes a history revision, bumps the bundle generation of every WAF agent of the project and pushes the new bundle to connected agents. expected_revision is an optimistic lock: send the config_revision you loaded; a stale value answers 409 CONFIG_CONFLICT and a missing one 428. The request field sensitivity is ignored (no engine gates on a detection level): 2 is stored and answered. The saved rules_json is rewritten first: the keys of v1 documents are dropped or replaced as described in the WafRulesJson schema (inspection_off for the old off switches, no skip_coraza_when_clean, no thresholds, base scores or path rule_override; effect.action log for a weaken that held back blocks). A save refuses an unknown key under semantic_policies and an engine field that has no effect (a block_threshold or soft_threshold under jwt, graphql, header_injection, open_redirect, prompt_injection or anomaly) with 400 INVALID_RULES, naming the path and saying to remove it. Writes the audit entry waf.config_saved with a redacted summary (the document is never logged with credentials). The limits on regex paths, User-Agent lists and tuning targets apply to new and changed values only. A value the live configuration already holds, byte for byte, is saved as it is, and a list over its count may be saved as long as it was or shorter.'
       tags:
         - Projects
         - WAF agents
@@ -8923,7 +8923,7 @@ paths:
     put:
       operationId: WafCustomRulesHandler_Update
       summary: Update or patch a custom rule
-      description: 'Full replace when the body carries name, mode or action (all validated like a create), otherwise a partial patch that changes only the fields sent, for example {"enabled": false}. A rule that is a script rule before or after the change may only be changed by the project owner (SCRIPT_RULE_OWNER_REQUIRED). Enabling a script rule is refused when the agent that serves the application cannot run it (400 SCRIPT_RULES_UNSUPPORTED); an enabled script rule that is already enabled can still be edited and switched off. Writes an audit entry, bumps the application bundle version and pushes the bundle to the project agents.'
+      description: 'Full replace when the body carries name, mode or action (all validated like a create), otherwise a partial patch that changes only the fields sent, for example {"enabled": false}. A rule that is a script rule before or after the change may only be changed by the project owner (SCRIPT_RULE_OWNER_REQUIRED). Enabling a script rule is refused when the agent that serves the application cannot run it (400 SCRIPT_RULES_UNSUPPORTED); an enabled script rule that is already enabled can still be edited and switched off. Writes an audit entry, bumps the application bundle version and pushes the bundle to the project agents. A regex value or tuning component the stored rule already holds is saved again without the limits on class ranges and target size; a save that relies on this answers 409 CONFIG_CONFLICT when the rule was saved since it was read.'
       tags:
         - Applications
         - WAF agents
@@ -8995,6 +8995,12 @@ paths:
                 $ref: '#/components/schemas/Error'
         '404':
           description: 'The application or the rule does not exist, or belongs to another tenant. Codes: APP_NOT_FOUND, NOT_FOUND.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: 'The rule was saved since this request read it. Code: CONFIG_CONFLICT.'
           content:
             application/json:
               schema:
@@ -16488,7 +16494,7 @@ paths:
     put:
       operationId: AgentManagerHandler_PutAppConfig
       summary: Save the WAF configuration of an application
-      description: Stores a per-application WAF configuration that replaces the project's for this application, after the same strict validation as the project configuration. expected_revision is an optimistic lock (409 CONFIG_CONFLICT when stale, 428 when missing). The request field sensitivity is ignored, and 2 is stored and answered. The saved rules_json is reduced like the project configuration. The new bundle is pushed to the project's connected agents. Writes the audit entry waf.app_config_updated with a redacted summary.
+      description: Stores a per-application WAF configuration that replaces the project's for this application, after the same strict validation as the project configuration. expected_revision is an optimistic lock (409 CONFIG_CONFLICT when stale, 428 when missing). The request field sensitivity is ignored, and 2 is stored and answered. The saved rules_json is reduced like the project configuration. The new bundle is pushed to the project's connected agents. Writes the audit entry waf.app_config_updated with a redacted summary. The limits on regex paths, User-Agent lists and tuning targets apply to new and changed values only. A value the live configuration already holds, byte for byte, is saved as it is, and a list over its count may be saved as long as it was or shorter. For an application the live configuration is the one the GET answers.
       tags:
         - WAF agents
       parameters:

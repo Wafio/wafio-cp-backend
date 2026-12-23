@@ -113,8 +113,9 @@ func boundedSimplify(re *syntax.Regexp, limit int) (*syntax.Regexp, int) {
 	return re, instFloor(re, 1, limit)
 }
 
-// Parse time grows with the runes the class ranges of a pattern span and with each \p, so both are
-// summed, in runes, over one document or rule and held to maxClassCost.
+// Parse time grows with the runes the class ranges of a pattern span and with each \p, so a save and
+// a dry run sum both, in runes, over the new regexes of one document or rule and hold the sum to
+// maxClassCost.
 const (
 	maxClassCost     = 1 << 21
 	unicodeClassCost = 1 << 12
@@ -195,11 +196,9 @@ func shortRegexError(err error) error {
 }
 
 // regexProgram compiles pattern to its RE2 program and refuses one over limit instructions,
-// without building it when the syntax tree already shows the size.
+// without building it when the syntax tree already shows the size. The class cost is the caller's
+// to check: a stored pattern over it still loads and runs.
 func regexProgram(pattern string, limit int) (*syntax.Prog, error) {
-	if err := checkClassCost(classCost(pattern)); err != nil {
-		return nil, err
-	}
 	parsed, err := syntax.Parse(pattern, syntax.Perl)
 	if err != nil {
 		return nil, shortRegexError(err)
@@ -321,7 +320,7 @@ func ruleRegexLookup(pattern string) ruleRegexEntry {
 }
 
 func targetRegexes(t TuningTarget, fn func(pattern string)) {
-	if strings.ToLower(strings.TrimSpace(t.Match)) != "regex" {
+	if !isRegexTarget(t) {
 		return
 	}
 	for _, comp := range t.Components {

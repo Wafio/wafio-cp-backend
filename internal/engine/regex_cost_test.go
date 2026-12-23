@@ -103,9 +103,8 @@ func TestClassCostIsCheckedBeforeParse(t *testing.T) {
 		run  func() error
 		want string
 	}{
-		"one pattern": {func() error { _, err := compileRuleRegexEntry(over); return err }, ""},
-		"conditions":  {func() error { return ValidateGUIConditions([]RuleCondition{cond(over)}, "and") }, "condition 1"},
-		"target":      {func() error { return ValidateTuningRule(rule("regex", []string{"query:" + over})) }, "components[0]"},
+		"conditions": {func() error { return ValidateGUIConditions([]RuleCondition{cond(over)}, "and") }, "condition 1"},
+		"target":     {func() error { return ValidateTuningRule(rule("regex", []string{"query:" + over})) }, "components[0]"},
 		"path": {func() error {
 			return ValidateRulesJSONForSave(doc(map[string]any{"path_exceptions": []any{exception("/a", "query:"+over)}}))
 		}, "path_exceptions[0].tuning"},

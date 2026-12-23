@@ -38,7 +38,7 @@ func TestCustomRuleTuningLegacyAndCurrentShapesAccepted(t *testing.T) {
 		Engine: "crs",
 		Effect: domain.CustomRuleTuningEffect{ScanMode: "crs_only"},
 	}
-	if err := validateCustomRuleBody("tuning", "", "", nil, "", legacy); err != nil {
+	if err := validateCustomRuleBody("tuning", "", "", nil, "", legacy, nil); err != nil {
 		t.Fatalf("legacy tuning rule rejected on save: %v", err)
 	}
 	normalizeLegacyTuning(legacy)
@@ -50,7 +50,7 @@ func TestCustomRuleTuningLegacyAndCurrentShapesAccepted(t *testing.T) {
 		Target: domain.CustomRuleTuningTarget{Components: []string{}, Match: "exact"},
 		Effect: domain.CustomRuleTuningEffect{SkipSemantic: []string{"*"}},
 	}
-	if err := validateCustomRuleBody("tuning", "", "", nil, "", current); err != nil {
+	if err := validateCustomRuleBody("tuning", "", "", nil, "", current, nil); err != nil {
 		t.Fatalf("current dashboard tuning rule rejected: %v", err)
 	}
 	normalizeLegacyTuning(current)
@@ -76,7 +76,7 @@ func TestWeakenOfAStoredTuningRuleBecomesAction(t *testing.T) {
 	} {
 		rule := &domain.CustomRuleTuning{Scope: scope, Target: domain.CustomRuleTuningTarget{Components: []string{}, Match: "exact"},
 			Effect: domain.CustomRuleTuningEffect{SkipSemantic: []string{"sql"}, Weaken: tc.weaken}}
-		if err := validateCustomRuleBody("tuning", "", "", nil, "", rule); err != nil {
+		if err := validateCustomRuleBody("tuning", "", "", nil, "", rule, nil); err != nil {
 			t.Errorf("%s: a stored weaken was refused: %v", name, err)
 		}
 		normalizeLegacyTuning(rule)
@@ -85,7 +85,7 @@ func TestWeakenOfAStoredTuningRuleBecomesAction(t *testing.T) {
 		}
 	}
 	bad := &domain.CustomRuleTuning{Scope: scope, Effect: domain.CustomRuleTuningEffect{Action: "block"}}
-	if err := validateCustomRuleBody("tuning", "", "", nil, "", bad); err == nil {
+	if err := validateCustomRuleBody("tuning", "", "", nil, "", bad, nil); err == nil {
 		t.Error("an action other than log must be refused")
 	}
 }
@@ -180,17 +180,17 @@ func TestCustomRuleScriptBuiltinForbidden(t *testing.T) {
 		if status != fiber.StatusBadRequest || got["code"] != "SCRIPT_INVALID" {
 			t.Errorf("nested script (%d bytes): %d %v, want 400 SCRIPT_INVALID", len(script), status, got)
 		}
-		if err := validateCustomRuleBody("script", "block", "", nil, script, nil); err == nil {
+		if err := validateCustomRuleBody("script", "block", "", nil, script, nil, nil); err == nil {
 			t.Errorf("validateCustomRuleBody accepted a nested script of %d bytes", len(script))
 		}
 	}
 
-	err := validateCustomRuleBody("script", "block", "", nil, "sleep(10)\nwaf_block()", nil)
+	err := validateCustomRuleBody("script", "block", "", nil, "sleep(10)\nwaf_block()", nil, nil)
 	var fe *engine.ScriptForbiddenError
 	if !errors.As(err, &fe) || !slices.Equal(fe.Names, []string{"sleep"}) {
 		t.Fatalf("validateCustomRuleBody: %v, want ScriptForbiddenError{sleep}", err)
 	}
-	if err := validateCustomRuleBody("script", "block", "", nil, "if (contains(ua, \"curl\")) then:\n    waf_block()\nend", nil); err != nil {
+	if err := validateCustomRuleBody("script", "block", "", nil, "if (contains(ua, \"curl\")) then:\n    waf_block()\nend", nil, nil); err != nil {
 		t.Fatalf("allowlisted script rejected: %v", err)
 	}
 }

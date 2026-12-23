@@ -100,6 +100,12 @@ var conditionFieldBases = func() map[string]FieldSpec {
 // known, transform names valid, value length, and operator-specific value
 // syntax (int/float/regex/cidr/wildcard compile).
 func ValidateCondition(c RuleCondition) error {
+	return validateCondition(c, new(int), nil)
+}
+
+// validateCondition is ValidateCondition within a rule: cost adds up the class cost of its new
+// regexes, and a stored regex passes unchecked.
+func validateCondition(c RuleCondition, cost *int, stored *StoredValues) error {
 	field := strings.TrimSpace(c.Field)
 	if field == "" {
 		return errors.New("field is required")
@@ -165,6 +171,13 @@ func ValidateCondition(c RuleCondition) error {
 			return fmt.Errorf("operator %q requires a numeric value", op)
 		}
 	case "matches", "regex":
+		if stored.holds(storedCondition, c.Value) {
+			return nil
+		}
+		*cost += classCost(c.Value)
+		if err := checkClassCost(*cost); err != nil {
+			return err
+		}
 		if _, err := regexProgram(c.Value, MaxRuleRegexProgram); err != nil {
 			return fmt.Errorf("invalid regex %.30q: %w", c.Value, err)
 		}
@@ -183,6 +196,11 @@ func ValidateCondition(c RuleCondition) error {
 // ValidateGUIConditions validates a condition list plus its logic connector:
 // count cap, logic enum, then each condition via ValidateCondition.
 func ValidateGUIConditions(conds []RuleCondition, logic string) error {
+	return ValidateGUIConditionsReplacing(conds, logic, nil)
+}
+
+// ValidateGUIConditionsReplacing is ValidateGUIConditions for a save over a stored rule.
+func ValidateGUIConditionsReplacing(conds []RuleCondition, logic string, stored *StoredValues) error {
 	if len(conds) > MaxConditionsPerRule {
 		return fmt.Errorf("too many conditions (max %d)", MaxConditionsPerRule)
 	}
@@ -191,13 +209,7 @@ func ValidateGUIConditions(conds []RuleCondition, logic string) error {
 	}
 	cost := 0
 	for i := range conds {
-		if isRegexOperator(strings.ToLower(strings.TrimSpace(conds[i].Operator))) {
-			cost += classCost(conds[i].Value)
-			if err := checkClassCost(cost); err != nil {
-				return fmt.Errorf("condition %d: %w", i+1, err)
-			}
-		}
-		if err := ValidateCondition(conds[i]); err != nil {
+		if err := validateCondition(conds[i], &cost, stored); err != nil {
 			return fmt.Errorf("condition %d: %w", i+1, err)
 		}
 	}
@@ -212,10 +224,15 @@ func ValidateGUIConditions(conds []RuleCondition, logic string) error {
 // engine, and so is the effect key weaken (from before action); NormalizeTuningRules
 // drops or rewrites them.
 func ValidateTuningRule(t TuningRule) error {
-	if err := checkTargetSize(t.Target, new(int)); err != nil {
+	return ValidateTuningRuleReplacing(t, nil)
+}
+
+// ValidateTuningRuleReplacing is ValidateTuningRule for a save over a stored rule.
+func ValidateTuningRuleReplacing(t TuningRule, stored *StoredValues) error {
+	if err := checkTargetSize(t.Target, storedRuleTarget, new(int), stored); err != nil {
 		return fmt.Errorf("target: %w", err)
 	}
-	if err := ValidateGUIConditions(t.Scope.Conditions, t.Scope.Logic); err != nil {
+	if err := ValidateGUIConditionsReplacing(t.Scope.Conditions, t.Scope.Logic, stored); err != nil {
 		return fmt.Errorf("scope: %w", err)
 	}
 	switch strings.ToLower(strings.TrimSpace(t.Engine)) {
@@ -223,17 +240,25 @@ func ValidateTuningRule(t TuningRule) error {
 	default:
 		return fmt.Errorf("invalid engine %q (semantic)", t.Engine)
 	}
-	return validateTuningEffect(t.Effect, t.Target, true)
+	return validateTuningEffect(t.Effect, t.Target, true, stored)
 }
 
 // checkTargetSize bounds a tuning target before any of its components is compiled, adding the class
-// cost of its regexes to cost. Only saves and dry runs call it, so a stored target over it still loads.
-func checkTargetSize(t TuningTarget, cost *int) error {
-	regex := strings.ToLower(strings.TrimSpace(t.Match)) == "regex"
-	if len(t.Components) > maxTuningComponents {
+// cost of its new regexes to cost. Only saves and dry runs call it, so a stored target over it still
+// loads. list names the target among the stored values.
+func checkTargetSize(t TuningTarget, list string, cost *int, stored *StoredValues) error {
+	regex := isRegexTarget(t)
+	kind := storedComponent
+	if regex {
+		kind = storedRegexComponent
+	}
+	if stored.tooLong(list, len(t.Components), maxTuningComponents) {
 		return fmt.Errorf("max %d components allowed (got %d)", maxTuningComponents, len(t.Components))
 	}
 	for i, c := range t.Components {
+		if stored.holds(kind, c) {
+			continue
+		}
 		if len(c) > MaxValueLen {
 			return fmt.Errorf("components[%d] too long (max %d bytes)", i, MaxValueLen)
 		}
@@ -247,7 +272,11 @@ func checkTargetSize(t TuningTarget, cost *int) error {
 	return nil
 }
 
-func validateTuningTarget(t *TuningTarget) error {
+func isRegexTarget(t TuningTarget) bool {
+	return strings.ToLower(strings.TrimSpace(t.Match)) == "regex"
+}
+
+func validateTuningTarget(t *TuningTarget, stored *StoredValues) error {
 	mode := strings.ToLower(strings.TrimSpace(t.Match))
 	switch mode {
 	case "", "exact", "prefix", "regex", "any":
@@ -255,15 +284,15 @@ func validateTuningTarget(t *TuningTarget) error {
 		return fmt.Errorf("invalid match mode %q (exact|prefix|regex|any)", t.Match)
 	}
 	for _, comp := range t.Components {
-		if err := validateTargetComponent(comp, mode); err != nil {
+		if err := validateTargetComponent(comp, mode, stored); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func validateTargetComponent(comp, mode string) error {
-	comp = strings.TrimSpace(comp)
+func validateTargetComponent(raw, mode string, stored *StoredValues) error {
+	comp := strings.TrimSpace(raw)
 	if comp == "" {
 		return errors.New("empty target component")
 	}
@@ -290,7 +319,7 @@ func validateTargetComponent(comp, mode string) error {
 	if prefix == "json:" && !strings.HasPrefix(name, "/") {
 		return fmt.Errorf("json target component %.30q requires an RFC 6901 pointer starting with '/'", comp)
 	}
-	if mode == "regex" {
+	if mode == "regex" && !stored.holds(storedRegexComponent, raw) {
 		pattern := name
 		if prefix == "json:" {
 			pattern = pointerToDottedName(name)
@@ -321,8 +350,8 @@ var knownSemanticEngineKeys = map[string]bool{
 // rule the scan mode is owned by the path's inspection_off switch, so a
 // tuning scan_mode would be dead config; reject it with a pointer at that
 // switch instead.
-func validateTuningEffect(effect TuningEffect, target TuningTarget, allowScanMode bool) error {
-	if err := validateTuningTarget(&target); err != nil {
+func validateTuningEffect(effect TuningEffect, target TuningTarget, allowScanMode bool, stored *StoredValues) error {
+	if err := validateTuningTarget(&target, stored); err != nil {
 		return fmt.Errorf("target: %w", err)
 	}
 	e := &effect

@@ -21,7 +21,7 @@ import (
 // an old stored bundle. Control-plane saves use ValidateRulesJSONForSave.
 // Returns error suitable for API response.
 func ValidateRulesJSON(data []byte) error {
-	res, err := validateRules(data, false)
+	res, err := validateRules(data, false, nil)
 	if err != nil || res == nil {
 		return err
 	}
@@ -39,14 +39,20 @@ func ValidateRulesJSON(data []byte) error {
 // maxPathRegexProgram and a User-Agent list or tuning target over its limits. Returns error
 // suitable for API response.
 func ValidateRulesJSONForSave(data []byte) error {
+	return ValidateRulesJSONReplacing(data, nil)
+}
+
+// ValidateRulesJSONReplacing is ValidateRulesJSONForSave for a save over a stored config, whose
+// values pass unchanged.
+func ValidateRulesJSONReplacing(data []byte, stored *StoredValues) error {
 	normalized, _ := NormalizeRulesJSON(data)
 	if err := validateCurrentKeys(normalized); err != nil {
 		return err
 	}
-	if err := checkUAPatterns(normalized); err != nil {
+	if err := checkUAPatterns(normalized, stored); err != nil {
 		return err
 	}
-	res, err := validateRules(normalized, true)
+	res, err := validateRules(normalized, true, stored)
 	if err != nil || res == nil {
 		return err
 	}
@@ -59,11 +65,11 @@ func ValidateRulesJSONForSave(data []byte) error {
 
 // validateRules is the part of validation both sides share: bound the path exceptions, parse,
 // reject keys that differ only in case, then check ranges and formats.
-func validateRules(data []byte, save bool) (*LoadResult, error) {
+func validateRules(data []byte, save bool, stored *StoredValues) (*LoadResult, error) {
 	if len(data) == 0 {
 		return nil, nil
 	}
-	if err := checkPathExceptions(data, save); err != nil {
+	if err := checkPathExceptions(data, save, stored); err != nil {
 		return nil, err
 	}
 	res, err := LoadRuleMapFromJSON(data)
@@ -73,14 +79,14 @@ func validateRules(data []byte, save bool) (*LoadResult, error) {
 	if err := checkFoldedDuplicateKeys(data); err != nil {
 		return nil, err
 	}
-	if err := validateLoadResult(res, data); err != nil {
+	if err := validateLoadResult(res, data, stored); err != nil {
 		return nil, err
 	}
 	return res, nil
 }
 
 // validateLoadResult checks thresholds, block_policy, categories, body limits, geo, siem.
-func validateLoadResult(r *LoadResult, raw []byte) error {
+func validateLoadResult(r *LoadResult, raw []byte, stored *StoredValues) error {
 	if err := validateThresholds(r); err != nil {
 		return err
 	}
@@ -108,7 +114,7 @@ func validateLoadResult(r *LoadResult, raw []byte) error {
 	if err := validateSemanticPolicies(r.SemanticPolicies); err != nil {
 		return err
 	}
-	if err := validatePathExceptions(r.PathExceptions); err != nil {
+	if err := validatePathExceptions(r.PathExceptions, stored); err != nil {
 		return err
 	}
 	// Validate raw body limits strings from raw JSON so we can reject invalid format
@@ -124,51 +130,43 @@ const (
 	maxPathRegexProgram = 2048
 )
 
-// checkUAPatterns bounds the User-Agent lists of a save. A section that does not decode is one the
-// parser drops.
-func checkUAPatterns(data []byte) error {
+// checkUAPatterns bounds the User-Agent lists of a save.
+func checkUAPatterns(data []byte, stored *StoredValues) error {
 	var top map[string]json.RawMessage
 	if json.Unmarshal(data, &top) != nil {
 		return nil
 	}
 	cost := 0
-	if bot := decodeSection[BotProtectionConfig](top["bot_protection"]); bot != nil {
-		if err := checkUAList("bot_protection.ua_blocklist", bot.UABlocklist, &cost); err != nil {
+	for _, l := range uaListsOf(top) {
+		joined := &cost
+		if !l.joined {
+			joined = nil
+		}
+		if err := checkUAList(l.name, l.entries, joined, stored); err != nil {
 			return err
 		}
-		if err := checkUAList("bot_protection.ua_allowlist", bot.UAAllowlist, &cost); err != nil {
-			return err
-		}
-	}
-	if challenge := decodeSection[ChallengeConfig](top["challenge"]); challenge != nil {
-		// The agent compiles these one by one and leaves out one that does not parse.
-		return checkUAList("challenge.good_bot_allowlist", challenge.GoodBotAllowlist, nil)
 	}
 	return nil
 }
 
 // checkPathExceptions bounds the exceptions before anything else reads them. A save also holds every
-// regex path to the program budget and bounds the tuning targets; a stored document over either
-// still loads. A list that does not decode is left to the parser, which refuses it.
-func checkPathExceptions(data []byte, save bool) error {
+// new regex path to the program budget and bounds the new tuning targets; a stored document over
+// either still loads.
+func checkPathExceptions(data []byte, save bool, stored *StoredValues) error {
 	var top map[string]json.RawMessage
-	var list []struct {
-		Path   string            `json:"path"`
-		Match  string            `json:"match"`
-		Tuning *PathTuningConfig `json:"tuning"`
-	}
-	if json.Unmarshal(data, &top) != nil || json.Unmarshal(top["path_exceptions"], &list) != nil {
+	if json.Unmarshal(data, &top) != nil {
 		return nil
 	}
+	list := pathLimits(top)
 	if len(list) > maxPathExceptions {
 		return fmt.Errorf("path_exceptions: max %d exceptions allowed (got %d)", maxPathExceptions, len(list))
 	}
-	cost := 0 // the class cost of every regex of the list
+	cost := 0 // the class cost of every new regex of the list
 	for i, e := range list {
 		if len(e.Path) > maxPathLen {
 			return fmt.Errorf("path_exceptions[%d].path too long (max %d bytes)", i, maxPathLen)
 		}
-		if save && e.Match == "regex" {
+		if save && e.Match == "regex" && !stored.holds(storedPath, e.Path) {
 			cost += classCost(e.Path)
 			err := checkClassCost(cost)
 			if err == nil {
@@ -179,7 +177,7 @@ func checkPathExceptions(data []byte, save bool) error {
 			}
 		}
 		if save && e.Tuning != nil {
-			if err := checkTargetSize(e.Tuning.Target, &cost); err != nil {
+			if err := checkTargetSize(e.Tuning.Target, e.targetList(), &cost, stored); err != nil {
 				return fmt.Errorf("path_exceptions[%d].tuning: target: %w", i, err)
 			}
 		}
@@ -335,20 +333,20 @@ func validateSIEM(s *SIEMConfig) error {
 	return nil
 }
 
-func validatePathExceptions(exceptions []PathExceptionConfig) error {
+func validatePathExceptions(exceptions []PathExceptionConfig, stored *StoredValues) error {
 	for i := range exceptions {
-		if err := validatePathException(i, &exceptions[i]); err != nil {
+		if err := validatePathException(i, &exceptions[i], stored); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func validatePathException(i int, exc *PathExceptionConfig) error {
-	if err := validatePathOverrides(i, exc); err != nil {
+func validatePathException(i int, exc *PathExceptionConfig, stored *StoredValues) error {
+	if err := validatePathOverrides(i, exc, stored); err != nil {
 		return err
 	}
-	if err := validatePathPattern(i, exc); err != nil {
+	if err := validatePathPattern(i, exc, stored); err != nil {
 		return err
 	}
 	if err := validatePathAccessRules(i, exc); err != nil {
@@ -358,7 +356,7 @@ func validatePathException(i int, exc *PathExceptionConfig) error {
 }
 
 // validatePathOverrides checks the semantic override and the tuning of a path exception.
-func validatePathOverrides(i int, exc *PathExceptionConfig) error {
+func validatePathOverrides(i int, exc *PathExceptionConfig, stored *StoredValues) error {
 	if exc.SemanticOverride != nil {
 		encoded, err := json.Marshal(exc.SemanticOverride)
 		if err != nil {
@@ -375,7 +373,7 @@ func validatePathOverrides(i int, exc *PathExceptionConfig) error {
 	if exc.Tuning != nil {
 		// Path-rule tuning rejects scan_mode: the path's own
 		// inspection_off switch owns it.
-		if err := validateTuningEffect(exc.Tuning.Effect, exc.Tuning.Target, false); err != nil {
+		if err := validateTuningEffect(exc.Tuning.Effect, exc.Tuning.Target, false, stored); err != nil {
 			return fmt.Errorf("path_exceptions[%d].tuning: %w", i, err)
 		}
 	}
@@ -383,7 +381,7 @@ func validatePathOverrides(i int, exc *PathExceptionConfig) error {
 }
 
 // validatePathPattern checks the path and match type of a path exception.
-func validatePathPattern(i int, exc *PathExceptionConfig) error {
+func validatePathPattern(i int, exc *PathExceptionConfig, stored *StoredValues) error {
 	if exc.Path == "" {
 		return fmt.Errorf("path_exceptions[%d].path must not be empty", i)
 	}
@@ -391,6 +389,9 @@ func validatePathPattern(i int, exc *PathExceptionConfig) error {
 	case "", "prefix", "exact":
 		// valid
 	case "regex":
+		if stored.holds(storedPath, exc.Path) {
+			return nil
+		}
 		// A parse finds every error that compiling would.
 		if _, err := syntax.Parse(exc.Path, syntax.Perl); err != nil {
 			return fmt.Errorf("path_exceptions[%d].path invalid regex: %v", i, shortRegexError(err))
