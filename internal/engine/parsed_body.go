@@ -93,6 +93,12 @@ func parseJSONBody(raw []byte, p *ParsedBody) {
 	}
 	// Some frameworks read the first document and ignore the rest, so the rules read it too.
 	doc, repeats, trailing, err := decodeJSONTree(raw)
+	// Documents one to a line (bulk requests, log shipping) are a format of their own: up to 64 KiB an
+	// agent reads none of them and marks nothing.
+	if err == nil && !whole && trailing && isJSONLines(raw) {
+		p.ParseError = "invalid json body"
+		return
+	}
 	if err == nil && !(whole && trailing) {
 		p.JSON, p.Repeats, p.Trailing = doc, repeats, trailing
 	}
@@ -102,6 +108,19 @@ func parseJSONBody(raw []byte, p *ParsedBody) {
 	case err != nil || trailing:
 		p.Unread, p.ParseError = !framed, "invalid json body"
 	}
+}
+
+// isJSONLines reports whether each line of raw that is not blank is a whole document.
+func isJSONLines(raw []byte) bool {
+	if len(raw) > MaxBodyParseBytes {
+		return false
+	}
+	for line := range bytes.SplitSeq(raw, []byte("\n")) {
+		if len(bytes.TrimLeft(line, " \t\r")) > 0 && !json.Valid(line) {
+			return false
+		}
+	}
+	return true
 }
 
 func parseFormBody(raw []byte, p *ParsedBody) {
