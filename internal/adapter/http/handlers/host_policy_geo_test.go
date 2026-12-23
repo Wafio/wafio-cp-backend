@@ -28,6 +28,15 @@ func TestApplyGeoUpdate(t *testing.T) {
 			t.Fatalf("blocked %v geo %v", got, s.Config.Global.EnableGeoblock)
 		}
 	})
+	t.Run("block list on a host with no saved config turns geo on", func(t *testing.T) {
+		s := &ebpfDesiredState{}
+		if _, err := applyGeoUpdate(s, geoUpdateRequest{Countries: []hostpolicy.CountryEntry{{Code: "cn", Blocked: true}}}); err != nil {
+			t.Fatal(err)
+		}
+		if s.Config == nil || !s.Config.Global.EnableGeoblock || !s.Config.Global.EnableConntrack || !s.Config.Global.MonitorOnly {
+			t.Fatalf("config %+v: want defaults (conntrack on, monitor) with geo on", s.Config)
+		}
+	})
 	t.Run("switch to allow takes the acknowledgement and enables geo", func(t *testing.T) {
 		s := &ebpfDesiredState{GeoBlocked: []hostpolicy.CountryEntry{{Code: "CN", Blocked: true}}}
 		ch, err := applyGeoUpdate(s, geoUpdateRequest{Mode: strp("allow"), AllowedCountries: []hostpolicy.AllowedCountryEntry{{Code: "id", Allowed: true}}, AllowAcknowledged: true})

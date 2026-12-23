@@ -175,17 +175,17 @@ func applyGeoUpdate(s *ebpfDesiredState, req geoUpdateRequest) (geoChange, error
 		if ch.switchedToAllow || removedAllowed {
 			s.GeoAllowAcknowledged = req.AllowAcknowledged
 		}
+	} else {
+		ch.listChanged = prev != ch.mode || blockedChanged
+		s.GeoAllowAcknowledged = false
+	}
+	// A host filters by country only with geo on; the default config has it off.
+	if ch.mode == hostpolicy.GeoModeAllow || len(s.GeoBlocked) > 0 {
 		if s.Config == nil {
 			def := hostpolicy.DefaultFullConfigAPI()
 			s.Config = &def
 		}
 		s.Config.Global.EnableGeoblock = true
-	} else {
-		ch.listChanged = prev != ch.mode || blockedChanged
-		s.GeoAllowAcknowledged = false
-		if s.Config != nil && len(s.GeoBlocked) > 0 {
-			s.Config.Global.EnableGeoblock = true
-		}
 	}
 	return ch, nil
 }
