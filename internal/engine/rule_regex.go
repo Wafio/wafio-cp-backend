@@ -185,12 +185,12 @@ func checkClassCost(cost int) error {
 	return nil
 }
 
-// shortRegexError keeps a parse error short enough to be shown to the client: the parser quotes
-// the pattern, which can be the whole of it.
+// shortRegexError drops the pattern that the parser quotes. It can be the whole of a long value, and
+// a response replaces a message that holds "://" or "json:". The caller names the value by position.
 func shortRegexError(err error) error {
 	var se *syntax.Error
 	if errors.As(err, &se) {
-		return fmt.Errorf("error parsing regexp: %s: %.30q", se.Code, se.Expr)
+		return fmt.Errorf("error parsing regexp: %s", se.Code)
 	}
 	return err
 }

@@ -227,3 +227,24 @@ func TestDryRunParseCut(t *testing.T) {
 		}
 	}
 }
+
+// The reason reaches the client though the value holds text that clientText holds back.
+func TestRegexErrorsAreNotReplaced(t *testing.T) {
+	target := &domain.CustomRuleTuning{
+		Scope:  domain.CustomRuleTuningScope{Logic: "and", Conditions: []domain.CustomRuleCondition{cond("path", "equals", "/")}},
+		Target: domain.CustomRuleTuningTarget{Components: []string{"json:/(http://"}, Match: "regex"},
+		Effect: domain.CustomRuleTuningEffect{SkipSemantic: []string{"sql"}},
+	}
+	for name, err := range map[string]error{
+		"condition": validateCustomRuleBody("gui", "block", "and", []domain.CustomRuleCondition{cond("path", "matches", "json:(http://")}, "", nil, nil),
+		"wildcard":  validateCustomRuleBody("gui", "block", "and", []domain.CustomRuleCondition{cond("path", "wildcard", "json:[http://")}, "", nil, nil),
+		"component": validateCustomRuleBody("tuning", "", "", nil, "", target, nil),
+		"prefix": validateCustomRuleBody("tuning", "", "", nil, "", &domain.CustomRuleTuning{Scope: target.Scope,
+			Target: domain.CustomRuleTuningTarget{Components: []string{"body"}}, Effect: target.Effect}, nil),
+		"path": engine.ValidateRulesJSONForSave([]byte(`{"path_exceptions":[{"path":"json:(http://","match":"regex"}]}`)),
+	} {
+		if err == nil || clientText(err, "replaced") == "replaced" {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

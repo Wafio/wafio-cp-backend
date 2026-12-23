@@ -179,11 +179,11 @@ func validateCondition(c RuleCondition, cost *int, stored *StoredValues) error {
 			return err
 		}
 		if _, err := regexProgram(c.Value, MaxRuleRegexProgram); err != nil {
-			return fmt.Errorf("invalid regex %.30q: %w", c.Value, err)
+			return fmt.Errorf("invalid regex: %w", err)
 		}
 	case "wildcard":
 		if _, err := filepath.Match(c.Value, ""); err != nil {
-			return fmt.Errorf("invalid wildcard pattern %.30q", c.Value)
+			return errors.New("invalid wildcard pattern")
 		}
 	case "cidr", "not_cidr":
 		if _, _, err := net.ParseCIDR(strings.TrimSpace(c.Value)); err != nil {
@@ -283,9 +283,9 @@ func validateTuningTarget(t *TuningTarget, stored *StoredValues) error {
 	default:
 		return fmt.Errorf("invalid match mode %q (exact|prefix|regex|any)", t.Match)
 	}
-	for _, comp := range t.Components {
+	for i, comp := range t.Components {
 		if err := validateTargetComponent(comp, mode, stored); err != nil {
-			return err
+			return fmt.Errorf("components[%d]: %w", i, err)
 		}
 	}
 	return nil
@@ -310,14 +310,14 @@ func validateTargetComponent(raw, mode string, stored *StoredValues) error {
 		}
 	}
 	if prefix == "" {
-		return fmt.Errorf("target component %.30q must use a known prefix (query:|form:|json:|header:|cookie:|multipart:) or be 'request'/'args'", comp)
+		return errors.New("a target component starts with query, form, json, header, cookie or multipart and a colon, or is 'request' or 'args'")
 	}
 	name := strings.TrimSpace(comp[len(prefix):])
 	if name == "" {
-		return fmt.Errorf("target component %.30q requires a name after the prefix", comp)
+		return errors.New("a target component needs a name after the prefix")
 	}
 	if prefix == "json:" && !strings.HasPrefix(name, "/") {
-		return fmt.Errorf("json target component %.30q requires an RFC 6901 pointer starting with '/'", comp)
+		return errors.New("a json target component needs an RFC 6901 pointer starting with '/'")
 	}
 	if mode == "regex" && !stored.holds(storedRegexComponent, raw) {
 		pattern := name
@@ -325,7 +325,7 @@ func validateTargetComponent(raw, mode string, stored *StoredValues) error {
 			pattern = pointerToDottedName(name)
 		}
 		if _, err := regexProgram(pattern, MaxRuleRegexProgram); err != nil {
-			return fmt.Errorf("target component %.30q is not a valid regex: %w", comp, err)
+			return fmt.Errorf("not a valid regex: %w", err)
 		}
 	}
 	return nil
