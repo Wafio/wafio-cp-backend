@@ -144,7 +144,7 @@ func TestStableTraceIdentitySeparatesSameMicrosecondOutcomes(t *testing.T) {
 // flushWithOutcomes writes a batch and then its outcome updates, as the two writers do, on a store
 // that runs no outcome writer.
 func flushWithOutcomes(s *HostEventStore, batch []secWriteEntry) {
-	s.outCh = make(chan secWriteEntry, len(batch))
+	s.outCh = make(chan secWriteEntry, 3*len(batch))
 	s.flushSecurityBatch(batch)
 	close(s.outCh)
 	s.runOutcomeWriter()

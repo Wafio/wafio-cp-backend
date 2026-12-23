@@ -279,6 +279,11 @@ type HostEventStore struct {
 	enfCh chan enfWriteEntry
 	// outCh holds the outcome updates of written events, apart so that events never wait for them.
 	outCh chan secWriteEntry
+	// What each tenant holds of the three queues. ownerOf names an agent's account (nil: all one),
+	// owners keeps the last answer for the outcome queue.
+	secShare, enfShare, outShare queueShare
+	ownerOf                      func(agentID string) string
+	owners                       sync.Map // agentID → account
 
 	stop chan struct{}
 	once sync.Once
@@ -322,9 +327,9 @@ func NewHostEventStore(pool *pgxpool.Pool) *HostEventStore {
 func newHostEventStore(pool *pgxpool.Pool, secFlush func([]secWriteEntry), enfFlush func([]enfWriteEntry)) *HostEventStore {
 	s := &HostEventStore{
 		pool:     pool,
-		secCh:    make(chan secWriteEntry, 4096),
-		enfCh:    make(chan enfWriteEntry, 4096),
-		outCh:    make(chan secWriteEntry, 4096),
+		secCh:    make(chan secWriteEntry, hostQueueRows),
+		enfCh:    make(chan enfWriteEntry, hostQueueRows),
+		outCh:    make(chan secWriteEntry, hostQueueRows),
 		stop:     make(chan struct{}),
 		secFlush: secFlush,
 		enfFlush: enfFlush,
@@ -347,8 +352,8 @@ func newHostEventStore(pool *pgxpool.Pool, secFlush func([]secWriteEntry), enfFl
 }
 
 // Close stops accepting rows, then waits (at most hostStoreCloseWait) for
-// the writers to write everything already queued, up to 4096 rows in each
-// queue, that used to be lost on SIGTERM. Safe to
+// the writers to write everything already queued, which used to be lost on
+// SIGTERM. Safe to
 // call more than once. Call it before the pool is closed.
 func (s *HostEventStore) Close() {
 	s.closeWithin(hostStoreCloseWait)
@@ -473,6 +478,7 @@ func (s *HostEventStore) InsertSecurityEvents(agentID string, events []TraceEven
 	}
 	oldest := oldestKept(&s.secKeepDays)
 	stale := 0
+	owner := s.ownerOfAgent(agentID) // before the lock: it may read the database
 	s.enqueueMu.Lock()
 	defer s.enqueueMu.Unlock()
 	ctrVal, _ := s.secWriteCounter.LoadOrStore(agentID, new(uint64))
@@ -496,7 +502,7 @@ func (s *HostEventStore) InsertSecurityEvents(agentID string, events []TraceEven
 		}
 	}
 	s.ingestionCounter(agentID).rejected.Add(uint64(stale))
-	if len(selected) > cap(s.secCh)-len(s.secCh) {
+	if !s.secShare.take(owner, agentID, len(selected), cap(s.secCh)-len(s.secCh)) {
 		s.ingestionCounter(agentID).rejected.Add(uint64(len(selected)))
 		return ErrTelemetryQueueFull
 	}
@@ -526,9 +532,10 @@ func (s *HostEventStore) InsertEnforcementEntries(agentID string, entries []Enfo
 	kept := slices.DeleteFunc(slices.Clone(entries), func(e EnforcementLogRow) bool { return expired(e.EventTime, oldest) })
 	s.ingestionCounter(agentID).rejected.Add(uint64(len(entries) - len(kept)))
 	entries = kept
+	owner := s.ownerOfAgent(agentID)
 	s.enqueueMu.Lock()
 	defer s.enqueueMu.Unlock()
-	if len(entries) > cap(s.enfCh)-len(s.enfCh) {
+	if !s.enfShare.take(owner, agentID, len(entries), cap(s.enfCh)-len(s.enfCh)) {
 		s.ingestionCounter(agentID).rejected.Add(uint64(len(entries)))
 		return ErrTelemetryQueueFull
 	}
@@ -550,6 +557,9 @@ func (s *HostEventStore) runSecurityWriter() {
 	flush := func() {
 		if len(batch) == 0 {
 			return
+		}
+		for _, entry := range batch {
+			s.secShare.release(entry.agentID)
 		}
 		s.secFlush(batch)
 		batch = batch[:0]
@@ -651,6 +661,9 @@ func (s *HostEventStore) runEnforcementWriter() {
 	flush := func() {
 		if len(batch) == 0 {
 			return
+		}
+		for _, entry := range batch {
+			s.enfShare.release(entry.agentID)
 		}
 		s.enfFlush(batch)
 		batch = batch[:0]

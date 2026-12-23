@@ -12,7 +12,7 @@ import (
 
 // Updates the full queue cannot take are counted, not waited for.
 func TestOutcomeQueueCountsWhatItDrops(t *testing.T) {
-	store := &HostEventStore{outCh: make(chan secWriteEntry, 1)}
+	store := &HostEventStore{outCh: make(chan secWriteEntry, 3)}
 	event, update := TraceEventRow{}, TraceEventRow{OutcomeUpdate: true}
 	store.queueOutcomes([]secWriteEntry{{"a", event}, {"a", update}, {"a", update}, {"a", update}}, false)
 	if n, failed := len(store.outCh), store.ingestionCounter("a").failed.Load(); n != 1 || failed != 2 {

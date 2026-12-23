@@ -37,7 +37,11 @@ type EBPFRepo struct {
 }
 
 // SetHostEventStore attaches a HostEventStore for TimescaleDB-backed host telemetry.
-func (r *EBPFRepo) SetHostEventStore(s *HostEventStore) { r.store = s }
+func (r *EBPFRepo) SetHostEventStore(s *HostEventStore) {
+	r.store = s
+	// The store shares its write queues between accounts.
+	s.ownerOf = func(agentID string) string { return r.agentTenant(context.Background(), agentID).owner }
+}
 
 // EBPFAgent is defined in domain; the alias keeps this package's API.
 type EBPFAgent = domain.EBPFAgent

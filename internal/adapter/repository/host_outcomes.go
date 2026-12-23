@@ -78,12 +78,14 @@ func (s *HostEventStore) queueOutcomes(batch []secWriteEntry, down bool) {
 			continue
 		}
 		if !down {
-			select {
-			case s.outCh <- entry:
+			owner, _ := s.owners.Load(entry.agentID)
+			account, _ := owner.(string)
+			// The only sender, so a row the queue has room for does not wait.
+			if s.outShare.take(account, entry.agentID, 1, cap(s.outCh)-len(s.outCh)) {
+				s.outCh <- entry
 				continue
-			default:
-				dropped++
 			}
+			dropped++
 		}
 		s.writeFailed(entry.agentID)
 	}
@@ -99,6 +101,9 @@ func (s *HostEventStore) runOutcomeWriter() {
 		batch = append(batch[:0], entry)
 		for len(batch) < cap(batch) && len(s.outCh) > 0 {
 			batch = append(batch, <-s.outCh)
+		}
+		for _, entry := range batch {
+			s.outShare.release(entry.agentID)
 		}
 		s.writeOutcomes(batch)
 	}
