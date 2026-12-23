@@ -265,7 +265,7 @@ func TestDBEdgeFeaturesAndAgent(t *testing.T) {
 		t.Errorf("last seen %v for an agent that never connected", a.LastSeen)
 	}
 
-	if err := f.repo.Edge.UpdateEdgeFeatures(ctx, f.project, agent, true, false, false, true, true); err != nil {
+	if err := f.repo.Edge.UpdateEdgeFeatures(ctx, f.project, agent, true, false, false, true, true, true); err != nil {
 		t.Fatal(err)
 	}
 	a, _ = f.repo.Edge.AppEdgeAgent(ctx, f.project, app)
@@ -278,6 +278,9 @@ func TestDBEdgeFeaturesAndAgent(t *testing.T) {
 	if a.Flag(EdgePathUpstreams) == nil || !*a.PathUpstreams || a.Lacks(EdgePathUpstreams) {
 		t.Errorf("path_upstreams: %v", a.PathUpstreams)
 	}
+	if v, err := f.repo.EBPF.AgentBodySpool(ctx, agent); err != nil || v == nil || !*v {
+		t.Errorf("body_spool: %v, %v", v, err)
+	}
 	// The same report again writes nothing.
 	version := func() (v string) {
 		t.Helper()
@@ -287,18 +290,18 @@ func TestDBEdgeFeaturesAndAgent(t *testing.T) {
 		return v
 	}
 	before := version()
-	if err := f.repo.Edge.UpdateEdgeFeatures(ctx, f.project, agent, true, false, false, true, true); err != nil || version() != before {
+	if err := f.repo.Edge.UpdateEdgeFeatures(ctx, f.project, agent, true, false, false, true, true, true); err != nil || version() != before {
 		t.Errorf("an unchanged report wrote the row: %v", err)
 	}
 	// Another project's call changes nothing.
-	if err := f.repo.Edge.UpdateEdgeFeatures(ctx, f.second().project, agent, false, false, false, false, false); err != nil {
+	if err := f.repo.Edge.UpdateEdgeFeatures(ctx, f.second().project, agent, false, false, false, false, false, false); err != nil {
 		t.Fatal(err)
 	}
 	if a, _ = f.repo.Edge.AppEdgeAgent(ctx, f.project, app); !*a.Redirects || !*a.PathUpstreams {
 		t.Error("another project wrote the flags of this agent")
 	}
 	// A later connect of an older build writes false again.
-	if err := f.repo.Edge.UpdateEdgeFeatures(ctx, f.project, agent, true, true, true, true, false); err != nil {
+	if err := f.repo.Edge.UpdateEdgeFeatures(ctx, f.project, agent, true, true, true, true, false, false); err != nil {
 		t.Fatal(err)
 	}
 	if a, _ = f.repo.Edge.AppEdgeAgent(ctx, f.project, app); !a.Lacks(EdgePathUpstreams) {

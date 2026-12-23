@@ -988,11 +988,12 @@ func caseBundleRefused(t *testing.T, b *bb) {
 	if a := ackFor(t, b, from, "bundle-bad-json"); a.GetOk() || a.GetError() == "" {
 		t.Errorf("invalid JSON bundle: ack ok=%v error=%q", a.GetOk(), a.GetError())
 	}
+	// A bundle that parses but holds a route no agent can serve.
 	b.cp.push(t, &agentv1.ServerMessage{Kind: &agentv1.ServerMessage_Bundle{Bundle: &agentv1.BundleUpdate{
-		CommandId: "bundle-bad-sensitivity", Generation: 3, BundleJson: []byte(`{"agent_id":"agent-blackbox","generation":3,"apps":[],"sensitivity":9}`),
+		CommandId: "bundle-bad-route", Generation: 3, BundleJson: []byte(`{"agent_id":"agent-blackbox","generation":3,"apps":[{"app_id":"x","upstream":"ftp://u"}]}`),
 	}}})
-	if a := ackFor(t, b, from, "bundle-bad-sensitivity"); a.GetOk() || a.GetError() == "" {
-		t.Errorf("sensitivity 9: ack ok=%v error=%q", a.GetOk(), a.GetError())
+	if a := ackFor(t, b, from, "bundle-bad-route"); a.GetOk() || a.GetError() == "" {
+		t.Errorf("upstream with an unknown scheme: ack ok=%v error=%q", a.GetOk(), a.GetError())
 	}
 	// The refused bundles left generation 2 in place; a newer one stops the
 	// retry of the refused one.

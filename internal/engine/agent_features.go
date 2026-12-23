@@ -76,10 +76,15 @@ const (
 // it has no EdgeStatus entry and no part of its own in Any.
 const FeaturePathUpstreams = "path_upstreams"
 
-// EdgeFeatures says which parts of the edge settings a WAF agent reported in Hello, and whether it
-// sends paths to their own backends.
+// FeatureBodySpool is the Hello.features entry of a WAF agent that writes long request bodies to
+// files and leaves those of an app with proxy_config.body_spool false in memory. An agent without it
+// writes no request body to a file.
+const FeatureBodySpool = "body_spool"
+
+// EdgeFeatures says which parts of the edge settings a WAF agent reported in Hello, whether it
+// sends paths to their own backends and whether it takes proxy_config.body_spool.
 type EdgeFeatures struct {
-	Redirects, Compression, StaticFiles, Cache, PathUpstreams bool
+	Redirects, Compression, StaticFiles, Cache, PathUpstreams, BodySpool bool
 }
 
 // AgentEdgeFeatures reads the edge features of an agent that said Hello. As for TLS, an agent that
@@ -92,6 +97,7 @@ func AgentEdgeFeatures(features []string) EdgeFeatures {
 		StaticFiles:   slices.Contains(features, FeatureEdgeStaticFiles),
 		Cache:         slices.Contains(features, FeatureEdgeCache),
 		PathUpstreams: slices.Contains(features, FeaturePathUpstreams),
+		BodySpool:     slices.Contains(features, FeatureBodySpool),
 	}
 }
 

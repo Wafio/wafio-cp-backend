@@ -88,6 +88,7 @@ func TestAgentEdgeFeatures(t *testing.T) {
 		{"a name that only contains one", []string{"edge_cache_v2", "xedge_redirects", "path_upstreams_v2"}, EdgeFeatures{}, false},
 		{"paths with their own backend are no edge part", []string{FeaturePathUpstreams}, EdgeFeatures{PathUpstreams: true}, false},
 		{"a current build", []string{FeatureEdgeCache, FeaturePathUpstreams}, EdgeFeatures{Cache: true, PathUpstreams: true}, true},
+		{"the body_spool key is no edge part", []string{FeatureBodySpool}, EdgeFeatures{BodySpool: true}, false},
 	} {
 		got := AgentEdgeFeatures(tc.features)
 		if got != tc.want || got.Any() != tc.any {

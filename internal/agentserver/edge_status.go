@@ -188,7 +188,7 @@ func marshalCounters(c map[string]uint64) json.RawMessage {
 // edgeStore is the part of the repository that the edge reports and removals use, which a test
 // replaces.
 type edgeStore interface {
-	UpdateEdgeFeatures(ctx context.Context, projectID, agentID string, redirects, compression, staticFiles, cache, pathUpstreams bool) error
+	UpdateEdgeFeatures(ctx context.Context, projectID, agentID string, redirects, compression, staticFiles, cache, pathUpstreams, bodySpool bool) error
 	UpsertEdgeStatus(ctx context.Context, rep repository.EdgeStatusReport) (bool, error)
 	PendingCachePurges(ctx context.Context, projectID, agentID, appID string) ([]repository.CachePurge, error)
 	FinishCachePurge(ctx context.Context, projectID, agentID, id, state, code string) (bool, error)
@@ -217,7 +217,7 @@ func (s *Server) storeEdgeFeatures(projectID, agentID string, features []string)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	f := engine.AgentEdgeFeatures(features)
-	if err := store.UpdateEdgeFeatures(ctx, projectID, agentID, f.Redirects, f.Compression, f.StaticFiles, f.Cache, f.PathUpstreams); err != nil {
+	if err := store.UpdateEdgeFeatures(ctx, projectID, agentID, f.Redirects, f.Compression, f.StaticFiles, f.Cache, f.PathUpstreams, f.BodySpool); err != nil {
 		log.Printf("[agentserver] store edge features failed project=%s agent=%s: %v", projectID, agentID, err)
 	}
 }

@@ -23,7 +23,7 @@ const (
 // fakeEdgeStore stands in for the edge repository and records what it was asked.
 type fakeEdgeStore struct {
 	mu        sync.Mutex
-	features  [][5]bool
+	features  [][6]bool
 	reports   []repository.EdgeStatusReport
 	upsertErr error
 	// pending is what PendingCachePurges returns for the project and agent of the test stream.
@@ -34,10 +34,10 @@ type fakeEdgeStore struct {
 
 type finishedPurge struct{ id, state, code string }
 
-func (f *fakeEdgeStore) UpdateEdgeFeatures(_ context.Context, projectID, agentID string, redirects, compression, staticFiles, cache, pathUpstreams bool) error {
+func (f *fakeEdgeStore) UpdateEdgeFeatures(_ context.Context, projectID, agentID string, redirects, compression, staticFiles, cache, pathUpstreams, bodySpool bool) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.features = append(f.features, [5]bool{redirects, compression, staticFiles, cache, pathUpstreams})
+	f.features = append(f.features, [6]bool{redirects, compression, staticFiles, cache, pathUpstreams, bodySpool})
 	return nil
 }
 
@@ -283,14 +283,15 @@ func TestStoreEdgeFeatures(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		features []string
-		want     [5]bool
+		want     [6]bool
 	}{
-		{"an agent that sends none", []string{engine.FeatureScriptRules, engine.FeatureTLSCertificates}, [5]bool{}},
-		{"all four", allEdgeFeatures(), [5]bool{true, true, true, true, false}},
-		{"the cache alone", []string{engine.FeatureEdgeCache}, [5]bool{false, false, false, true, false}},
-		{"paths with their own backend alone", []string{engine.FeaturePathUpstreams}, [5]bool{false, false, false, false, true}},
-		{"a current agent", append(allEdgeFeatures(), engine.FeaturePathUpstreams), [5]bool{true, true, true, true, true}},
-		{"no list at all", nil, [5]bool{}},
+		{"an agent that sends none", []string{engine.FeatureScriptRules, engine.FeatureTLSCertificates}, [6]bool{}},
+		{"all four", allEdgeFeatures(), [6]bool{true, true, true, true, false, false}},
+		{"the cache alone", []string{engine.FeatureEdgeCache}, [6]bool{false, false, false, true, false, false}},
+		{"paths with their own backend alone", []string{engine.FeaturePathUpstreams}, [6]bool{false, false, false, false, true, false}},
+		{"a current agent", append(allEdgeFeatures(), engine.FeaturePathUpstreams), [6]bool{true, true, true, true, true, false}},
+		{"the body_spool key alone", []string{engine.FeatureBodySpool}, [6]bool{false, false, false, false, false, true}},
+		{"no list at all", nil, [6]bool{}},
 	} {
 		s, store, _ := edgeServer()
 		s.storeEdgeFeatures(e2eProject, e2eAgentID, tc.features)

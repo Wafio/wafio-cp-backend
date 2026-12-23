@@ -168,6 +168,18 @@ func (r *EBPFRepo) AgentScriptRules(ctx context.Context, agentID string) (*bool,
 	return scriptRules, err
 }
 
+// AgentBodySpool says whether the agent takes proxy_config.body_spool, as UpdateEdgeFeatures stored
+// it: nil when unknown, when the agent is a host agent, or when it does not exist.
+func (r *EBPFRepo) AgentBodySpool(ctx context.Context, agentID string) (*bool, error) {
+	var bodySpool *bool
+	err := r.pool.QueryRow(ctx,
+		`SELECT body_spool FROM agents WHERE deleted_at IS NULL AND id = $1`, agentID).Scan(&bodySpool)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = nil
+	}
+	return bodySpool, err
+}
+
 // AgentMaintenanceMode returns what UpdateAgentFeatures stored for the agent: whether it supports
 // maintenance mode. nil when unknown (it never connected), when the agent is a host agent, or when it
 // does not exist.

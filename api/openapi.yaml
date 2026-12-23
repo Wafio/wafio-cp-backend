@@ -10286,7 +10286,7 @@ paths:
     get:
       operationId: WAFAgentHandler_GetAppAgent
       summary: Get the WAF agent assigned to an application
-      description: Returns the WAF agent that serves the application, the enforcement mode and script_rules (whether it can run script rules, true, false, or null when unknown). Answers 404 WAF_AGENT_NOT_ASSIGNED when no agent is assigned.
+      description: Returns the WAF agent that serves the application, the enforcement mode, script_rules (whether it can run script rules) and body_spool (whether it takes proxy_config.body_spool), each true, false, or null when unknown. Answers 404 WAF_AGENT_NOT_ASSIGNED when no agent is assigned.
       tags:
         - Applications
         - WAF agents
@@ -10306,6 +10306,7 @@ paths:
                 agent_id: a1f0c2d4-8e5b-4a77-b1c9-5d1c2e3f4a5b
                 mode: block
                 script_rules: true
+                body_spool: true
         '401':
           description: 'Missing, invalid or revoked token. Codes: UNAUTHORIZED, TOKEN_REVOKED.'
           content:
@@ -20693,10 +20694,16 @@ components:
             - boolean
             - 'null'
           description: Whether that agent can run script rules, as it reported in its last Hello. true = it can; false = its Hello carries no_script_rules, so a script rule would leave every request of the application unfinished (LOG); null = unknown (never connected, an agent built before Hello.features existed, or the value could not be read). Always present.
+        body_spool:
+          type:
+            - boolean
+            - 'null'
+          description: Whether that agent takes proxy_config.body_spool, as it reported in its last Hello. true = it writes long request bodies to files and leaves those of an application with body_spool false in memory; false = an older agent, which writes none to a file; null = unknown (never connected, or the value could not be read). Always present.
       required:
         - agent_id
         - mode
         - script_rules
+        - body_spool
       additionalProperties: false
     AppWafDecisionPage:
       type: object
@@ -29963,6 +29970,9 @@ components:
         reject_invalid_path_encoding:
           type: boolean
           description: 'Absent or null = true; a request whose path has an invalid percent escape is answered 400 before the WAF runs. Only an explicit false forwards it.'
+        body_spool:
+          type: boolean
+          description: 'Whether the WAF agent may write long request bodies of the application to temporary files. Absent or null = true. With false they stay in its memory, with the same limits and answers; many long uploads at once then take much more memory. A write of proxy_config without the key (or with null) keeps the stored value, so send true to turn the files on again. An agent without the Hello feature body_spool writes no body to a file, whatever the value.'
         strip_path_prefix:
           type: string
           maxLength: 256
