@@ -128,9 +128,10 @@ func (h *HostPolicyHandler) DeleteAgent(c fiber.Ctx) error {
 // parts of the stored policy this agent is not sent.
 func (h *HostPolicyHandler) addCoverageNotes(ctx context.Context, projectID, agentID string, status map[string]json.RawMessage) {
 	var notes []string
-	s, err := h.readState(ctx, agentID)
-	if err == nil && hostpolicy.NeedsOtherProtocols(s.PortPolicyConfig, s.PortPolicies) &&
-		leavesOutOtherProtocols(s, h.agentFirewallFeatures(ctx, projectID, agentID)) {
+	var s ebpfDesiredState
+	raw, err := h.Repo.EBPF.GetDesiredPortPolicies(ctx, agentID)
+	if err == nil && json.Unmarshal(raw, &s) == nil && hostpolicy.NeedsOtherProtocols(s.PortPolicyConfig, s.PortPolicies) &&
+		leavesOutOtherProtocols(&s, h.agentFirewallFeatures(ctx, projectID, agentID)) {
 		notes = append(notes, otherProtocolsUnsupported.Message)
 	}
 	addCoverageWarnings(status, notes...)
