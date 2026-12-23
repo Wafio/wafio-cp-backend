@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -82,9 +83,44 @@ func TestDBStoredValuesOverTheLimitsSaveAgain(t *testing.T) {
 		t.Errorf("one more bad condition: %s", worse.raw)
 	}
 
+	// The same over HTTP: the row is saved between the handler's read and its write.
+	db, err := pgx.Connect(ctx, os.Getenv("TEST_DB_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close(ctx)
+	other, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := other.Exec(ctx, `UPDATE waf_custom_rules SET updated_at = now() WHERE id = $1`, created.ID); err != nil {
+		t.Fatal(err)
+	}
+	committed := make(chan error, 1)
+	go func() { committed <- commitOnceBlocking(ctx, other) }()
+	wantStatus(t, "over a later save", call(t, f.app, http.MethodPut, url, tok, ruleBody(old)), fiber.StatusConflict, "CONFIG_CONFLICT")
+	if err := <-committed; err != nil {
+		t.Fatal(err)
+	}
+
 	// A save that relies on stored values does not overwrite a rule saved since it was read.
 	since := created.UpdatedAt.Add(-time.Second)
 	if _, err := f.repo.WafCustomRules.Update(ctx, appID, created.ID, *created, &since); !errors.Is(err, pgx.ErrNoRows) {
 		t.Errorf("update over a later save: %v, want pgx.ErrNoRows", err)
 	}
+}
+
+// commitOnceBlocking commits tx once another session waits for one of its locks, or after 3 s.
+func commitOnceBlocking(ctx context.Context, tx pgx.Tx) error {
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		var waiting bool
+		err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid)))`).Scan(&waiting)
+		if err != nil {
+			return errors.Join(err, tx.Rollback(ctx))
+		}
+		if waiting {
+			break
+		}
+	}
+	return tx.Commit(ctx)
 }

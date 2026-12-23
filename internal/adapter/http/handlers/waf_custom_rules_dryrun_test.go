@@ -248,3 +248,33 @@ func TestRegexErrorsAreNotReplaced(t *testing.T) {
 		}
 	}
 }
+
+func TestStoredRuleValuesIgnoreOtherModes(t *testing.T) {
+	heavy := cond("path", "matches", "["+strings.Repeat("A-\U0001e942", 34)+"]")
+	tuning := &domain.CustomRuleTuning{
+		Scope:  domain.CustomRuleTuningScope{Logic: "and", Conditions: []domain.CustomRuleCondition{heavy}},
+		Effect: domain.CustomRuleTuningEffect{SkipSemantic: []string{"sql"}},
+	}
+	conds := []domain.CustomRuleCondition{heavy}
+	saveGUI := func(stored domain.CustomRule) error {
+		return validateCustomRuleBody("gui", "block", "and", conds, "", nil, storedRuleValues(&stored))
+	}
+	saveTuning := func(stored domain.CustomRule) error {
+		return validateCustomRuleBody("tuning", "", "", nil, "", tuning, storedRuleValues(&stored))
+	}
+	if err := saveGUI(domain.CustomRule{Mode: "gui", Conditions: conds}); err != nil {
+		t.Errorf("gui over gui: %v", err)
+	}
+	if err := saveTuning(domain.CustomRule{Mode: "tuning", Tuning: tuning}); err != nil {
+		t.Errorf("tuning over tuning: %v", err)
+	}
+	if saveGUI(domain.CustomRule{Mode: "script", Conditions: conds}) == nil {
+		t.Error("the conditions of a script rule count as stored")
+	}
+	if saveGUI(domain.CustomRule{Mode: "tuning", Conditions: conds}) == nil {
+		t.Error("the gui conditions of a tuning rule count as stored")
+	}
+	if saveTuning(domain.CustomRule{Mode: "gui", Tuning: tuning}) == nil {
+		t.Error("the tuning of a gui rule counts as stored")
+	}
+}

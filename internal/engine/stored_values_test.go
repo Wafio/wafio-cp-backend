@@ -222,3 +222,25 @@ func TestStoredUAEntryIsComparedTrimmed(t *testing.T) {
 		}
 	}
 }
+
+// The stored path of a prefix rule was never parsed, so as a regex it is a new value.
+func TestStoredPrefixPathIsNotAStoredRegex(t *testing.T) {
+	heavy := wideRanges(34)
+	prefix := map[string]any{"path_exceptions": []any{map[string]any{"path": heavy, "match": "prefix"}}}
+	if err := ValidateRulesJSONReplacing(rulesDoc(t, prefix), storedDoc(t, prefix)); err != nil {
+		t.Fatalf("as stored: %v", err)
+	}
+	err := ValidateRulesJSONReplacing(rulesDoc(t, regexPaths(heavy)), storedDoc(t, prefix))
+	if err == nil || !strings.Contains(err.Error(), "path_exceptions[0].path") {
+		t.Errorf("as a regex: %v", err)
+	}
+}
+
+func TestStoredContainsValueIsNotAStoredRegex(t *testing.T) {
+	heavy := wideRanges(34)
+	stored := NewStoredRule([]RuleCondition{{Field: "path", Operator: "contains", Value: heavy}}, TuningTarget{})
+	err := ValidateGUIConditionsReplacing([]RuleCondition{{Field: "path", Operator: "matches", Value: heavy}}, "and", stored)
+	if err == nil || !strings.HasPrefix(err.Error(), "condition 1: ") {
+		t.Errorf("got %v", err)
+	}
+}
