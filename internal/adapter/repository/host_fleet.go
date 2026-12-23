@@ -85,6 +85,7 @@ func (r *HostFleetRepo) FleetAgents(ctx context.Context, projectID string, hostI
 		         'has_config', jsonb_typeof(s.e->'config') = 'object',
 		         'lockout_exemptions', s.e->'lockout_exemptions',
 		         'geo_degraded_code', s.e->'geo_degraded_code',
+		         'down_reason', s.e->'down_reason',
 		         'allowlist_scoped_skipped', s.e->'allowlist_scoped_skipped',
 		         'coverage_warnings', CASE WHEN jsonb_typeof(s.e->'coverage_warnings') = 'array'
 		                                   THEN (SELECT count(*) FROM jsonb_array_elements_text(s.e->'coverage_warnings') w
@@ -186,6 +187,7 @@ func decodeFleetEBPF(raw []byte) domain.FleetEBPFStatus {
 	out.GeoDegradedCode = strField("geo_degraded_code")
 	out.AllowlistScopedSkipped = intField("allowlist_scoped_skipped")
 	out.CoverageWarnings = intField("coverage_warnings")
+	out.DownReason = strField("down_reason")
 	return out
 }
 

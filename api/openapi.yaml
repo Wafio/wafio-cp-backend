@@ -26413,6 +26413,13 @@ components:
         lockout_exemptions:
           type: boolean
           description: The attached objects carry the reply and control-plane exemptions (agent-reported).
+        down_reason:
+          type: string
+          description: 'Why the firewall, or a part of it, is not in place (agent-reported), one line of at most 500 characters and then "...". Absent from agents that do not report it. The same text is in a coverage warning.'
+        next_retry_at:
+          type: string
+          description: When the agent tries the firewall again (agent-reported). Absent when unknown.
+          format: date-time
         coverage_warnings:
           type: array
           description: Coverage warnings reported by the agent, plus the control plane note when the agent gets the policy without its other_protocols settings and port 0 rules; [] when there are none.
@@ -27185,7 +27192,7 @@ components:
           description: True when degraded_reasons is not empty.
         degraded_reasons:
           type: array
-          description: bundle_refused:<CODE>, bundle_failed, geo_degraded:<CODE>, allowlist_scoped_skipped, xdp_detached, tc_egress_detached, lockout_exemptions_missing, coverage_warnings. Empty unless the firewall is running.
+          description: bundle_refused:<CODE>, bundle_failed, geo_degraded:<CODE>, allowlist_scoped_skipped, xdp_detached, tc_egress_detached, lockout_exemptions_missing, coverage_warnings. A firewall that is not running has only firewall_not_running:<down_reason>, and none when the agent gives no reason.
           items:
             type: string
             description: Reason.

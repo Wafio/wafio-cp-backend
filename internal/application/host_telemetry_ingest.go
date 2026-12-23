@@ -367,13 +367,50 @@ func (s *HostTelemetryIngest) storeHostInfo(ctx context.Context, projectID, agen
 	}
 }
 
+// maxDownReason is how many characters are kept of an agent's reason for a firewall that is down.
+const maxDownReason = 500
+
+// boundDownReason makes the down_reason of an ebpf status one short line of text, in its own field
+// and in the coverage warning that repeats it. A value that is not text is dropped.
+func boundDownReason(status json.RawMessage) json.RawMessage {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(status, &fields) != nil || fields["down_reason"] == nil {
+		return status
+	}
+	var reason string
+	if json.Unmarshal(fields["down_reason"], &reason) != nil {
+		delete(fields, "down_reason")
+	} else {
+		short := strings.Join(strings.Fields(reason), " ")
+		if r := []rune(short); len(r) > maxDownReason {
+			short = string(r[:maxDownReason]) + "..."
+		}
+		if short == reason {
+			return status
+		}
+		fields["down_reason"], _ = json.Marshal(short)
+		var warnings []string
+		if json.Unmarshal(fields["coverage_warnings"], &warnings) == nil && warnings != nil {
+			for i := range warnings {
+				warnings[i] = strings.ReplaceAll(warnings[i], reason, short)
+			}
+			fields["coverage_warnings"], _ = json.Marshal(warnings)
+		}
+	}
+	out, err := json.Marshal(fields)
+	if err != nil {
+		return status
+	}
+	return out
+}
+
 func (s *HostTelemetryIngest) storeStatus(ctx context.Context, projectID, agentID string, p *HostTelemetryPayload) error {
 	if len(p.EBPFStatus) == 0 && len(p.TraceStatus) == 0 {
 		return nil
 	}
 	combined := make(map[string]json.RawMessage)
 	if len(p.EBPFStatus) > 0 {
-		combined["ebpf"] = withTelemetryDelivery(p.EBPFStatus, p.TelemetryDelivery, p.TelemetrySendFailures)
+		combined["ebpf"] = withTelemetryDelivery(boundDownReason(p.EBPFStatus), p.TelemetryDelivery, p.TelemetrySendFailures)
 	}
 	if len(p.TraceStatus) > 0 {
 		combined["trace"] = withTelemetryDelivery(p.TraceStatus, p.TelemetryDelivery, p.TelemetrySendFailures)
