@@ -479,8 +479,10 @@ func TestDBBulkFirewallDeadline(t *testing.T) {
 		hosts = append(hosts, h)
 	}
 	oldD, oldW := bulkApplyDeadline, bulkApplyWorkers
-	bulkApplyDeadline, bulkApplyWorkers = 150*time.Millisecond, 1
-	bulkBeforeStore = func(string) { time.Sleep(250 * time.Millisecond) }
+	// The first host has a second to start, also on a loaded machine, and its store ends after the
+	// deadline.
+	bulkApplyDeadline, bulkApplyWorkers = time.Second, 1
+	bulkBeforeStore = func(string) { time.Sleep(bulkApplyDeadline) }
 	defer func() { bulkApplyDeadline, bulkApplyWorkers, bulkBeforeStore = oldD, oldW, nil }()
 	r := f.call("POST", "/hosts/apply/firewall", map[string]any{"targets": map[string]any{"host_ids": hosts},
 		"op": "blocklist.add", "entries": []map[string]any{{"ip": "203.0.113.6"}}})

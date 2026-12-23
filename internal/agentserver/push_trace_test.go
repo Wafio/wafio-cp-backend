@@ -14,7 +14,7 @@ func TestTracePushCoalescesPerAgent(t *testing.T) {
 	release := make(chan struct{})
 	started := make(chan struct{}, 8)
 	var calls, inFlight, maxInFlight atomic.Int32
-	s.tracePush.pushFn = func(agentID, projectID string) {
+	s.tracePush.pushFn = func(agentID, projectID string) bool {
 		n := inFlight.Add(1)
 		if n > maxInFlight.Load() {
 			maxInFlight.Store(n)
@@ -23,6 +23,7 @@ func TestTracePushCoalescesPerAgent(t *testing.T) {
 		started <- struct{}{}
 		<-release
 		inFlight.Add(-1)
+		return true
 	}
 	done := make(chan struct{})
 	go func() { s.PushTracePoliciesViaGRPC("a1", "p1"); close(done) }()
@@ -47,19 +48,16 @@ func TestTracePushCoalescesPerAgent(t *testing.T) {
 
 // One project's pushes are bounded and never hold back another project's.
 func TestTracePushBoundedPerProject(t *testing.T) {
-	old := tracePushPerProject
-	tracePushPerProject = 2
-	t.Cleanup(func() { tracePushPerProject = old })
-	s := &Server{}
+	s := &Server{tracePushPerProject: 2}
 	release := make(chan struct{})
 	var mu sync.Mutex
 	inFlight := map[string]int{}
 	maxBusy := 0
 	otherDone := make(chan struct{})
-	s.tracePush.pushFn = func(agentID, projectID string) {
+	s.tracePush.pushFn = func(agentID, projectID string) bool {
 		if projectID == "other" {
 			close(otherDone)
-			return
+			return true
 		}
 		mu.Lock()
 		inFlight[projectID]++
@@ -69,6 +67,7 @@ func TestTracePushBoundedPerProject(t *testing.T) {
 		mu.Lock()
 		inFlight[projectID]--
 		mu.Unlock()
+		return true
 	}
 	var wg sync.WaitGroup
 	for _, a := range []string{"a1", "a2", "a3", "a4", "a5"} {
@@ -87,6 +86,38 @@ func TestTracePushBoundedPerProject(t *testing.T) {
 	if maxBusy != 2 {
 		t.Fatalf("max concurrent pushes of one project = %d, want 2", maxBusy)
 	}
+}
+
+// A push that could not read the rows is tried again, a bounded number of times.
+func TestTracePushRetriesAFailedRead(t *testing.T) {
+	for failures, want := range map[int]int{2: 3, 100: 1 + tracePushRetries} {
+		s := &Server{tracePushRetryDelay: time.Millisecond}
+		calls := 0
+		s.tracePush.pushFn = func(string, string) bool { calls++; return calls > failures }
+		s.PushTracePoliciesViaGRPC("a1", "p1")
+		if calls != want {
+			t.Errorf("%d failed reads: %d pushes, want %d", failures, calls, want)
+		}
+	}
+}
+
+// A takeover starts a restore loop on a stream whose earlier one still waits: only one stays.
+func TestOneTracePolicyRestoreLoopPerStream(t *testing.T) {
+	s := &Server{streams: map[string]*streamHandle{}, traceRestoreDelay: time.Millisecond}
+	s.tracePush.pushFn = func(string, string) bool { return true }
+	h := &streamHandle{agentKind: "host", projectID: "p1", ebpfAgentID: "a1"}
+	s.registerStream(h)
+	var loops atomic.Int32
+	for range 20 {
+		loops.Add(1)
+		go func() {
+			defer loops.Add(-1)
+			s.restoreTracePolicies(h)
+		}()
+	}
+	waitUntil(t, "one loop", func() bool { return loops.Load() == 1 })
+	s.unregisterStream(h)
+	waitUntil(t, "no loop", func() bool { return loops.Load() == 0 })
 }
 
 func TestNextTracePushGenerationIncreases(t *testing.T) {

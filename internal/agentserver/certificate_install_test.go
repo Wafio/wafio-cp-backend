@@ -856,7 +856,7 @@ func TestStreamIsNotOpenAfterItsCredentialIsRevoked(t *testing.T) {
 	env, _ := newCertEnv(t, true)
 	connectCertStream(t, env, engine.FeatureTLSCertificates)
 	env.s.mu.RLock()
-	h := env.s.streams[e2eCred]
+	h := env.s.streamOf(e2eCred)
 	env.s.mu.RUnlock()
 	if h == nil || !h.stillOpen() {
 		t.Fatal("the connected stream is not open")
@@ -1017,7 +1017,7 @@ func registered(t *testing.T, s *Server) *streamHandle {
 	t.Helper()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	h := s.streams[e2eCred]
+	h := s.streamOf(e2eCred)
 	if h == nil {
 		t.Fatal("the stream is not registered")
 	}

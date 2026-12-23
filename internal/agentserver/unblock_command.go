@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 	agentv1 "github.com/wafio/wafio-cp-backend/shared/agentpb"
+	"maps"
 	"time"
 )
 
@@ -184,13 +185,23 @@ func (s *Server) recordUnblockAck(h *streamHandle, ack *agentv1.CommandAck) {
 		op.waiting = nil
 		return
 	}
+	delete(op.waiting, h)
+	agent := h.agentKey()
 	if !ack.GetOk() {
+		// Another stream of this agent may still answer.
+		for other := range op.waiting {
+			if other.agentKey() == agent {
+				return
+			}
+		}
 		op.Status = "failed"
 		op.Error = "agent rejected command or send failed; entry retained"
 		op.waiting = nil
 		return
 	}
-	delete(op.waiting, h)
+	// One good answer of an agent is enough: its stream from before an address change may be gone
+	// but not yet closed, and never answers.
+	maps.DeleteFunc(op.waiting, func(other *streamHandle, _ bool) bool { return other.agentKey() == agent })
 	if len(op.waiting) > 0 {
 		return
 	}

@@ -3,6 +3,7 @@ package agentserver
 import (
 	"errors"
 	"log"
+	"slices"
 	"sync"
 	"time"
 
@@ -36,17 +37,26 @@ func (s *Server) pushTimeout() time.Duration {
 	return defaultPushSendTimeout
 }
 
-// streamsWhere copies the registered handles that match under s.mu. Callers
-// send to the copy after the lock is released.
+// streamsWhere copies under s.mu the push targets that match, one per agent,
+// without those that were told to end. Callers send to the copy after the lock
+// is released.
 func (s *Server) streamsWhere(match func(*streamHandle) bool) []*streamHandle {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	out := make([]*streamHandle, 0, len(s.streams))
+	var out []*streamHandle
 	for _, h := range s.streams {
-		if match(h) {
+		if match(h) && h.stillOpen() {
 			out = append(out, h)
 		}
 	}
+	return out
+}
+
+// oldestFirst is streamsWhere in the order the streams connected, so that where
+// several speak for one agent row the newest has the last word.
+func (s *Server) oldestFirst(match func(*streamHandle) bool) []*streamHandle {
+	out := s.streamsWhere(match)
+	slices.SortFunc(out, func(a, b *streamHandle) int { return a.connectedAt.Compare(b.connectedAt) })
 	return out
 }
 

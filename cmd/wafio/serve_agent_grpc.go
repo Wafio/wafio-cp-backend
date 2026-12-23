@@ -178,7 +178,6 @@ func wireHostTelemetry(repo *repository.Repository, srv *agentserver.Server) {
 		Rules:        repo.DetectionRules,
 		Incidents:    repo.Incident,
 		FirewallHits: handlers.NewFirewallRuleHitMerger(repo),
-		Policies:     srv,
 		// Trace forwarding filters go to host agents over their gRPC streams.
 		ForwardFilters: srv,
 	}

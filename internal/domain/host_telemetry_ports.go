@@ -9,7 +9,7 @@ import (
 
 // Ports used by application.HostTelemetryIngest. The PostgreSQL
 // adapter satisfies the store ports; the agent gRPC server satisfies
-// TracePolicyPusher.
+// TraceForwardFilterPusher.
 
 // HostTelemetryStore stores the telemetry an eBPF host agent pushes.
 type HostTelemetryStore interface {
@@ -18,7 +18,6 @@ type HostTelemetryStore interface {
 	BeginTelemetryBatch(ctx context.Context, projectID, agentID, batchID string, body []byte) (*TelemetryProgress, func(), error)
 	GetAgentHostID(ctx context.Context, agentID string) string
 	GetAgentProjectID(ctx context.Context, agentID string) string
-	GetAgentByID(ctx context.Context, agentID string) (*EBPFAgent, error)
 	UpdateAgentHostInfo(ctx context.Context, projectID, agentID string, h AgentHostInfoRow) error
 	InsertStatus(ctx context.Context, projectID, agentID string, payload json.RawMessage) error
 	InsertMetrics(ctx context.Context, projectID, agentID string, m *EBPFMetricsRow) error
@@ -28,7 +27,6 @@ type HostTelemetryStore interface {
 	InsertTraceEvents(ctx context.Context, agentID string, events []TraceEventRow) error
 	InsertTraceStats(ctx context.Context, projectID, agentID string, payload json.RawMessage) error
 	InsertEnforcementLog(ctx context.Context, agentID string, entries []EnforcementLogRow) error
-	CountTracePolicies(ctx context.Context, agentID string) (int, error)
 	IncrementTracePolicyHitCount(ctx context.Context, agentID string, policyID int, policyName string, delta int64) error
 	UpdateTracePolicyHitCounts(ctx context.Context, agentID string, hitCounts map[uint32]uint64) error
 }
@@ -48,12 +46,6 @@ type TraceRuleStore interface {
 // IncidentStore aggregates high-severity trace events into incidents.
 type IncidentStore interface {
 	Upsert(ctx context.Context, in HostIncident, count int64) error
-}
-
-// TracePolicyPusher replays persisted Runtime Security policies to a
-// connected agent.
-type TracePolicyPusher interface {
-	PushTracePoliciesViaGRPC(agentID, projectID string)
 }
 
 // Trace forwarding filter, defined in shared/tracefilter.

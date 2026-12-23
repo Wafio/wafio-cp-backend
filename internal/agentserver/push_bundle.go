@@ -22,7 +22,7 @@ import (
 //
 // Pushes are serialised per agent and coalesced (a request arriving while a
 // push for the agent is in progress causes one more push, which reads the
-// rows afresh), and at most tracePushPerProject pushes of one project load
+// rows afresh), and at most defaultTracePushPerProject pushes of one project load
 // and send at once (push_trace.go): a multi-host apply never queues its
 // pushes in front of another tenant's.
 func (s *Server) PushTracePoliciesViaGRPC(agentID, projectID string) {
@@ -31,24 +31,37 @@ func (s *Server) PushTracePoliciesViaGRPC(agentID, projectID string) {
 	if s == nil || agentID == "" {
 		return
 	}
+	// The policies changed: from here on a host that refuses them failed to take the change.
+	for _, h := range s.hostStreams(agentID, projectID) {
+		h.traceChanged.Store(true)
+	}
 	s.scheduleTracePush(agentID, projectID)
 }
 
-// pushTracePoliciesOnce loads the agent's trace policies and sends them.
-func (s *Server) pushTracePoliciesOnce(agentID, projectID string) {
+// hostStreams returns the streams that are sent what concerns the host agent.
+func (s *Server) hostStreams(agentID, projectID string) []*streamHandle {
+	return s.streamsWhere(func(h *streamHandle) bool {
+		return h.projectID == projectID && isHostAgentKind(h.agentKind) && h.ebpfAgentID == agentID
+	})
+}
+
+// pushTracePoliciesOnce loads the agent's trace policies and sends them. false
+// means the rows could not be read and nothing was sent.
+func (s *Server) pushTracePoliciesOnce(agentID, projectID string) (loaded bool) {
 	defer recoverPanic("push-trace-policies")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
 	rows, err := s.Repo.EBPF.ListTracePoliciesByAgent(ctx, agentID)
 	if err != nil {
-		return
+		log.Printf("[agentserver] trace policy read failed agent=%s: %v", agentID, err)
+		return false
 	}
 
 	bundleJSON, standardJSON, err := tracePolicyBundles(rows)
 	if err != nil {
 		log.Printf("[agentserver] refuse trace policy snapshot for agent=%s: %v", agentID, err)
-		return
+		return true
 	}
 
 	nextGeneration := s.nextTracePushGeneration()
@@ -63,9 +76,7 @@ func (s *Server) pushTracePoliciesOnce(agentID, projectID string) {
 		standard = message(standardJSON)
 	}
 
-	handles := s.streamsWhere(func(h *streamHandle) bool {
-		return h.projectID == projectID && isHostAgentKind(h.agentKind) && h.ebpfAgentID == agentID
-	})
+	handles := s.hostStreams(agentID, projectID)
 	pushed := s.fanOut(handles, "push-trace-policies", func(h *streamHandle) error {
 		m := msg
 		if standard != nil && !slices.Contains(h.features, hostpolicy.EnforcementCoverageFeature) {
@@ -80,6 +91,7 @@ func (s *Server) pushTracePoliciesOnce(agentID, projectID string) {
 	if pushed == 0 {
 		log.Printf("[agentserver] no connected host agent found for agentID=%s to push policies", agentID)
 	}
+	return true
 }
 
 // HostAgentFeature reports whether a connected stream of the host agent listed feature in Hello;
@@ -115,8 +127,8 @@ func (s *Server) PushBundleToProject(projectID string) {
 	if len(handles) == 0 {
 		return
 	}
-	// One message per agent name: the bundle does not depend on the agent, so two connections with the
-	// same name (a tableflip upgrade overlapping its predecessor) get the same one.
+	// One message per agent name: the bundle depends on the name alone, so replicas that share one
+	// get the same message.
 	type loaded struct {
 		msg *agentv1.ServerMessage
 		ok  bool

@@ -330,17 +330,6 @@ func (r *EBPFRepo) DeleteTracePolicyByPolicyID(ctx context.Context, agentID stri
 	return err
 }
 
-// CountTracePolicies returns how many persisted policies an agent has.
-// Used by the ingest path to decide whether to auto-resync after an agent
-// restart wiped its in-memory PolicyEngine.
-func (r *EBPFRepo) CountTracePolicies(ctx context.Context, agentID string) (int, error) {
-	var n int
-	err := r.pool.QueryRow(ctx,
-		`SELECT COUNT(*) FROM ebpf_trace_policies WHERE agent_id = $1`,
-		agentID).Scan(&n)
-	return n, err
-}
-
 // UpdateTracePolicyHitCounts merges live hit counts from the agent into
 // ebpf_trace_policies. Only rows that match agent_id + policy_id are updated.
 // Rows with no new hits (hit_count = 0) are intentionally excluded from the

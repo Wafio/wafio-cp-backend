@@ -92,8 +92,7 @@ func (s *Server) Stream(stream agentv1.AgentControl_StreamServer) error {
 
 	handle := s.newStreamHandle(ctx, stream, live, rx, hello, id)
 	// Register before loading the first bundle so a push that lands in between
-	// reaches this connection rather than a predecessor with the same
-	// credential. sendHostBundle rejects an older generation, so the initial
+	// reaches this connection rather than a predecessor of the same agent. sendHostBundle rejects an older generation, so the initial
 	// bundle cannot overwrite a newer pushed one.
 	rx.handle = handle
 	s.registerStream(handle)
@@ -108,7 +107,7 @@ func (s *Server) Stream(stream agentv1.AgentControl_StreamServer) error {
 	// Send initial bundle for WAF agents only. Host/eBPF agents don't need routing
 	// config; sending a WAF bundle to them would be wasteful/confusing.
 	if id.agentKind == "waf" && s.BundleLoader != nil {
-		s.sendInitialBundle(ctx, live, handle, now)
+		s.sendInitialBundle(ctx, handle, now)
 	}
 
 	log.Printf("[agentserver] agent connected: project=%s kind=%s credential=%s name=%q host=%q",
@@ -116,6 +115,7 @@ func (s *Server) Stream(stream agentv1.AgentControl_StreamServer) error {
 
 	if isHostAgentKind(id.agentKind) && id.ebpfAgentID != "" {
 		go s.restoreEBPFState(id.ebpfAgentID, projectID)
+		go s.restoreTracePolicies(handle)
 	}
 
 	// Touch agents.last_seen (and hosts.last_seen when bound to a host) on
@@ -247,9 +247,9 @@ func (s *Server) newStreamHandle(ctx context.Context, stream agentv1.AgentContro
 
 // sendInitialBundle sends a WAF agent its routing bundle right after Welcome. welcomedAt is the
 // server time of the Welcome, which names the command.
-func (s *Server) sendInitialBundle(ctx context.Context, live *liveStream, handle *streamHandle, welcomedAt int64) {
+func (s *Server) sendInitialBundle(ctx context.Context, handle *streamHandle, welcomedAt int64) {
 	bundleJSON, gen, berr := s.BundleLoader.LoadBundle(ctx, handle.projectID, handle.agentName)
-	if live.isRevoked() {
+	if !handle.stillOpen() {
 		// Revoked between Welcome and here: send no bundle; streamSession.receive
 		// returns Unauthenticated.
 		bundleJSON = nil
@@ -302,6 +302,34 @@ func (s *Server) restoreEBPFState(ebpfAgentID, projectID string) {
 		}
 	}
 	log.Printf("[agentserver] ebpf state push unconfirmed after %d attempts agent=%s", maxAttempts, ebpfAgentID)
+}
+
+const defaultTraceRestoreDelay, traceRestoreMaxDelay = 3 * time.Second, time.Minute
+
+// restoreTracePolicies sends a host agent that connected its trace policy set, the empty
+// one too: an agent that only lost its stream holds the set of before, and policies may have
+// been changed or deleted since. Nothing else sends it to an agent that stays connected, so it
+// is tried, ever less often, for as long as this stream takes the pushes.
+func (s *Server) restoreTracePolicies(h *streamHandle) {
+	defer recoverPanic("restore-trace-policies")
+	wait := s.traceRestoreDelay
+	if wait <= 0 {
+		wait = defaultTraceRestoreDelay
+	}
+	// A takeover finds the state of the stream's earlier turn: only a later apply counts. It also
+	// finds that turn's loop still waiting, which ends at its next look.
+	since, turn := s.nextTracePushGeneration(), h.restoreTurn.Add(1)
+	for attempt := 1; ; attempt++ {
+		s.scheduleTracePush(h.ebpfAgentID, h.projectID)
+		time.Sleep(wait)
+		if h.restoreTurn.Load() != turn || !s.pushTarget(h) || h.untraced.Load() || h.tracePoliciesAppliedAfter(since) {
+			return
+		}
+		if attempt == 5 {
+			log.Printf("[agentserver] trace policies not confirmed by agent=%s, still trying", h.agentName)
+		}
+		wait = min(2*wait, traceRestoreMaxDelay)
+	}
 }
 
 // streamSession is the receive side of one connected agent.

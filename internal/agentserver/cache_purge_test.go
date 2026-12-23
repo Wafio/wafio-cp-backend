@@ -1,7 +1,10 @@
 package agentserver
 
 import (
+	"context"
 	"errors"
+	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -247,5 +250,60 @@ func TestTooManyPurgesInFlightAreLeftForLater(t *testing.T) {
 	s.sendPendingPurges(h, "")
 	if got := len(sent.purges()); got != purgeInFlightMax {
 		t.Fatalf("%d purges sent at once, want %d", got, purgeInFlightMax)
+	}
+}
+
+// finishingStore forgets a purge once an answer finished it, as the database does, and lets the
+// reads after the first wait for that.
+type finishingStore struct {
+	*fakeEdgeStore
+	reads    *atomic.Int32
+	finished chan struct{}
+}
+
+func (f finishingStore) PendingCachePurges(ctx context.Context, projectID, agentID, appID string) ([]repository.CachePurge, error) {
+	if f.reads.Add(1) > 1 {
+		select {
+		case <-f.finished:
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	return f.fakeEdgeStore.PendingCachePurges(ctx, projectID, agentID, appID)
+}
+
+func (f finishingStore) FinishCachePurge(ctx context.Context, projectID, agentID, id, state, code string) (bool, error) {
+	f.mu.Lock()
+	first := len(f.pending) > 0
+	f.pending = nil
+	f.mu.Unlock()
+	if first {
+		close(f.finished)
+	}
+	return first, nil
+}
+
+// Replicas share an agent row, and the answer of the first finishes the purge.
+func TestCachePurgeReachesEveryReplicaOfAnAgent(t *testing.T) {
+	s, store, _ := edgeServer()
+	store.pending = []repository.CachePurge{{ID: purgeA, AppID: edgeTestApp, Scope: "app", State: "pending"}}
+	s.edge = finishingStore{fakeEdgeStore: store, reads: &atomic.Int32{}, finished: make(chan struct{})}
+	logs := []*sentLog{{}, {}}
+	for i, log := range logs {
+		h := edgeHandle(log, engine.FeatureEdgeCache)
+		h.hostname = strconv.Itoa(i)
+		send := h.send
+		h.send = func(m *agentv1.ServerMessage) error {
+			err := send(m)
+			s.recordCachePurgeAck(h, purgeAck(purgeA, true, ""))
+			return err
+		}
+		t.Cleanup(h.dropPurges)
+		s.registerStream(h)
+	}
+	s.DeliverCachePurges(e2eProject, edgeTestApp)
+	for i, log := range logs {
+		if n := len(log.purges()); n != 1 {
+			t.Errorf("replica %d was sent %d purges, want 1", i, n)
+		}
 	}
 }

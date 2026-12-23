@@ -141,7 +141,7 @@ func (h *HostPolicyHandler) CreatePolicy(c fiber.Ctx) error {
 		MetadataJSON: map[string]any{"policy_id": pol.ID, "policy_name": pol.Name, "enabled": pol.Enabled, "kernel_enforce": pol.KernelEnforce,
 			"enforcement_coverage": cmp.Or(pol.EnforcementCoverage, hostpolicy.EnforcementCoverageStandard)},
 	})
-	h.pushPoliciesAfterChange(agentID)
+	h.pushPoliciesAfterChange(agentID, projectID)
 	if pol.EnforcementCoverage == hostpolicy.EnforcementCoverageStandard {
 		pol.EnforcementCoverage = ""
 	}
@@ -237,7 +237,7 @@ func (h *HostPolicyHandler) UpdatePolicy(c fiber.Ctx) error {
 		MetadataJSON: map[string]any{"policy_id": pol.ID, "policy_name": pol.Name, "enabled": pol.Enabled,
 			"enforcement_coverage": cmp.Or(pol.EnforcementCoverage, hostpolicy.EnforcementCoverageStandard)},
 	})
-	h.pushPoliciesAfterChange(agentID)
+	h.pushPoliciesAfterChange(agentID, projectID)
 	return jsonWithWarnings(c, pol, h.coverageWarnings(projectID, agentID, pol.EnforcementCoverage))
 }
 
@@ -273,7 +273,7 @@ func (h *HostPolicyHandler) DeletePolicy(c fiber.Ctx) error {
 		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
 		MetadataJSON: map[string]any{"policy_id": pid},
 	})
-	h.pushPoliciesAfterChange(agentID)
+	h.pushPoliciesAfterChange(agentID, projectID)
 	return c.JSON(fiber.Map{"status": "deleted", "policy_id": pid})
 }
 

@@ -135,7 +135,7 @@ type Server struct {
 	// only used for monitoring; future PRs can add command push.
 	// Pushes copy handles under mu and send after releasing it.
 	mu      sync.RWMutex
-	streams map[string]*streamHandle // key: credential_id
+	streams map[string]*streamHandle // newest stream of each agent, key: streamHandle.pushKey
 	// pushSendTimeout bounds one pushed Send; 0 means defaultPushSendTimeout.
 	pushSendTimeout time.Duration
 	// pushFailed counts pushed Sends that failed or missed their deadline;
@@ -161,6 +161,13 @@ type Server struct {
 	// heartbeatMinInterval.
 	heartbeats        heartbeatWrites
 	heartbeatInterval time.Duration
+	// traceRestoreDelay is the first wait for a connected host to confirm its trace policies; 0
+	// means defaultTraceRestoreDelay. Tests only.
+	traceRestoreDelay time.Duration
+	// tracePushPerProject and tracePushRetryDelay override the defaults of push_trace.go; 0 means
+	// the default. Tests only.
+	tracePushPerProject int
+	tracePushRetryDelay time.Duration
 	// credLookup and helloValidator replace the database lookups (tests
 	// only); nil means Repo.AgentGRPC and validateHello.
 	credLookup     func(ctx context.Context, fp string) (*repository.MTLSCredential, error)
@@ -169,11 +176,6 @@ type Server struct {
 	// Repo.EBPF.GetAgentHostID (tests only).
 	hostRevokedLookup func(ctx context.Context, projectID, hostID string) (bool, error)
 	agentHostLookup   func(agentID string) string
-
-	// agentCompStatus caches the last component-status report received from
-	// each connected agent (keyed by credentialID).
-	agentCompMu     sync.RWMutex
-	agentCompStatus map[string]map[string]AgentComponentInfo // credentialID → component → info
 
 	// Lookup caches for live-decision enrichment + persistence.
 	// listenCache maps project_id → (host:port → app_id) so we can resolve
@@ -213,6 +215,14 @@ type streamHandle struct {
 	bundleMu     sync.Mutex
 	bundleSendMu sync.Mutex
 	bundleStates map[string]HostBundleApplyStatus
+	// traceChanged is set by a change of trace policies while the stream was up; what it is sent
+	// before that is only what every connect sends.
+	traceChanged atomic.Bool
+	// untraced is set once the host answered that it has no tracing, which it starts only when it
+	// starts itself.
+	untraced atomic.Bool
+	// restoreTurn numbers the trace policy restore loops of the stream; only the latest goes on.
+	restoreTurn  atomic.Uint64
 	projectID    string
 	credentialID string
 	agentName    string
@@ -253,6 +263,10 @@ type streamHandle struct {
 	bound   bool
 	// peerIP is the address of the agent as the transport saw it, for audit rows.
 	peerIP string
+	// older and newer link the open streams of one agent, and components is the last component
+	// status this stream reported; all three under Server.mu.
+	older, newer *streamHandle
+	components   map[string]AgentComponentInfo
 	// The worker that delivers keys on this stream is started by the first request and ended with the
 	// stream (certificate_install.go). queued counts the requests that wait or are being served.
 	workerMu        sync.Mutex
@@ -290,15 +304,14 @@ type streamHandle struct {
 
 func NewServer(repo *repository.Repository, loader BundleLoader, broker *DecisionBroker) *Server {
 	s := &Server{
-		Repo:            repo,
-		BundleLoader:    loader,
-		Broker:          broker,
-		BlockWindow:     NewBlockWindowStore(),
-		writer:          newDecisionWriterFor(repo),
-		streams:         make(map[string]*streamHandle),
-		listenCache:     make(map[string]listenCacheEntry),
-		agentIDCache:    make(map[string]string),
-		agentCompStatus: make(map[string]map[string]AgentComponentInfo),
+		Repo:         repo,
+		BundleLoader: loader,
+		Broker:       broker,
+		BlockWindow:  NewBlockWindowStore(),
+		writer:       newDecisionWriterFor(repo),
+		streams:      make(map[string]*streamHandle),
+		listenCache:  make(map[string]listenCacheEntry),
+		agentIDCache: make(map[string]string),
 	}
 	if s.writer != nil {
 		s.writer.onGoneAgent = s.ForgetAgent
