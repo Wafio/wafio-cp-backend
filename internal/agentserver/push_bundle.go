@@ -258,8 +258,9 @@ func (s *Server) SendEBPFStateViaGRPC(agentID, projectID string, state json.RawM
 	handles := s.streamsWhere(func(h *streamHandle) bool {
 		return h.projectID == projectID && isHostAgentKind(h.agentKind) && h.ebpfAgentID == agentID
 	})
+	messageFor := s.ebpfStateSender(agentID, projectID, msg, state)
 	s.fanOut(handles, "send-ebpf-state", func(h *streamHandle) error {
-		if err := h.sendHostBundle("ebpf_state", msg); err != nil {
+		if err := h.sendHostBundle("ebpf_state", messageFor(h)); err != nil {
 			return err
 		}
 		log.Printf("[agentserver] sent ebpf state to agent=%s", h.agentName)

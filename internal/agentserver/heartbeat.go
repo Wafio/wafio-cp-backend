@@ -98,6 +98,7 @@ func (ss *streamSession) trimHeartbeat(hb *agentv1.Heartbeat) {
 
 func (ss *streamSession) noteHeartbeat(hb *agentv1.Heartbeat) {
 	ss.trimHeartbeat(hb)
+	ss.s.noteFirewallFeatures(ss.h, hb.HostInfoJson)
 	var health *agentv1.Heartbeat
 	if _, ok := wafHealthFromHeartbeat(hb); ok {
 		health = hb

@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -13,6 +14,7 @@ import (
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 	"github.com/wafio/wafio-cp-backend/internal/agentserver"
 	"github.com/wafio/wafio-cp-backend/internal/validate"
+	"github.com/wafio/wafio-cp-backend/shared/hostpolicy"
 )
 
 // RegisterAgent creates a new agent and returns the API key (shown only once).
@@ -122,6 +124,26 @@ func (h *HostPolicyHandler) DeleteAgent(c fiber.Ctx) error {
 	return deleteAgentChecked(c, h.Repo, c.Params("id"), c.Params("agentId"), h.GRPCSrv)
 }
 
+// addCoverageNotes adds to the agent's coverage_warnings what only the control plane knows: the
+// parts of the stored policy this agent is not sent.
+func (h *HostPolicyHandler) addCoverageNotes(ctx context.Context, projectID, agentID string, status map[string]json.RawMessage) {
+	s, err := h.readState(ctx, agentID)
+	if err != nil || !hostpolicy.NeedsOtherProtocols(s.PortPolicyConfig, s.PortPolicies) {
+		return
+	}
+	if leavesOutOtherProtocols(s, h.agentFirewallFeatures(ctx, projectID, agentID)) {
+		addCoverageWarning(status, otherProtocolsUnsupported.Message)
+	}
+}
+
+func addCoverageWarning(status map[string]json.RawMessage, note string) {
+	var notes []string
+	_ = json.Unmarshal(status["coverage_warnings"], &notes)
+	if encoded, err := json.Marshal(append(notes, note)); err == nil {
+		status["coverage_warnings"] = encoded
+	}
+}
+
 // GetStatus returns the latest eBPF + trace status for an agent.
 //
 //	GET /api/ebpf/status?agent_id=<uuid>
@@ -202,6 +224,7 @@ func (h *HostPolicyHandler) GetStatus(c fiber.Ctx) error {
 	agentOnlineJSON, _ := json.Marshal(agentOnline)
 	innerObj["agent_online"] = agentOnlineJSON
 	if agentErr == nil && agent != nil {
+		h.addCoverageNotes(c.Context(), agent.ProjectID, agentID, innerObj)
 		if agent.LastSeen != nil {
 			lsJSON, _ := json.Marshal(agent.LastSeen)
 			innerObj["agent_last_seen"] = lsJSON

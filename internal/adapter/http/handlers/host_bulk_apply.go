@@ -461,8 +461,8 @@ func parseFirewallApplyOp(body firewallApplyBody) (*firewallApplyOp, error) {
 		}
 		for i, p := range policies {
 			if body.Op == opPortPolicyRemove {
-				if p.Port == 0 {
-					return nil, bulkBadRequest("PORT_POLICY_INVALID", errors.New("a port rule to remove names its port"), "")
+				if _, withoutPorts := hostpolicy.RuleProtocolNumber(p.Proto); p.Port == 0 && !withoutPorts {
+					return nil, bulkBadRequest("PORT_POLICY_INVALID", errors.New("a port rule to remove names its port, or port 0 and its protocol"), "")
 				}
 				policies[i] = hostpolicy.PortPolicyAPI{Port: p.Port, Proto: p.Proto, Direction: p.Direction}
 				continue

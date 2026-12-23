@@ -113,7 +113,7 @@ func (h *HostPolicyHandler) readState(ctx context.Context, agentID string) (*ebp
 func (h *HostPolicyHandler) writeState(ctx context.Context, agentID, projectID string, s *ebpfDesiredState) ([]hostpolicy.FirewallWarning, error) {
 	sshPorts := h.agentSSHPorts(ctx, projectID, agentID)
 	var features []string
-	if hostpolicy.HasScopedAllowlistEntry(s.Allowlist) {
+	if hostpolicy.HasScopedAllowlistEntry(s.Allowlist) || hostpolicy.NeedsOtherProtocols(s.PortPolicyConfig, s.PortPolicies) {
 		features = h.agentFirewallFeatures(ctx, projectID, agentID)
 	}
 	warnings, err := h.validateStateFor(s, sshPorts, features)
@@ -126,13 +126,26 @@ func (h *HostPolicyHandler) writeState(ctx context.Context, agentID, projectID s
 	return warnings, nil
 }
 
+// otherProtocolsUnsupported is the coverage note for a host whose agent gets the policy without
+// the other_protocols settings and the port 0 rules.
+var otherProtocolsUnsupported = hostpolicy.FirewallWarning{
+	Code: hostpolicy.WarnOtherProtocolsUnsupported,
+	Message: "This agent does not support the setting for protocols without ports: " +
+		"under a default deny it passes every protocol other than TCP and UDP.",
+}
+
+func leavesOutOtherProtocols(s *ebpfDesiredState, features []string) bool {
+	return hostpolicy.NeedsOtherProtocols(s.PortPolicyConfig, s.PortPolicies) &&
+		!slices.Contains(features, hostpolicy.PortPolicyFeatureOtherProtocols)
+}
+
 // validateStateFor is the firewall lockout guard for one host:
 // its sshd ports (nil = 22 assumed) and its reported firewall features. It
 // reads nothing; a refusal is returned before anything is stored. The
 // single-host handlers and the multi-host apply share it.
 func (h *HostPolicyHandler) validateStateFor(s *ebpfDesiredState, sshPorts []uint16, features []string) ([]hostpolicy.FirewallWarning, error) {
 	normalizeGeoState(s)
-	return hostpolicy.ValidateFirewallSafety(hostpolicy.FirewallSafetyInput{
+	warnings, err := hostpolicy.ValidateFirewallSafety(hostpolicy.FirewallSafetyInput{
 		Config:               s.Config,
 		PortPolicyConfig:     s.PortPolicyConfig,
 		PortPolicies:         s.PortPolicies,
@@ -149,6 +162,10 @@ func (h *HostPolicyHandler) validateStateFor(s *ebpfDesiredState, sshPorts []uin
 		AllowlistPortsUnsupported: hostpolicy.HasScopedAllowlistEntry(s.Allowlist) &&
 			!slices.Contains(features, hostpolicy.AllowlistFeaturePorts),
 	})
+	if err == nil && leavesOutOtherProtocols(s, features) {
+		warnings = append(warnings, otherProtocolsUnsupported)
+	}
+	return warnings, err
 }
 
 // storeState persists a guarded desired state with the revision CAS
