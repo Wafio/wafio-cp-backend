@@ -1,6 +1,7 @@
 package agentserver
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"slices"
@@ -89,10 +90,30 @@ func (s *Server) unregisterStream(h *streamHandle) {
 	case s.streams[key] != h: // not registered
 	case h.older != nil:
 		s.streams[key] = h.older
+		go s.resumeStream(h.older)
 	default:
 		delete(s.streams, key)
 	}
 	h.older, h.newer = nil, nil
+}
+
+// resumeStream sends a stream that is the push target again the current state: what changed while
+// its successor was registered went to that one only.
+func (s *Server) resumeStream(h *streamHandle) {
+	defer recoverPanic("resume-stream")
+	if !h.stillOpen() {
+		return
+	}
+	s.announceTelemetryDemand(h)
+	s.sendCorrelationEnforcement(h)
+	switch {
+	case h.agentKind == "waf" && s.BundleLoader != nil:
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		s.sendInitialBundle(ctx, h, time.Now().Unix())
+	case isHostAgentKind(h.agentKind) && h.ebpfAgentID != "" && s.Repo != nil:
+		s.restoreEBPFState(h.ebpfAgentID, h.projectID)
+	}
 }
 
 // setAgentComponentStatus keeps a component-status report with the stream that sent it; the views

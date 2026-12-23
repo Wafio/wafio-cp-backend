@@ -107,7 +107,7 @@ func (s *Server) Stream(stream agentv1.AgentControl_StreamServer) error {
 	// Send initial bundle for WAF agents only. Host/eBPF agents don't need routing
 	// config; sending a WAF bundle to them would be wasteful/confusing.
 	if id.agentKind == "waf" && s.BundleLoader != nil {
-		s.sendInitialBundle(ctx, live, handle, now)
+		s.sendInitialBundle(ctx, handle, now)
 	}
 
 	log.Printf("[agentserver] agent connected: project=%s kind=%s credential=%s name=%q host=%q",
@@ -246,9 +246,9 @@ func (s *Server) newStreamHandle(ctx context.Context, stream agentv1.AgentContro
 
 // sendInitialBundle sends a WAF agent its routing bundle right after Welcome. welcomedAt is the
 // server time of the Welcome, which names the command.
-func (s *Server) sendInitialBundle(ctx context.Context, live *liveStream, handle *streamHandle, welcomedAt int64) {
+func (s *Server) sendInitialBundle(ctx context.Context, handle *streamHandle, welcomedAt int64) {
 	bundleJSON, gen, berr := s.BundleLoader.LoadBundle(ctx, handle.projectID, handle.agentName)
-	if live.isRevoked() {
+	if !handle.stillOpen() {
 		// Revoked between Welcome and here: send no bundle; streamSession.receive
 		// returns Unauthenticated.
 		bundleJSON = nil

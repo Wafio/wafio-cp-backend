@@ -6,6 +6,8 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,6 +17,7 @@ import (
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 	"github.com/wafio/wafio-cp-backend/internal/domain"
 	"github.com/wafio/wafio-cp-backend/internal/engine"
+	"github.com/wafio/wafio-cp-backend/internal/testutil/dbfixture"
 	agentv1 "github.com/wafio/wafio-cp-backend/shared/agentpb"
 	"github.com/wafio/wafio-cp-backend/shared/tracefilter"
 )
@@ -215,6 +218,8 @@ func TestReloadReplacesItsPredecessorOnly(t *testing.T) {
 	s.unregisterStream(f.handles["waf-a3"]) // the middle one
 	f.reaches(t, push, "host-a", "host-b", "waf-a4", "waf-b")
 	s.unregisterStream(f.handles["waf-a4"])
+	// The older stream is sent the current state; the purge comes last.
+	waitUntil(t, "the state for waf-a2", func() bool { return len(f.logs["waf-a2"].purges()) == 1 })
 	f.reaches(t, push, "host-a", "host-b", "waf-a2", "waf-b")
 	s.unregisterStream(f.handles["waf-a2"])
 	s.unregisterStream(f.handles["waf-a2"]) // a second call changes nothing
@@ -225,6 +230,79 @@ func TestReloadReplacesItsPredecessorOnly(t *testing.T) {
 	if len(s.streams) != 0 {
 		t.Errorf("%d agents left registered", len(s.streams))
 	}
+}
+
+// What was pushed while a newer process was registered never reached the older one, which is
+// sent the current state when it is the push target again.
+func TestStreamThatTakesOverAgainIsSentTheCurrentState(t *testing.T) {
+	f := newSharedFleet()
+	s := f.s
+	f.add("waf-a2", "edge-a", "waf", wafIDA, engine.FeatureEdgeCache)
+	f.add("host-a2", "edge-a", "host", hostIDA, telemetryDemandFeature, tracefilter.CorrelationEnforcementFeature)
+	f.reaches(t, func() { s.unregisterStream(f.handles["waf-a2"]) }, "waf-a")
+	f.reaches(t, func() { s.unregisterStream(f.handles["host-a2"]) }, "host-a")
+	waitUntil(t, "demand and kill chains", func() bool {
+		f.logs["host-a"].mu.Lock()
+		defer f.logs["host-a"].mu.Unlock()
+		return len(f.logs["host-a"].msgs) == 2
+	})
+}
+
+// closingBundles closes the stream that asks, as a revocation does while its bundle is loaded.
+type closingBundles struct{ closed *atomic.Bool }
+
+func (c closingBundles) LoadBundle(context.Context, string, string) ([]byte, int64, error) {
+	c.closed.Store(true)
+	return []byte(`{}`), 1, nil
+}
+
+func TestClosedStreamIsSentNoState(t *testing.T) {
+	f := newSharedFleet()
+	// Closed before the registry hands it the pushes again: nothing at all.
+	f.handles["host-a"].open = func() bool { return false }
+	f.reaches(t, func() { f.s.resumeStream(f.handles["host-a"]) })
+	// Closed while its bundle was loaded: no bundle.
+	var closed atomic.Bool
+	f.s.BundleLoader = closingBundles{&closed}
+	f.handles["waf-a"].open = func() bool { return !closed.Load() }
+	f.reaches(t, func() { f.s.resumeStream(f.handles["waf-a"]) })
+}
+
+func TestDBTakeoverSendsTheFirewallState(t *testing.T) {
+	dsn := os.Getenv("TEST_DB_URL")
+	if dsn == "" {
+		t.Skip("TEST_DB_URL not set")
+	}
+	ctx := context.Background()
+	repo, err := repository.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(repo.Close)
+	project, user := dbfixture.SeedProject(t, repo.DB)
+	var agentID string
+	if err := repo.DB.QueryRow(ctx, `INSERT INTO agents(user_id,project_id,name,kind)
+		VALUES($1,$2,'edge','host') RETURNING id::text`, user, project).Scan(&agentID); err != nil {
+		t.Fatal(err)
+	}
+	s := NewServer(nil, nil, NewDecisionBroker())
+	s.Repo = repo
+	var states atomic.Int64
+	stream := func() *streamHandle {
+		h := &streamHandle{projectID: project, credentialID: "c", agentName: "edge", agentKind: "host", agentID: agentID, ebpfAgentID: agentID}
+		h.send = func(m *agentv1.ServerMessage) error {
+			if b := m.GetBundle(); strings.Contains(string(b.GetBundleJson()), `"ebpf_state"`) {
+				states.Add(1)
+				h.recordHostBundleAck(&agentv1.CommandAck{CommandId: b.GetCommandId(), Ok: true})
+			}
+			return nil
+		}
+		s.registerStream(h)
+		return h
+	}
+	stream()
+	s.unregisterStream(stream())
+	waitUntil(t, "the firewall state", func() bool { return states.Load() == 1 })
 }
 
 // Streams of one credential are one agent only when nothing tells them apart.
