@@ -29,11 +29,24 @@ func (s *Server) Stream(stream agentv1.AgentControl_StreamServer) error {
 	// interceptor's lookup and the tracking would otherwise be missed.
 	live, untrack := s.trackLive(credID, projectID)
 	defer untrack()
-	leave, ok := s.admit(credID, "credential="+credID, maxStreamsPerCredential, maxConnectsPerCredentialInMinute, time.Now())
+	opened := time.Now()
+	leave, ok := s.admit(credID, "credential="+credID, maxStreamsPerCredential, maxConnectsPerCredentialInMinute, opened)
 	if !ok {
 		return status.Error(codes.ResourceExhausted, "too many streams for this credential")
 	}
 	defer leave()
+	accepted := false
+	defer func() {
+		if !accepted {
+			s.uncount(credID, opened)
+		}
+	}()
+	address := "address\x00" + credID + "\x00" + peerIP(ctx)
+	leaveAddress, ok := s.admit(address, "credential="+credID+" address="+peerIP(ctx), maxStreamsPerCredential, maxConnectsPerCredentialInMinute, opened)
+	if !ok {
+		return status.Error(codes.ResourceExhausted, "too many refused streams from this address")
+	}
+	defer leaveAddress()
 	fp, _ := ctx.Value(ctxKeyFingerprint).(string)
 	if !s.credentialStillValid(ctx, fp, credID, projectID) {
 		return errCredentialRevoked
@@ -55,6 +68,8 @@ func (s *Server) Stream(stream agentv1.AgentControl_StreamServer) error {
 	if err != nil {
 		return err
 	}
+	accepted = true
+	s.uncount(address, opened)
 
 	// The agent's id as the dashboard and the API show it (agents.id), not the credential's. A WAF
 	// agent's row is resolved from its name; a host agent's was resolved by the Hello validation.

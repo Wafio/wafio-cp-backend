@@ -105,14 +105,15 @@ func (l *liveStream) ending() bool {
 func (l *liveStream) markStuck() { l.stuckOnce.Do(func() { close(l.stuck) }) }
 
 // Bounds on the streams agents hold and open, far above what an agent does: it holds one stream, two
-// for a moment on a reload, and reconnects with a growing wait. A project credential is shared by every
-// agent the operator installs it on, a whole fleet at once after a restart of this server, so its own
-// bounds only stop a runaway.
+// for a moment on a reload, and reconnects with a growing wait. A project credential may be on every
+// agent of its project, a whole fleet at once after a restart of this server, so its bounds are the
+// agent limit of a project and a tenth more for reloads. A stream that ends before its Hello is
+// accepted counts for its agent and its address instead, so that a fleet that was refused can return.
 const (
 	maxStreamsPerAgent               = 256
 	maxConnectsPerAgentMinute        = 600
-	maxStreamsPerCredential          = 8192
-	maxConnectsPerCredentialInMinute = 8192
+	maxStreamsPerCredential          = repository.MaxAgentsPerProject + repository.MaxAgentsPerProject/10
+	maxConnectsPerCredentialInMinute = maxStreamsPerCredential
 )
 
 type connectWindow struct {
@@ -151,6 +152,15 @@ func (s *Server) admit(key, who string, maxOpen, maxInMinute int, now time.Time)
 		defer s.liveMu.Unlock()
 		w.open--
 	}, true
+}
+
+// uncount takes the stream that was admitted at `at` out of key's count of that minute.
+func (s *Server) uncount(key string, at time.Time) {
+	s.liveMu.Lock()
+	defer s.liveMu.Unlock()
+	if w := s.connects[key]; w != nil && !at.Before(w.start) {
+		w.n--
+	}
 }
 
 // sweepConnects forgets the keys with nothing open and an old window once there are many: an agent
