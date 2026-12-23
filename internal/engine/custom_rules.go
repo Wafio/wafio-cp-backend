@@ -180,8 +180,9 @@ func matchGUIRule(r *CustomGUIRule, ctx *WAFRuleContext) bool {
 	if !hit && read && restricting && ctx.hasTrailingData() {
 		hit, _ = holds(ctx.withoutBody())
 	}
-	// An allow rule does not apply when it read a body it could not see all of.
-	return hit && (restricting || !read || !ctx.Parsed.Unread)
+	// An allow rule does not apply when it read a body it could not see all of, nor when something went
+	// untested for lack of a budget.
+	return hit && (restricting || (!read || !ctx.Parsed.Unread) && !ctx.budgetSpent())
 }
 
 // maxDryRunWork bounds what one dry run may cost, the rule and its trace together, in units of one regex

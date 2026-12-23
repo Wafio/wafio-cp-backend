@@ -87,6 +87,11 @@ func (ctx *WAFRuleContext) Coverage() []string {
 	return flags
 }
 
+// budgetSpent reports that something went untested for lack of a budget.
+func (ctx *WAFRuleContext) budgetSpent() bool {
+	return ctx.RegexBudget.Exhausted() || ctx.Work != nil && (ctx.Work.values.spent || ctx.Work.transforms.spent)
+}
+
 // Fresh is ctx with nothing spent of its budgets.
 func (ctx *WAFRuleContext) Fresh() *WAFRuleContext {
 	c := *ctx
