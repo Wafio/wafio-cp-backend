@@ -13,6 +13,7 @@ import (
 
 	gojson "github.com/goccy/go-json"
 	"github.com/wafio/wafio-cp-backend/internal/domain"
+	"github.com/wafio/wafio-cp-backend/internal/lru"
 )
 
 // resyncInFlight prevents two heartbeats from triggering concurrent
@@ -40,8 +41,10 @@ type HostTelemetryIngest struct {
 	// batch (hostHeartbeatTouchEvery).
 	hostTouch sync.Map
 
-	// refused: agent id → refusedBatch, the batch its outcome updates wait for.
-	refused sync.Map
+	// refused: agent id and event id → when a batch holding that event, its outcome still to
+	// come, was last refused. Past refusedEventsMax the oldest goes, and its update is not held.
+	refusedOnce sync.Once
+	refused     *lru.Cache[time.Time]
 
 	// repeats is the trace repeat cap's state (trace_repeat_cap.go); nil
 	// uses the state every such service shares.
@@ -52,43 +55,60 @@ type HostTelemetryIngest struct {
 	enforcementAdmission func(context.Context, string, []domain.EnforcementLogRow) error
 }
 
-// refusalHold is how long an agent's outcome updates wait after its trace events were refused: it
-// sends that batch again after 2 s, and an update admitted before then could pass the event it
-// completes and leave it as it was for good.
+// refusalHold is how long the outcome update of a refused event waits: the agent sends that
+// batch again after 2 s, and an update admitted before then would find no event and be lost.
 const refusalHold = 2 * time.Second
 
-type refusedBatch struct {
-	id string
-	at time.Time
-}
+const refusedEventsMax = 16384
 
 var errBehindRefusal = errors.New("outcome updates wait for a refused batch")
 
-// behindRefusal says whether a batch must wait: it holds outcome updates and is not the refused
-// batch itself. A batch without an id (HTTP, older agents) is never sent again, so none waits.
-func (s *HostTelemetryIngest) behindRefusal(agentID, batchID string, rows []domain.TraceEventRow) bool {
-	v, ok := s.refused.Load(agentID)
-	if !ok || batchID == "" {
-		return false
-	}
-	r := v.(refusedBatch)
-	if time.Since(r.at) >= refusalHold {
-		s.refused.CompareAndDelete(agentID, v)
-		return false
-	}
-	return r.id != batchID && slices.ContainsFunc(rows, func(row domain.TraceEventRow) bool { return row.OutcomeUpdate })
+func (s *HostTelemetryIngest) refusedEvents() *lru.Cache[time.Time] {
+	s.refusedOnce.Do(func() { s.refused = lru.New[time.Time](refusedEventsMax) })
+	return s.refused
 }
 
-// noteRefusal remembers that trace events of agentID were refused. While one hold runs, the batch
-// refused first stays the one the others wait for.
-func (s *HostTelemetryIngest) noteRefusal(agentID, batchID string) {
+// awaitsOutcome reports whether an update for this event is still to come.
+func awaitsOutcome(row domain.TraceEventRow) bool {
+	return !row.OutcomeUpdate && row.EventID != "" && row.SignalOutcome == "requested"
+}
+
+// behindRefusal says whether a batch must wait: it updates an event of a refused batch that it
+// does not carry itself. A batch without an id (HTTP, older agents) is never sent again, so
+// none waits.
+func (s *HostTelemetryIngest) behindRefusal(agentID, batchID string, rows []domain.TraceEventRow) bool {
+	if batchID == "" {
+		return false
+	}
+	return slices.ContainsFunc(rows, func(update domain.TraceEventRow) bool {
+		held := false
+		if update.OutcomeUpdate {
+			s.refusedEvents().Get(agentID+"\x00"+update.EventID, func(at *time.Time) { held = time.Since(*at) < refusalHold })
+		}
+		return held && !slices.ContainsFunc(rows, func(row domain.TraceEventRow) bool {
+			return !row.OutcomeUpdate && row.EventID == update.EventID
+		})
+	})
+}
+
+// noteAdmission records which events still waiting for an outcome were refused, and forgets
+// them once admitted.
+func (s *HostTelemetryIngest) noteAdmission(agentID, batchID string, rows []domain.TraceEventRow, refused bool) {
 	if batchID == "" {
 		return
 	}
-	if v, ok := s.refused.Load(agentID); ok && time.Since(v.(refusedBatch).at) < refusalHold {
-		batchID = v.(refusedBatch).id
+	now := time.Now()
+	for _, row := range rows {
+		if !awaitsOutcome(row) {
+			continue
+		}
+		key := agentID + "\x00" + row.EventID
+		if refused {
+			s.refusedEvents().Update(key, func(at *time.Time, _ bool) { *at = now })
+		} else {
+			s.refusedEvents().Delete(key)
+		}
 	}
-	s.refused.Store(agentID, refusedBatch{id: batchID, at: time.Now()})
 }
 
 // hostHeartbeatTouchEvery is how often telemetry batches mark their host
@@ -459,8 +479,8 @@ func (s *HostTelemetryIngest) storeTraceEvents(ctx context.Context, agentID stri
 	}
 	err := s.admitTrace(ctx, agentID, stored)
 	repeat.finish(err == nil)
+	s.noteAdmission(agentID, p.BatchID, stored, err != nil)
 	if err != nil {
-		s.noteRefusal(agentID, p.BatchID)
 		log.Printf("[ingest] trace events admission failed")
 		return err
 	}
