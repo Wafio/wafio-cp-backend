@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"testing"
 )
@@ -35,5 +36,18 @@ func TestWithProxyAudit(t *testing.T) {
 	got = withProxyAudit(base(), json.RawMessage(`{"path_upstreams":[]}`))
 	if _, ok := got["path_upstreams"]; ok {
 		t.Fatalf("an empty list leaves the key out: %v", got)
+	}
+}
+
+// The switch for request body files is on the record when a write sets it, and only then.
+func TestWithProxyAuditRecordsBodySpool(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		got := withProxyAudit(map[string]any{}, json.RawMessage(fmt.Sprintf(`{"body_spool":%t}`, on)))
+		if got["body_spool"] != on {
+			t.Errorf("body_spool %t: metadata %v", on, got)
+		}
+	}
+	if got := withProxyAudit(map[string]any{}, json.RawMessage(`{"max_conns":1}`)); got["body_spool"] != nil {
+		t.Errorf("a write without the key: metadata %v", got)
 	}
 }

@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -418,9 +419,9 @@ func checkStart(t *testing.T, s *suite) {
 	if !strings.HasPrefix(hello.GetAgentVersion(), "wafio-waf-agent/") {
 		t.Errorf("hello agent_version %q", hello.GetAgentVersion())
 	}
-	// One capability: script_rules when the agent runs scripts, no_script_rules when it cannot.
-	if f := hello.GetFeatures(); len(f) != 1 || (f[0] != "script_rules" && f[0] != "no_script_rules") {
-		t.Errorf("hello features %v, want exactly script_rules or no_script_rules", f)
+	// script_rules when the agent runs scripts, no_script_rules when it cannot; an agent may name more.
+	if f := hello.GetFeatures(); slices.Contains(f, "script_rules") == slices.Contains(f, "no_script_rules") {
+		t.Errorf("hello features %v, want one of script_rules and no_script_rules", f)
 	}
 	if hb == nil || len(hb.GetHostInfoJson()) == 0 || hb.AnalyzePanicsTotal == nil || hb.EnginePanicsTotal == nil {
 		t.Errorf("connect heartbeat lacks host info or health counters: %v", hb)
@@ -636,16 +637,18 @@ func caseBodyLimit(t *testing.T, b *bb) {
 	before := b.fx.http.count()
 	// Headers only: the limit is enforced on Content-Length before the body
 	// is read, so the answer never races a reset of unread body bytes.
-	// proxy_config.max_body_bytes is the listener's limit: the Go agent
-	// (fasthttp) answers 400 "Error when parsing request" and closes, not 413,
-	// and records no decision.
+	// proxy_config.max_body_bytes is the listener's limit. The Go agent
+	// (fasthttp) answers 400 "Error when parsing request" and records no
+	// decision; the Rust agent answers 413 and records one. Both close.
 	r := rawExchange(t, b.fx.ports["limits"], "POST /upload HTTP/1.1\r\nHost: "+appHost+"\r\nUser-Agent: "+clientUA+"\r\nContent-Type: text/plain\r\nContent-Length: 2048\r\n\r\n")
 	b.record("over-max-body-bytes", "limits", "POST /upload (Content-Length: 2048)", nil, "", r, nil)
-	expectStatus(t, r, 400)
-	if r.body != "Error when parsing request" || header(r, "Connection") != "close" {
-		t.Errorf("max_body_bytes answer: body %q, Connection %q", r.body, header(r, "Connection"))
+	answer := strconv.Itoa(r.status) + " " + r.body
+	if (answer != "400 Error when parsing request" && answer != "413 Request body too large") || header(r, "Connection") != "close" {
+		t.Errorf("max_body_bytes answer: %q, Connection %q", answer, header(r, "Connection"))
 	}
 	// rules_json request_body_limit is the pipeline's first step: a block.
+	// A decision of the refusal above must be in before the count starts.
+	b.cp.barrier(t)
 	from := b.cp.count()
 	r = b.do(t, "over-request-body-limit", "limits", "POST", "/upload", map[string]string{"Content-Type": "text/plain"}, strings.Repeat("a", 900))
 	expectStatus(t, r, 403)
@@ -988,11 +991,12 @@ func caseBundleRefused(t *testing.T, b *bb) {
 	if a := ackFor(t, b, from, "bundle-bad-json"); a.GetOk() || a.GetError() == "" {
 		t.Errorf("invalid JSON bundle: ack ok=%v error=%q", a.GetOk(), a.GetError())
 	}
+	// A bundle that parses but holds a route no agent can serve.
 	b.cp.push(t, &agentv1.ServerMessage{Kind: &agentv1.ServerMessage_Bundle{Bundle: &agentv1.BundleUpdate{
-		CommandId: "bundle-bad-sensitivity", Generation: 3, BundleJson: []byte(`{"agent_id":"agent-blackbox","generation":3,"apps":[],"sensitivity":9}`),
+		CommandId: "bundle-bad-route", Generation: 3, BundleJson: []byte(`{"agent_id":"agent-blackbox","generation":3,"apps":[{"app_id":"x","upstream":"ftp://u"}]}`),
 	}}})
-	if a := ackFor(t, b, from, "bundle-bad-sensitivity"); a.GetOk() || a.GetError() == "" {
-		t.Errorf("sensitivity 9: ack ok=%v error=%q", a.GetOk(), a.GetError())
+	if a := ackFor(t, b, from, "bundle-bad-route"); a.GetOk() || a.GetError() == "" {
+		t.Errorf("upstream with an unknown scheme: ack ok=%v error=%q", a.GetOk(), a.GetError())
 	}
 	// The refused bundles left generation 2 in place; a newer one stops the
 	// retry of the refused one.

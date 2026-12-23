@@ -76,7 +76,11 @@ func (h *WAFAgentHandler) GetAppAgent(c fiber.Ctx) error {
 	if err != nil {
 		slog.Warn("waf_agent_rule_each_value_read_failed", "agent_id", agentID, "err", err)
 	}
-	return c.JSON(fiber.Map{"agent_id": agentID, "mode": mode, "script_rules": scriptRules, "rule_each_value": eachValue})
+	bodySpool, err := h.Repo.EBPF.AgentBodySpool(c.Context(), agentID)
+	if err != nil {
+		slog.Warn("waf_agent_body_spool_read_failed", "agent_id", agentID, "err", err)
+	}
+	return c.JSON(fiber.Map{"agent_id": agentID, "mode": mode, "script_rules": scriptRules, "rule_each_value": eachValue, "body_spool": bodySpool})
 }
 
 // admitMaintenance decides whether an application whose maintenance object is stored can move to the

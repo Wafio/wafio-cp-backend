@@ -77,7 +77,8 @@ type testResponse struct {
 
 func call(t *testing.T, app *fiber.App, method, target, bearer string, body any) testResponse {
 	t.Helper()
-	return callTimeout(t, app, method, target, bearer, body, 5000)
+	// Long enough for a save that measures a full bundle, under -race on a busy host.
+	return callTimeout(t, app, method, target, bearer, body, 30000)
 }
 
 // callTimeout is call with an explicit app.Test timeout in milliseconds (-1:

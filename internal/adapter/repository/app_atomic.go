@@ -144,10 +144,15 @@ func (r *AppRepo) UpdateAtomic(ctx context.Context, projectID, appID string, pat
 		value := string(patch.ProxyConfig)
 		proxy = &value
 	}
+	// A proxy_config without body_spool keeps the stored one: a client that does not know the key
+	// sends the object without it.
 	result, err := tx.Exec(ctx, `UPDATE apps SET name=COALESCE($3,name), listen_host=COALESCE($4,listen_host),
  listen_port=COALESCE($5,listen_port), upstream_url=COALESCE($6,upstream_url),
  fcgi_doc_root=COALESCE($7,fcgi_doc_root), fcgi_index=COALESCE($8,fcgi_index),
- proxy_config=COALESCE($9::jsonb,proxy_config), fcgi_keep_conn=COALESCE($10,fcgi_keep_conn),
+ proxy_config=CASE WHEN $9::jsonb IS NULL THEN proxy_config
+  WHEN $9::jsonb->>'body_spool' IS NULL AND proxy_config ? 'body_spool'
+  THEN COALESCE(NULLIF($9::jsonb, 'null'), '{}') || jsonb_build_object('body_spool', proxy_config->'body_spool')
+  ELSE $9::jsonb END, fcgi_keep_conn=COALESCE($10,fcgi_keep_conn),
  updated_at=NOW() WHERE id=$1 AND project_id=$2`,
 		appID, projectID, patch.Name, patch.ListenHost, patch.ListenPort, patch.Upstream, patch.FCGIDocRoot, patch.FCGIIndex, proxy,
 		patch.FCGIKeepConn)

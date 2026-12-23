@@ -60,6 +60,11 @@ type ProxyConfig struct {
 	// Node or Python service, a PHP socket. At most PathUpstreamsMax entries; CheckPathUpstreams
 	// lists what is valid. The list is passed to the agent as it is stored.
 	PathUpstreams []PathUpstream `json:"path_upstreams,omitempty"`
+
+	// BodySpool false keeps the long request bodies of the app in the memory of the WAF agent:
+	// none is written to a file. Absent or null means true. A write without the key keeps the
+	// stored value.
+	BodySpool *bool `json:"body_spool,omitempty"`
 }
 
 // PathUpstream is one entry of ProxyConfig.PathUpstreams. The longest Path that covers a request
