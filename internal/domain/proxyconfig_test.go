@@ -1,6 +1,9 @@
 package domain
 
-import "testing"
+import (
+	"strconv"
+	"testing"
+)
 
 func TestParseProxyConfigDefaults(t *testing.T) {
 	pc, err := ParseProxyConfig([]byte(`{}`))
@@ -88,5 +91,23 @@ func TestProxyConfigValidate(t *testing.T) {
 				t.Fatalf("want invalid, got nil")
 			}
 		})
+	}
+}
+
+func TestParseProxyConfigBodySpool(t *testing.T) {
+	for raw, want := range map[string]string{
+		`{}`: "unset", `{"body_spool":null}`: "unset", `{"body_spool":true}`: "true", `{"body_spool":false}`: "false",
+	} {
+		pc, err := ParseProxyConfig([]byte(raw))
+		got := "unset"
+		if pc.BodySpool != nil {
+			got = strconv.FormatBool(*pc.BodySpool)
+		}
+		if err != nil || got != want {
+			t.Errorf("%s: body_spool %s, %v; want %s", raw, got, err, want)
+		}
+	}
+	if _, err := ParseProxyConfig([]byte(`{"body_spool":"off"}`)); err == nil {
+		t.Error("a string was taken for body_spool")
 	}
 }
