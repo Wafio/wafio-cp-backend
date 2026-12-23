@@ -658,7 +658,8 @@ func buildSampleRuleContext(sample map[string]any) *engine.WAFRuleContext {
 }
 
 // sampleValues reads a header or cookie map of a sample. A value is a string, or a list of strings for
-// a name the request carries more than once: the first is the one a condition shows.
+// a name the request carries more than once. A condition shows the one a WAF agent does: the first of a
+// header, which has a line for each, and the last of a cookie, whose pairs are on one line.
 func sampleValues(sample map[string]any, key string) (shown map[string]string, more []engine.FormValue) {
 	raw, ok := sample[key].(map[string]any)
 	if !ok {
@@ -675,11 +676,14 @@ func sampleValues(sample map[string]any, key string) (shown map[string]string, m
 				if !ok {
 					continue
 				}
-				if _, first := shown[name]; first {
-					more = append(more, engine.FormValue{Name: name, Value: s})
-				} else {
-					shown[name] = s
+				if earlier, again := shown[name]; again {
+					if key != "cookies" {
+						more = append(more, engine.FormValue{Name: name, Value: s})
+						continue
+					}
+					more = append(more, engine.FormValue{Name: name, Value: earlier})
 				}
+				shown[name] = s
 			}
 		}
 	}

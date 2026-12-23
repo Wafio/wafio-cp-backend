@@ -49,13 +49,17 @@ func (b *caseBody) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// shownAndMore splits the values of each name as a dry run sample does.
-func shownAndMore(values map[string][]string) (map[string]string, []engine.FormValue) {
+// shownAndMore splits the values of each name as a dry run sample does: a condition shows the value at
+// shownAt, the first of a header and the last of a cookie.
+func shownAndMore(values map[string][]string, shownAt func(n int) int) (map[string]string, []engine.FormValue) {
 	shown, more := map[string]string{}, []engine.FormValue(nil)
 	for name, list := range values {
-		shown[name] = list[0]
-		for _, v := range list[1:] {
-			more = append(more, engine.FormValue{Name: name, Value: v})
+		at := shownAt(len(list))
+		shown[name] = list[at]
+		for i, v := range list {
+			if i != at {
+				more = append(more, engine.FormValue{Name: name, Value: v})
+			}
 		}
 	}
 	return shown, more
@@ -71,8 +75,8 @@ func TestRuleCasesAnswerAsAnAgentDoes(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, c := range cases {
-		headers, moreHeaders := shownAndMore(c.Headers)
-		cookies, moreCookies := shownAndMore(c.Cookies)
+		headers, moreHeaders := shownAndMore(c.Headers, func(int) int { return 0 })
+		cookies, moreCookies := shownAndMore(c.Cookies, func(n int) int { return n - 1 })
 		body := string(c.Body)
 		ctx := &engine.WAFRuleContext{
 			Method: "POST", Path: "/p", Query: c.Query, URI: "/p",
