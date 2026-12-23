@@ -98,7 +98,6 @@ func (ss *streamSession) trimHeartbeat(hb *agentv1.Heartbeat) {
 
 func (ss *streamSession) noteHeartbeat(hb *agentv1.Heartbeat) {
 	ss.trimHeartbeat(hb)
-	ss.s.noteFirewallFeatures(ss.h, hb.HostInfoJson)
 	var health *agentv1.Heartbeat
 	if _, ok := wafHealthFromHeartbeat(hb); ok {
 		health = hb
@@ -122,6 +121,8 @@ func (ss *streamSession) writeHeartbeat(hostInfo []byte, health *agentv1.Heartbe
 	// the dashboard's Host Info tab stays current.
 	if len(hostInfo) > 0 {
 		ss.s.storeAgentHostInfo(h.projectID, h.agentName, h.agentKind, hostInfo)
+		// Here and not on receive: a report that flips in every heartbeat resends once per interval.
+		ss.s.noteFirewallFeatures(h, hostInfo)
 	}
 	// WAF agents report inspection-health counters (panics, partial
 	// coverage, parse budget) for the WAF Agents page.
