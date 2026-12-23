@@ -55,3 +55,47 @@ func TestHostQueueIsSharedByTenants(t *testing.T) {
 		t.Fatalf("%d rows still charged after the queue drained; then %v", held, err)
 	}
 }
+
+// The enforcement queue is shared the same way.
+func TestEnforcementQueueIsSharedByTenants(t *testing.T) {
+	s := &HostEventStore{enfCh: make(chan enfWriteEntry, hostQueueRows), stop: make(chan struct{})}
+	s.ownerOf = func(agentID string) string { return agentID[:1] }
+	insert := func(agent string, rows int) error {
+		return s.InsertEnforcementEntries(agent, make([]EnforcementLogRow, rows))
+	}
+	for range 4096 / 256 {
+		if err := insert("a1", 256); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := insert("a1", 1); !errors.Is(err, ErrTelemetryQueueFull) {
+		t.Fatalf("flooding agent: %v, want queue full", err)
+	}
+	if err := insert("b1", 1000); err != nil {
+		t.Fatalf("another account beside a flood: %v", err)
+	}
+}
+
+// The writers give back what an agent held, or it would be refused for good once past its share.
+func TestHostWritersReleaseWhatTheyWrite(t *testing.T) {
+	s := newHostEventStore(nil, func([]secWriteEntry) {}, func([]enfWriteEntry) {})
+	defer s.Close()
+	events := make([]TraceEventRow, 256)
+	for i := range events {
+		events[i].SeverityName = "critical"
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for name, insert := range map[string]func() error{
+		"security":    func() error { return s.InsertSecurityEvents("a", events) },
+		"enforcement": func() error { return s.InsertEnforcementEntries("a", make([]EnforcementLogRow, 256)) },
+	} {
+		for rows := 0; rows < 2*4096; rows += 256 {
+			for err := insert(); err != nil; err = insert() {
+				if !errors.Is(err, ErrTelemetryQueueFull) || time.Now().After(deadline) {
+					t.Fatalf("%s queue after %d rows: %v", name, rows, err)
+				}
+				time.Sleep(time.Millisecond)
+			}
+		}
+	}
+}
