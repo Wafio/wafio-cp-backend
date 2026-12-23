@@ -5290,6 +5290,7 @@ paths:
       x-400-error-codes:
         HOST_TARGET_REQUIRED: The project has more than one host agent and the request names neither agent_id nor host_id.
         PORT_POLICY_INVALID: A port rule has port 0 with tcp, udp, any or no protocol, port 0 with an action other than allow, an action other than allow, drop or log, a protocol other than tcp, udp or any with a port, a direction other than ingress, egress or both, a negative ttl_ms or a bad expires_at. The guard checks every stored rule on every write.
+        PORT_POLICIES_FULL: The request adds rules past 4096 on the host, the most a host agent takes.
         CONNTRACK_REQUIRED: Ingress or egress Deny All, a live 0.0.0.0/0 or ::/0 blocklist or egress entry, or geo allow mode needs global.enable_conntrack=true.
         SSH_ALLOW_REQUIRED: Enabled ingress Deny All needs a permanent TCP ingress ALLOW rule for a reported sshd port (else 22).
         WILDCARD_BLOCK_NEEDS_ALLOWLIST: A live family-wide blocklist entry, or blocks covering half a family or more, need a permanent lockout-escape allowlist entry of the same family.
@@ -5316,7 +5317,7 @@ paths:
                 status: ok
                 count: 1
         '400':
-          description: 'Validation or lockout-guard failure; nothing is stored. Codes: HOST_TARGET_REQUIRED, PORT_POLICY_INVALID, CONNTRACK_REQUIRED, SSH_ALLOW_REQUIRED, WILDCARD_BLOCK_NEEDS_ALLOWLIST, EGRESS_BLOCK_TOO_BROAD, INVALID_IP, ALLOWLIST_NESTING_TOO_DEEP, BLOCKLIST_NESTING_TOO_DEEP, ALLOWLIST_WILDCARD_SCOPED, ALLOWLIST_PORTS_TOO_MANY, INVALID_PORTS, GEO_MODE_INVALID, GEO_COUNTRY_INVALID, GEO_ALLOW_EMPTY, GEO_ALLOW_UNACKNOWLEDGED. A body that is not a rule, a rule array or a policies wrapper, or holds no rule, answers 400 without a code.'
+          description: 'Validation or lockout-guard failure; nothing is stored. Codes: HOST_TARGET_REQUIRED, PORT_POLICY_INVALID, PORT_POLICIES_FULL, CONNTRACK_REQUIRED, SSH_ALLOW_REQUIRED, WILDCARD_BLOCK_NEEDS_ALLOWLIST, EGRESS_BLOCK_TOO_BROAD, INVALID_IP, ALLOWLIST_NESTING_TOO_DEEP, BLOCKLIST_NESTING_TOO_DEEP, ALLOWLIST_WILDCARD_SCOPED, ALLOWLIST_PORTS_TOO_MANY, INVALID_PORTS, GEO_MODE_INVALID, GEO_COUNTRY_INVALID, GEO_ALLOW_EMPTY, GEO_ALLOW_UNACKNOWLEDGED. A body that is not a rule, a rule array or a policies wrapper, or holds no rule, answers 400 without a code.'
           content:
             application/json:
               schema:
@@ -12277,7 +12278,7 @@ paths:
     post:
       summary: Apply a firewall list change to many hosts
       operationId: HostPolicyHandler_ApplyFirewall
-      description: 'One-shot fan-out of a blocklist, allowlist, egress blocklist or port-rule change to many hosts. Per host: the firewall lockout guard runs with that host''s sshd ports and features, then the desired state is stored with a compare-and-swap (one retry) and pushed to the agent. There is no force flag: a guard refusal stays on that host (status failed with its code). Hosts without a host agent or revoked are skipped. At most one apply or dry run runs per project at a time. Writes one audit entry per changed host (with the apply_id) and one host.bulk_apply summary entry (not for a dry run). No geo or mode settings. Registered before /hosts/{hostId}. Sending the same request again, or only the failed hosts, is safe.'
+      description: 'One-shot fan-out of a blocklist, allowlist, egress blocklist or port-rule change to many hosts. Per host: the firewall lockout guard runs with that host''s sshd ports and features, then the desired state is stored with a compare-and-swap (one retry) and pushed to the agent. There is no force flag: a guard refusal stays on that host (status failed with its code). Hosts without a host agent or revoked are skipped. At most one apply or dry run runs per project at a time. Writes one audit entry per changed host (with the apply_id) and one host.bulk_apply summary entry (not for a dry run). No geo or mode settings. Registered before /hosts/{hostId}. Sending the same request again, or only the failed hosts, is safe. A port_policies.add that grows a host past 4096 port rules fails for that host with PORT_POLICIES_FULL.'
       tags:
         - Hosts
       parameters:

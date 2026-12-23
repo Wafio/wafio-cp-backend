@@ -72,6 +72,13 @@ var (
 	ErrGeoAllowNoRanges = errors.New("the GeoIP country database has no address range for the allowed countries; allow mode would drop every public source")
 )
 
+// PortPolicyCapacity mirrors MAX_PORT_POLICIES: a host agent refuses a whole desired state with
+// more port rules.
+const PortPolicyCapacity = 4096
+
+// ErrPortPolicyCapacity: an addition would grow the port rules past PortPolicyCapacity.
+var ErrPortPolicyCapacity = fmt.Errorf("a host firewall holds at most %d port rules; remove some before you add more", PortPolicyCapacity)
+
 // DefaultSSHPort is guarded when no sshd listener was detected.
 const DefaultSSHPort uint16 = 22
 
@@ -102,6 +109,7 @@ var firewallErrorCodes = []struct {
 	{ErrBlocklistNestingTooDeep, "BLOCKLIST_NESTING_TOO_DEEP"},
 	{ErrIPListCapacity, "IP_LIST_FULL"},
 	{ErrIPListBatch, "IP_LIST_BATCH"},
+	{ErrPortPolicyCapacity, "PORT_POLICIES_FULL"},
 	{ErrGeoModeInvalid, "GEO_MODE_INVALID"},
 	{ErrGeoCountryInvalid, "GEO_COUNTRY_INVALID"},
 	{ErrGeoAllowNeedsConntrack, "CONNTRACK_REQUIRED"},

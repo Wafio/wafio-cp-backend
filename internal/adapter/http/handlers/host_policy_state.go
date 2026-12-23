@@ -344,9 +344,15 @@ func removeEgressBlocklist(s *ebpfDesiredState, ips []string) int {
 	return removed
 }
 
-// addPortPolicies upserts validated, canonical rules by map slot.
-func addPortPolicies(s *ebpfDesiredState, policies []hostpolicy.PortPolicyAPI) {
+// addPortPolicies upserts validated, canonical rules by map slot. Only an addition that grows the
+// list past the capacity is refused: a list stored above it can still be changed and shrunk.
+func addPortPolicies(s *ebpfDesiredState, policies []hostpolicy.PortPolicyAPI) error {
+	before := len(s.PortPolicies)
 	s.PortPolicies = upsertPortPolicies(s.PortPolicies, policies)
+	if n := len(s.PortPolicies); n > before && n > hostpolicy.PortPolicyCapacity {
+		return hostpolicy.ErrPortPolicyCapacity
+	}
+	return nil
 }
 
 // removePortPolicies drops every stored spelling of each key's map slot;

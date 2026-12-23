@@ -79,7 +79,9 @@ func (h *HostPolicyHandler) AddPortPolicy(c fiber.Ctx) error {
 	if stateErr != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "desired state unavailable", "code": "STATE_UNAVAILABLE"})
 	}
-	addPortPolicies(s, policies)
+	if err := addPortPolicies(s, policies); err != nil {
+		return desiredStateWriteError(c, err)
+	}
 	warnings, err := h.writeState(c.Context(), agentID, projectID, s)
 	if err != nil {
 		return desiredStateWriteError(c, err)

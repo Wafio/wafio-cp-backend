@@ -596,7 +596,9 @@ func (op *firewallApplyOp) mutate(s *ebpfDesiredState, t domain.ApplyTarget, now
 		m.count, m.action = removeEgressBlocklist(s, op.ips), repository.AuditFirewallEgressRemoved
 		m.meta = map[string]any{"count": m.count}
 	case opPortPolicyAdd:
-		addPortPolicies(s, op.policies)
+		if err := addPortPolicies(s, op.policies); err != nil {
+			return m, err
+		}
 		m.count, m.action = len(op.policies), repository.AuditFirewallPortPolicyAdded
 		m.meta = map[string]any{"policies": portPolicyKeys(op.policies)}
 	case opPortPolicyRemove:
@@ -633,6 +635,8 @@ func mutationFailure(r hostApplyResult, err error) hostApplyResult {
 		return r.fail("EGRESS_IPV6_UNSUPPORTED", err.Error())
 	case errors.Is(err, hostpolicy.ErrIPListCapacity):
 		return r.fail("IP_LIST_FULL", clientText(err, "The list is full; remove entries or merge addresses into prefixes."))
+	case errors.Is(err, hostpolicy.ErrPortPolicyCapacity):
+		return r.fail("PORT_POLICIES_FULL", err.Error())
 	default:
 		return r.fail("INVALID_IP", clientText(err, "The request contains an invalid value."))
 	}
