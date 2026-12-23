@@ -39,10 +39,10 @@ func (c *refusingCopy) copyPart(part [][]any) error {
 	return nil
 }
 
-func TestCopyIsolatedCostsOnlyTheRefusedAgent(t *testing.T) {
+func TestWriteIsolatedCostsOnlyTheRefusedAgent(t *testing.T) {
 	rows := [][]any{{"noisy", "n1"}, {"alice", "a1"}, {"noisy", "bad"}, {"bob", "b1"}, {"noisy", "n2"}, {"alice", "a2"}}
 	c := &refusingCopy{}
-	failed, _ := copyIsolated(rows, c.copyPart)
+	failed, _ := writeIsolated(rows, c.copyPart)
 	slices.Sort(c.stored)
 	if want := []string{"a1", "a2", "b1"}; !slices.Equal(c.stored, want) {
 		t.Fatalf("stored %v, want %v", c.stored, want)
@@ -56,7 +56,7 @@ func TestCopyIsolatedCostsOnlyTheRefusedAgent(t *testing.T) {
 	}
 }
 
-func TestCopyIsolatedSplitsOnlyWhenAValueIsRefused(t *testing.T) {
+func TestWriteIsolatedSplitsOnlyWhenAValueIsRefused(t *testing.T) {
 	for _, tc := range []struct {
 		err   error
 		calls int
@@ -71,7 +71,7 @@ func TestCopyIsolatedSplitsOnlyWhenAValueIsRefused(t *testing.T) {
 		{errors.New("connection refused"), 1},
 	} {
 		calls := 0
-		failed, _ := copyIsolated([][]any{{"a"}, {"b"}}, func([][]any) error {
+		failed, _ := writeIsolated([][]any{{"a"}, {"b"}}, func([][]any) error {
 			calls++
 			return tc.err
 		})
@@ -110,7 +110,7 @@ func TestFlushSkipsOutcomeUpdatesWhenTheDatabaseIsDown(t *testing.T) {
 	event := TraceEventRow{EventTime: time.Now(), EventID: "e1"}
 	update := event
 	update.OutcomeUpdate = true
-	store.flushSecurityBatch([]secWriteEntry{{"a", event}, {"a", update}})
+	store.flushSecurityBatch([]secWriteEntry{{agentID: "a", e: event}, {agentID: "a", e: update}})
 	if n, failed := connects.Load(), store.ingestionCounter("a").failed.Load(); n != 1 || failed != 2 {
 		t.Fatalf("%d connections and %d rows failed, want 1 and 2", n, failed)
 	}
@@ -235,7 +235,7 @@ func TestDBRefusedHostRowCostsOnlyItsAgent(t *testing.T) {
 	good := TraceEventRow{EventTime: time.Now(), SeverityName: "critical"}
 	refused := good
 	refused.EventTime = time.Date(295000, 1, 1, 0, 0, 0, 0, time.UTC)
-	store.flushSecurityBatch([]secWriteEntry{{noisy, good}, {other, good}, {noisy, refused}, {other, good}})
+	store.flushSecurityBatch([]secWriteEntry{{agentID: noisy, e: good}, {agentID: other, e: good}, {agentID: noisy, e: refused}, {agentID: other, e: good}})
 
 	wantRows(t, pool, "host_security_events", map[string]int{noisy: 0, other: 2})
 	if h, o := store.ingestionCounter(noisy).failed.Load(), store.ingestionCounter(other).failed.Load(); h != 2 || o != 0 {

@@ -5,9 +5,11 @@ import (
 	"log"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 	agentv1 "github.com/wafio/wafio-cp-backend/shared/agentpb"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/encoding/protowire"
@@ -153,6 +155,31 @@ func TestHeartbeatStreamsOfOneAgentShareAWriter(t *testing.T) {
 	}
 }
 
+// The agents of one host share one write of its row, however many note it.
+func TestHeartbeatAgentsOfOneHostShareAWrite(t *testing.T) {
+	s := &Server{Repo: &repository.Repository{Host: &repository.HostRepo{}}}
+	var writes atomic.Int32
+	hold := make(chan struct{})
+	revoked := func() bool { // runs once per write, and keeps the zero HostRepo unused
+		writes.Add(1)
+		<-hold
+		return true
+	}
+	for range 50 {
+		s.noteHostTouch("p", "h", time.Millisecond, revoked)
+	}
+	waitUntil(t, "first write", func() bool { return writes.Load() == 1 })
+	time.Sleep(20 * time.Millisecond)
+	if n := writes.Load(); n != 1 {
+		t.Fatalf("%d writes at once, want 1", n)
+	}
+	close(hold)
+	waitUntil(t, "quiet key dropped", func() bool { return heldKeys(&s.heartbeats) == 0 })
+	if n := writes.Load(); n > 2 {
+		t.Fatalf("%d writes for 50 notes, want at most 2", n)
+	}
+}
+
 // What a revoked stream still holds is not written.
 func TestHeartbeatOfARevokedStreamIsNotWritten(t *testing.T) {
 	env := newE2EEnv(t)
@@ -190,4 +217,17 @@ func storedHealth(env *e2eEnv) (n int, newest int64) {
 		newest = *env.health.calls[n-1].h.EnginePanicsTotal
 	}
 	return n, newest
+}
+
+// Many notes of one key while its write waits are one write.
+func TestTouchesCoalesce(t *testing.T) {
+	var q Touches
+	var writes atomic.Int32
+	for range 100 {
+		q.Note("agent", func() { writes.Add(1) })
+	}
+	time.Sleep(200 * time.Millisecond)
+	if n := writes.Load(); n < 1 || n > 2 {
+		t.Fatalf("%d writes, want the first and none until the interval is over", n)
+	}
 }

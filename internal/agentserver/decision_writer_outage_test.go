@@ -50,6 +50,8 @@ func TestClassifyInsertError(t *testing.T) {
 	}{
 		{&pgconn.PgError{Code: "57014"}, insertErrTransient, ""},
 		{&pgconn.PgError{Code: "08006"}, insertErrTransient, ""},
+		{&pgconn.PgError{Code: "53300"}, insertErrTransient, ""},
+		{&pgconn.PgError{Code: "53400"}, insertErrData, ""},
 		{&pgconn.PgError{Code: "22021"}, insertErrData, ""},
 		{errors.New("COPY rejected"), insertErrData, ""},
 		{&pgconn.PgError{Code: "23503", Detail: `Key (agent_id)=(8c1e2f3a-0000-4000-8000-000000000001) is not present in table "agents".`},

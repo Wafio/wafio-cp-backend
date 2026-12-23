@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"maps"
 	"slices"
 	"sort"
 	"sync"
@@ -177,12 +178,23 @@ type fwIPAccEntry struct {
 	blocklist, rateLimit, synFlood, geoBlock, portScan, portPolicy, egress, other int
 }
 
+// Bounds of what a window holds of an agent's own words, which become map keys and are stored. Far
+// above what agents send, though a flood of spoofed sources can reach the last one.
+const (
+	accKeyBytes   = 64
+	accCategories = 64
+	accSources    = 1 << 17
+)
+
+func accKey(s string) string { return liveCut(sanitizeStoredText(s), accKeyBytes) }
+
 // fwWindowAcc accumulates firewall events for a single agent in a 30-second window.
 type fwWindowAcc struct {
 	mu          sync.Mutex
 	dropCount   int64
 	allowCount  int64
 	srcIPs      map[string]*fwIPAccEntry
+	more        fwIPAccEntry // the sources past accSources, together
 	windowStart int64
 }
 
@@ -201,10 +213,15 @@ func (a *fwWindowAcc) addEvent(e *fwEventInMem) {
 		a.allowCount++
 	}
 	if e.SrcIP != "" {
-		entry, ok := a.srcIPs[e.SrcIP]
-		if !ok {
+		ip := accKey(e.SrcIP)
+		entry, ok := a.srcIPs[ip]
+		switch {
+		case ok:
+		case len(a.srcIPs) < accSources:
 			entry = &fwIPAccEntry{}
-			a.srcIPs[e.SrcIP] = entry
+			a.srcIPs[ip] = entry
+		default:
+			entry = &a.more
 		}
 		switch e.Reason {
 		case "blocklist":
@@ -248,10 +265,15 @@ func newSecWindowAcc() *secWindowAcc {
 func (a *secWindowAcc) addEvent(severityName, category string) {
 	a.mu.Lock()
 	a.totalEvents++
-	if severityName != "" {
+	switch severityName {
+	case "info", "low", "medium", "high", "critical": // the ones stored
 		a.sevCounts[severityName]++
 	}
 	if category != "" {
+		category = accKey(category)
+		if _, ok := a.catCounts[category]; !ok && len(a.catCounts) >= accCategories {
+			category = "other"
+		}
 		a.catCounts[category]++
 	}
 	a.mu.Unlock()
@@ -277,11 +299,18 @@ type HostEventStore struct {
 	// channels for async PG writes
 	secCh chan secWriteEntry
 	enfCh chan enfWriteEntry
+	// outCh holds the outcome updates of written events, apart so that events never wait for them.
+	outCh chan secWriteEntry
+	// What each tenant holds of the three queues. ownerOf names an agent's account (nil: all one),
+	// owners keeps the last answer for the outcome queue.
+	secShare, enfShare, outShare queueShare
+	ownerOf                      func(agentID string) string
+	owners                       sync.Map // agentID → account
 
 	stop chan struct{}
 	once sync.Once
-	// writers tracks the two DB writer goroutines so Close can wait for
-	// them to drain.
+	// writers tracks the DB writer goroutines so Close can wait for them to
+	// drain.
 	writers sync.WaitGroup
 	// secKeepDays and enfKeepDays are how many days the event tables keep (0: not read yet).
 	secKeepDays, enfKeepDays atomic.Int32
@@ -299,6 +328,7 @@ const hostStoreCloseWait = 15 * time.Second
 type secWriteEntry struct {
 	agentID string
 	e       TraceEventRow
+	retried bool // an outcome update that already went back after a blocked write
 }
 
 type enfWriteEntry struct {
@@ -315,13 +345,14 @@ func NewHostEventStore(pool *pgxpool.Pool) *HostEventStore {
 	return s
 }
 
-// newHostEventStore starts only the two DB writers; tests pass their own
+// newHostEventStore starts only the DB writers; tests pass their own
 // batch sinks.
 func newHostEventStore(pool *pgxpool.Pool, secFlush func([]secWriteEntry), enfFlush func([]enfWriteEntry)) *HostEventStore {
 	s := &HostEventStore{
 		pool:     pool,
-		secCh:    make(chan secWriteEntry, 4096),
-		enfCh:    make(chan enfWriteEntry, 4096),
+		secCh:    make(chan secWriteEntry, hostQueueRows),
+		enfCh:    make(chan enfWriteEntry, hostQueueRows),
+		outCh:    make(chan secWriteEntry, hostQueueRows),
 		stop:     make(chan struct{}),
 		secFlush: secFlush,
 		enfFlush: enfFlush,
@@ -333,15 +364,19 @@ func newHostEventStore(pool *pgxpool.Pool, secFlush func([]secWriteEntry), enfFl
 	if s.enfFlush == nil {
 		s.enfFlush = s.flushEnforcementBatch
 	}
-	s.writers.Add(2)
+	s.writers.Add(3)
 	go s.runSecurityWriter()
 	go s.runEnforcementWriter()
+	go func() {
+		defer s.writers.Done()
+		s.runOutcomeWriter()
+	}()
 	return s
 }
 
 // Close stops accepting rows, then waits (at most hostStoreCloseWait) for
-// the security and enforcement writers to write everything already queued
-// -- up to 4096 rows each that used to be lost on SIGTERM. Safe to
+// the writers to write everything already queued, which used to be lost on
+// SIGTERM. Safe to
 // call more than once. Call it before the pool is closed.
 func (s *HostEventStore) Close() {
 	s.closeWithin(hostStoreCloseWait)
@@ -363,8 +398,8 @@ func (s *HostEventStore) closeWithin(wait time.Duration) {
 	select {
 	case <-done:
 	case <-time.After(wait):
-		log.Printf("[host-store] close timed out after %v: %d security and %d enforcement rows not written",
-			wait, len(s.secCh), len(s.enfCh))
+		log.Printf("[host-store] close timed out after %v: %d security rows, %d enforcement rows and %d outcome updates not written",
+			wait, len(s.secCh), len(s.enfCh), s.outShare.total())
 	}
 }
 
@@ -466,6 +501,7 @@ func (s *HostEventStore) InsertSecurityEvents(agentID string, events []TraceEven
 	}
 	oldest := oldestKept(&s.secKeepDays)
 	stale := 0
+	owner := s.ownerOfAgent(agentID) // before the lock: it may read the database
 	s.enqueueMu.Lock()
 	defer s.enqueueMu.Unlock()
 	ctrVal, _ := s.secWriteCounter.LoadOrStore(agentID, new(uint64))
@@ -489,7 +525,7 @@ func (s *HostEventStore) InsertSecurityEvents(agentID string, events []TraceEven
 		}
 	}
 	s.ingestionCounter(agentID).rejected.Add(uint64(stale))
-	if len(selected) > cap(s.secCh)-len(s.secCh) {
+	if !s.secShare.take(owner, agentID, len(selected), cap(s.secCh)-len(s.secCh)) {
 		s.ingestionCounter(agentID).rejected.Add(uint64(len(selected)))
 		return ErrTelemetryQueueFull
 	}
@@ -519,9 +555,10 @@ func (s *HostEventStore) InsertEnforcementEntries(agentID string, entries []Enfo
 	kept := slices.DeleteFunc(slices.Clone(entries), func(e EnforcementLogRow) bool { return expired(e.EventTime, oldest) })
 	s.ingestionCounter(agentID).rejected.Add(uint64(len(entries) - len(kept)))
 	entries = kept
+	owner := s.ownerOfAgent(agentID)
 	s.enqueueMu.Lock()
 	defer s.enqueueMu.Unlock()
-	if len(entries) > cap(s.enfCh)-len(s.enfCh) {
+	if !s.enfShare.take(owner, agentID, len(entries), cap(s.enfCh)-len(s.enfCh)) {
 		s.ingestionCounter(agentID).rejected.Add(uint64(len(entries)))
 		return ErrTelemetryQueueFull
 	}
@@ -534,6 +571,7 @@ func (s *HostEventStore) InsertEnforcementEntries(agentID string, entries []Enfo
 
 func (s *HostEventStore) runSecurityWriter() {
 	defer s.writers.Done()
+	defer close(s.outCh) // it is the only sender
 	const batchSize = 200
 	batch := make([]secWriteEntry, 0, batchSize)
 	ticker := time.NewTicker(500 * time.Millisecond)
@@ -542,6 +580,9 @@ func (s *HostEventStore) runSecurityWriter() {
 	flush := func() {
 		if len(batch) == 0 {
 			return
+		}
+		for _, entry := range batch {
+			s.secShare.release(entry.agentID)
 		}
 		s.secFlush(batch)
 		batch = batch[:0]
@@ -630,38 +671,7 @@ func (s *HostEventStore) flushSecurityBatch(batch []secWriteEntry) {
 		rows,
 	)
 
-	// A context of their own: the copy may have spent its time on a refused agent's rows.
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	for _, entry := range batch {
-		e := entry.e
-		if !e.OutcomeUpdate {
-			continue
-		}
-		// A database that did not answer the copy would only spend a second timeout here.
-		if down || e.EventTime.IsZero() || (e.EventID == "" && e.ProcessStartNS == "") {
-			s.writeFailed(entry.agentID)
-			continue
-		}
-		var updated int64
-		var updateErr error
-		if e.EventID != "" {
-			// An event dated far ahead of this server was stored under its receive time.
-			from := e.EventTime
-			if now := time.Now(); from.After(now) {
-				from = now.Add(-time.Hour)
-			}
-			tag, err := s.pool.Exec(ctx, `UPDATE host_security_events SET signal_outcome=$1,signal_error=$2,activity_outcome=$3 WHERE agent_id=$4 AND event_id=$5 AND event_time BETWEEN $6 AND $7`, traceOutcome(e.SignalOutcome), e.SignalError, traceOutcome(e.ActivityOutcome), entry.agentID, e.EventID, from, e.EventTime)
-			updated, updateErr = tag.RowsAffected(), err
-		} else {
-			tag, err := s.pool.Exec(ctx, `UPDATE host_security_events SET signal_outcome=$1,signal_error=$2,activity_outcome=$3 WHERE agent_id=$4 AND event_time=$5 AND pid=$6 AND tid=$7 AND event_type=$8 AND process_start_ns=$9 AND event_id=''`, traceOutcome(e.SignalOutcome), e.SignalError, traceOutcome(e.ActivityOutcome), entry.agentID, e.EventTime, e.PID, e.TID, e.EventType, e.ProcessStartNS)
-			updated, updateErr = tag.RowsAffected(), err
-		}
-		if updateErr != nil || updated == 0 {
-			s.writeFailed(entry.agentID)
-		}
-	}
-
+	s.queueOutcomes(batch, down)
 }
 
 func (s *HostEventStore) runEnforcementWriter() {
@@ -674,6 +684,9 @@ func (s *HostEventStore) runEnforcementWriter() {
 	flush := func() {
 		if len(batch) == 0 {
 			return
+		}
+		for _, entry := range batch {
+			s.enfShare.release(entry.agentID)
 		}
 		s.enfFlush(batch)
 		batch = batch[:0]
@@ -757,7 +770,7 @@ func (s *HostEventStore) flushEnforcementBatch(batch []enfWriteEntry) {
 func (s *HostEventStore) copyRows(table string, columns []string, rows [][]any) (down bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	failed, err := copyIsolated(rows, func(part [][]any) error {
+	failed, err := writeIsolated(rows, func(part [][]any) error {
 		_, err := s.pool.CopyFrom(ctx, pgx.Identifier{table}, columns, pgx.CopyFromRows(part))
 		return err
 	})
@@ -770,14 +783,15 @@ func (s *HostEventStore) copyRows(table string, columns []string, rows [][]any) 
 	return databaseDown(err)
 }
 
-// copyIsolated copies rows (agent id first) in one COPY. When PostgreSQL refuses a value in it, each
-// agent's rows are copied on their own, so a refused row costs only its agent's rows of this batch, in
-// at most 1 + agents copies. It returns the agent id of each row not stored and the first error.
-func copyIsolated(rows [][]any, copyPart func([][]any) error) (failed []string, err error) {
+// writeIsolated writes rows (agent id first) in one statement. When PostgreSQL refuses a value in it,
+// each agent's rows are written on their own, so a refused row costs only its agent's rows of this
+// batch, in at most 1 + agents statements. It returns the agent id of each row not stored and the
+// first error.
+func writeIsolated(rows [][]any, write func([][]any) error) (failed []string, err error) {
 	if len(rows) == 0 {
 		return nil, nil
 	}
-	if err = copyPart(rows); err == nil {
+	if err = write(rows); err == nil {
 		return nil, nil
 	}
 	if !valueRefused(err) {
@@ -796,7 +810,7 @@ func copyIsolated(rows [][]any, copyPart func([][]any) error) (failed []string, 
 		parts[id] = append(parts[id], row)
 	}
 	for _, id := range agents {
-		if copyPart(parts[id]) != nil {
+		if write(parts[id]) != nil {
 			for range parts[id] {
 				failed = append(failed, id)
 			}
@@ -854,6 +868,8 @@ func (s *HostEventStore) flushFWAccumulator(agentID string, acc *fwWindowAcc, no
 	snapDrop := acc.dropCount
 	snapAllow := acc.allowCount
 	snapIPs := acc.srcIPs
+	more := acc.more
+	acc.more = fwIPAccEntry{}
 	acc.dropCount = 0
 	acc.allowCount = 0
 	acc.srcIPs = make(map[string]*fwIPAccEntry)
@@ -861,7 +877,7 @@ func (s *HostEventStore) flushFWAccumulator(agentID string, acc *fwWindowAcc, no
 	acc.mu.Unlock()
 
 	var rBlocklist, rSynFlood, rRateLimit, rGeoBlock, rPortScan, rPortPolicy, rEgress, rOther int64
-	for _, e := range snapIPs {
+	for _, e := range append(slices.Collect(maps.Values(snapIPs)), &more) {
 		rBlocklist += int64(e.blocklist)
 		rSynFlood += int64(e.synFlood)
 		rRateLimit += int64(e.rateLimit)

@@ -61,7 +61,8 @@ func TestDBOutcomeOfAnEventDatedAhead(t *testing.T) {
 	stored := TraceEventRow{EventTime: time.Now(), EventID: "ahead-1", SeverityName: "critical"}
 	update := stored
 	update.EventTime, update.OutcomeUpdate, update.SignalOutcome = time.Now().Add(48*time.Hour), true, "accepted"
-	store.flushSecurityBatch([]secWriteEntry{{agent, stored}, {agent, update}})
+	store.flushSecurityBatch([]secWriteEntry{{agentID: agent, e: stored}, {agentID: agent, e: update}})
+	store.Close() // the outcome writer finishes its queue
 
 	var outcome string
 	if err := pool.QueryRow(context.Background(), `SELECT signal_outcome FROM host_security_events WHERE agent_id=$1`, agent).Scan(&outcome); err != nil || outcome != "accepted" {

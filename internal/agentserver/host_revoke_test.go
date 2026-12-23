@@ -2,6 +2,8 @@ package agentserver
 
 import (
 	"context"
+	"fmt"
+	"net"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -9,6 +11,7 @@ import (
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 	agentv1 "github.com/wafio/wafio-cp-backend/shared/agentpb"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 )
 
@@ -148,5 +151,67 @@ func TestDisconnectHostMatchesAgentIDs(t *testing.T) {
 	var nilServer *Server
 	if nilServer.DisconnectHost("proj-1", "host-1", nil) != 0 {
 		t.Fatal("nil server")
+	}
+}
+
+// A key holds and opens a bounded number of streams, and idle keys are forgotten.
+func TestStreamsAreBounded(t *testing.T) {
+	s := &Server{}
+	now := time.Now()
+	for i := range 3 {
+		if _, ok := s.admit("busy", "", 10, 3, now); !ok {
+			t.Fatalf("connect %d refused", i)
+		}
+	}
+	if _, ok := s.admit("busy", "", 10, 3, now.Add(30*time.Second)); ok {
+		t.Fatal("connects are not bounded")
+	}
+	_, other := s.admit("other", "", 10, 3, now)
+	if _, later := s.admit("busy", "", 10, 3, now.Add(time.Minute)); !other || !later {
+		t.Fatal("another key or a later minute refused")
+	}
+
+	var leave func()
+	for range 2 {
+		leave, _ = s.admit("held", "", 2, 100, now)
+	}
+	if _, ok := s.admit("held", "", 2, 100, now); ok {
+		t.Fatal("open streams are not bounded")
+	}
+	leave()
+	if _, ok := s.admit("held", "", 2, 100, now); !ok {
+		t.Fatal("a stream that ended still counts")
+	}
+
+	for i := range 5000 {
+		at := now.Add(time.Duration(i/1000) * 2 * time.Minute)
+		if leave, ok := s.admit(fmt.Sprint(i), "", 1, 1, at); ok {
+			leave()
+		}
+	}
+	if n := len(s.connects); n > 3000 {
+		t.Fatalf("%d keys kept", n)
+	}
+}
+
+// Agents sharing a credential are told apart by host, name and address.
+func TestAgentStreamKey(t *testing.T) {
+	from := func(ip string) context.Context {
+		return peer.NewContext(context.Background(), &peer.Peer{Addr: &net.TCPAddr{IP: net.ParseIP(ip), Port: 1}})
+	}
+	hello := func(host, name string) *agentv1.Hello { return &agentv1.Hello{Hostname: host, AgentName: name} }
+	a := agentStreamKey(from("10.0.0.1"), "c", hello("web", "waf"))
+	if a != agentStreamKey(from("10.0.0.1"), "c", hello("web", "waf")) {
+		t.Fatal("one agent has two keys")
+	}
+	for _, b := range []string{
+		agentStreamKey(from("10.0.0.2"), "c", hello("web", "waf")),
+		agentStreamKey(from("10.0.0.1"), "c", hello("db", "waf")),
+		agentStreamKey(from("10.0.0.1"), "c", hello("web", "host")),
+		agentStreamKey(from("10.0.0.1"), "d", hello("web", "waf")),
+	} {
+		if a == b {
+			t.Fatal("two agents share a key")
+		}
 	}
 }

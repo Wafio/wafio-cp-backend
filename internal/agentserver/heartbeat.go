@@ -25,6 +25,16 @@ type heartbeatWrites struct {
 
 type heartbeatWrite func(hostInfo []byte, health *agentv1.Heartbeat)
 
+// Touches runs last_seen writes apart from their callers, at most once per heartbeatMinInterval and
+// key: one that arrives while another waits replaces it, so a flood costs one goroutine and one write
+// per key and nothing is lost. The zero value is ready to use.
+type Touches struct{ q heartbeatWrites }
+
+// Note never waits for write.
+func (t *Touches) Note(key string, write func()) {
+	t.q.note(key, heartbeatMinInterval, nil, nil, func([]byte, *agentv1.Heartbeat) { write() })
+}
+
 type pendingHeartbeat struct {
 	// Kept apart: a Ping reply carries no HostInfo and must not erase the one still waiting.
 	hostInfo []byte

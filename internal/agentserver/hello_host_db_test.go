@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 	"github.com/wafio/wafio-cp-backend/internal/testutil/dbfixture"
@@ -84,5 +85,34 @@ func TestDBHelloRefusesAgentsOfRevokedHost(t *testing.T) {
 	}
 	if _, _, hid, err := s.validateHello(ctx, project, helloMsg("edge-1-fresh", "waf", "", "edge-1")); err != nil || hid != rebuilt.ID {
 		t.Fatalf("agent of the rebuilt host: host %q err %v, want admitted and linked to %s", hid, err, rebuilt.ID)
+	}
+}
+
+// A name without an agent row is asked of the database once in a while, not on every decision.
+func TestDBUnknownAgentNameIsRemembered(t *testing.T) {
+	dsn := os.Getenv("TEST_DB_URL")
+	if dsn == "" {
+		t.Skip("TEST_DB_URL not set")
+	}
+	ctx := context.Background()
+	repo, err := repository.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(repo.Close)
+	project, user := dbfixture.SeedProject(t, repo.DB)
+	s := NewServer(repo, nil, NewDecisionBroker())
+	if id := s.resolveAgentID(project, "late"); id != "" {
+		t.Fatalf("unknown name resolved to %q", id)
+	}
+	if _, err := repo.DB.Exec(ctx, `INSERT INTO agents(user_id,project_id,name,kind) VALUES($1,$2,'late','waf')`, user, project); err != nil {
+		t.Fatal(err)
+	}
+	if id := s.resolveAgentID(project, "late"); id != "" {
+		t.Fatalf("asked again at once: %q", id)
+	}
+	s.agentIDMissed[project+"|late"] = time.Now() // the time has passed
+	if id := s.resolveAgentID(project, "late"); id == "" {
+		t.Fatal("a registered agent stays unknown")
 	}
 }
