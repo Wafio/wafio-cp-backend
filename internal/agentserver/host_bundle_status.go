@@ -101,12 +101,12 @@ func (h *streamHandle) sendHostBundle(kind string, msg *agentv1.ServerMessage) e
 	return nil
 }
 
-// sentBundle reports whether this stream was sent a tracked bundle of kind.
-func (h *streamHandle) sentBundle(kind string) bool {
+// tracePoliciesAppliedAfter says whether the stream acked a trace policy set newer than gen.
+func (h *streamHandle) tracePoliciesAppliedAfter(gen int64) bool {
 	h.bundleMu.Lock()
 	defer h.bundleMu.Unlock()
-	_, ok := h.bundleStates[kind]
-	return ok
+	state := h.bundleStates["trace_policies"]
+	return state.Status == "applied" && state.AppliedGeneration > gen
 }
 
 // noTracing is what a host agent answers to trace policies when its tracing is off.
@@ -121,9 +121,12 @@ func (h *streamHandle) recordHostBundleAck(ack *agentv1.CommandAck) {
 		}
 		// A host without tracing refuses the set each connect sends it too. Nobody asked for
 		// anything then, so it is not shown as a failed delivery.
-		if kind == "trace_policies" && !ack.GetOk() && ack.GetError() == noTracing && !h.traceChanged.Load() {
-			delete(h.bundleStates, kind)
-			continue
+		if kind == "trace_policies" && !ack.GetOk() && ack.GetError() == noTracing {
+			h.untraced.Store(true)
+			if !h.traceChanged.Load() {
+				delete(h.bundleStates, kind)
+				continue
+			}
 		}
 		state.Status = "failed"
 		state.Code = ""

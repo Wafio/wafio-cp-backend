@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -88,6 +89,17 @@ func waitHolds(t *testing.T, h *policyHost, want string) {
 	}
 }
 
+// quiet fails if the host is still being sent snapshots. Call it with a short restore delay.
+func (h *policyHost) quiet(t *testing.T) {
+	t.Helper()
+	time.Sleep(300 * time.Millisecond)
+	_, before := h.state()
+	time.Sleep(500 * time.Millisecond)
+	if _, after := h.state(); after != before {
+		t.Errorf("sent %d more snapshots, want none", after-before)
+	}
+}
+
 // A host agent is sent its current trace policy set on every connect: one that only lost its
 // stream still holds the set of before.
 func TestDBTracePoliciesSentOnEveryConnect(t *testing.T) {
@@ -127,8 +139,21 @@ func TestDBTracePoliciesSentOnEveryConnect(t *testing.T) {
 		}
 	}
 
+	// Restored after the server below has stopped.
+	retryDelay := tracePushRetryDelay
+	tracePushRetryDelay = time.Millisecond
+	t.Cleanup(func() { tracePushRetryDelay = retryDelay })
 	env := newE2EEnv(t)
 	env.s.Repo.EBPF = repo.EBPF
+	env.s.traceRestoreDelay = 50 * time.Millisecond
+	var unreadable, reads atomic.Int32
+	env.s.tracePush.pushFn = func(agentID, projectID string) bool {
+		reads.Add(1)
+		if unreadable.Add(-1) >= 0 {
+			return false
+		}
+		return env.s.pushTracePoliciesOnce(agentID, projectID)
+	}
 	env.creds.byFP[env.pki.clientFP].ProjectID = project
 	env.s.helloValidator = func(context.Context, string, *agentv1.Hello) (string, string, string, error) {
 		return "host", agentID, "", nil
@@ -151,6 +176,7 @@ func TestDBTracePoliciesSentOnEveryConnect(t *testing.T) {
 	agent := &policyHost{}
 	cancel := agent.connect(t, client)
 	waitHolds(t, agent, "a:alert b:alert c:alert")
+	agent.quiet(t)
 
 	// Edited, deleted and added while offline: the count stays three.
 	offline(cancel)
@@ -165,23 +191,27 @@ func TestDBTracePoliciesSentOnEveryConnect(t *testing.T) {
 	cancel = agent.connect(t, client)
 	waitHolds(t, agent, "a:monitor c:alert d:alert")
 
+	// The empty set is sent again too until the host has it: the deleted policies act until then.
 	offline(cancel)
 	remove("a", "c", "d")
+	agent.mu.Lock()
+	agent.refuse, agent.reason = 1, "busy"
+	agent.mu.Unlock()
 	cancel = agent.connect(t, client)
 	waitHolds(t, agent, "")
-	// Nothing to confirm: a connect with no policies adds no delivery state.
-	if state, ok := tracked(); ok {
-		t.Errorf("empty set tracked on a new stream: %+v", state)
-	}
+	waitUntil(t, "empty set applied", func() bool { state, ok := tracked(); return ok && state.Status == "applied" })
 
-	// A host whose tracing did not start refuses the empty set too: nothing to report there.
+	// A host whose tracing did not start refuses the empty set: nothing to report there, and
+	// nothing to send again.
 	offline(cancel)
 	untraced := &policyHost{refuse: 100, reason: noTracing}
 	cancel = untraced.connect(t, client)
-	waitUntil(t, "empty snapshot", func() bool { _, n := untraced.state(); return n > 0 })
-	if state, ok := tracked(); ok {
-		t.Errorf("empty set tracked on a new stream: %+v", state)
-	}
+	waitUntil(t, "nothing shown", func() bool {
+		_, n := untraced.state()
+		_, ok := tracked()
+		return n > 0 && !ok
+	})
+	untraced.quiet(t)
 
 	// Nor is the refusal of a set that has policies, as long as nobody changed them. A change the
 	// host refuses is a failed one.
@@ -216,6 +246,29 @@ func TestDBTracePoliciesSentOnEveryConnect(t *testing.T) {
 	create("f")
 	env.s.PushTracePoliciesViaGRPC(agentID, project)
 	waitHolds(t, newer, "e:alert f:alert")
+	// Also when the rows cannot be read for longer than one push retries.
+	unreadable.Store(20)
 	closeNewer()
 	waitHolds(t, agent, "e:alert f:alert")
+
+	offline(cancel)
+	create("g")
+	unreadable.Store(20)
+	cancel = agent.connect(t, client)
+	waitHolds(t, agent, "e:alert f:alert g:alert")
+	agent.quiet(t)
+
+	// Nothing is read for a host that is gone.
+	offline(cancel)
+	unreadable.Store(1 << 20)
+	reads.Store(0)
+	cancel = agent.connect(t, client)
+	waitUntil(t, "a second round of reads", func() bool { return reads.Load() > int32(1+tracePushRetries) })
+	offline(cancel)
+	time.Sleep(200 * time.Millisecond)
+	before := reads.Load()
+	time.Sleep(time.Second)
+	if after := reads.Load(); after != before {
+		t.Errorf("read %d more times after the stream closed", after-before)
+	}
 }

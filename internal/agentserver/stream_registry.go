@@ -73,6 +73,13 @@ func (s *Server) registerStream(h *streamHandle) {
 	s.streams[key] = h
 }
 
+// pushTarget says whether what is pushed to h's agent still goes to h.
+func (s *Server) pushTarget(h *streamHandle) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.streams[h.pushKey()] == h && h.stillOpen()
+}
+
 // unregisterStream takes h out of its agent's streams. An older connection that closes after a
 // newer one registered does not unhook the newer one, and when the newest closes first the one
 // before it is the push target again.
@@ -112,7 +119,7 @@ func (s *Server) resumeStream(h *streamHandle) {
 		defer cancel()
 		s.sendInitialBundle(ctx, h, time.Now().Unix())
 	case isHostAgentKind(h.agentKind) && h.ebpfAgentID != "" && s.Repo != nil:
-		go s.restoreTracePolicies(h.ebpfAgentID, h.projectID)
+		go s.restoreTracePolicies(h)
 		s.restoreEBPFState(h.ebpfAgentID, h.projectID)
 	}
 }

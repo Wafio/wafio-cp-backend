@@ -115,7 +115,7 @@ func (s *Server) Stream(stream agentv1.AgentControl_StreamServer) error {
 
 	if isHostAgentKind(id.agentKind) && id.ebpfAgentID != "" {
 		go s.restoreEBPFState(id.ebpfAgentID, projectID)
-		go s.restoreTracePolicies(id.ebpfAgentID, projectID)
+		go s.restoreTracePolicies(handle)
 	}
 
 	// Touch agents.last_seen (and hosts.last_seen when bound to a host) on
@@ -304,21 +304,31 @@ func (s *Server) restoreEBPFState(ebpfAgentID, projectID string) {
 	log.Printf("[agentserver] ebpf state push unconfirmed after %d attempts agent=%s", maxAttempts, ebpfAgentID)
 }
 
+const defaultTraceRestoreDelay, traceRestoreMaxDelay = 3 * time.Second, time.Minute
+
 // restoreTracePolicies sends a host agent that connected its trace policy set, the empty
 // one too: an agent that only lost its stream holds the set of before, and policies may have
-// been changed or deleted since. Retried like the desired state until the agent acks it.
-func (s *Server) restoreTracePolicies(agentID, projectID string) {
+// been changed or deleted since. Nothing else sends it to an agent that stays connected, so it
+// is tried, ever less often, for as long as this stream takes the pushes.
+func (s *Server) restoreTracePolicies(h *streamHandle) {
 	defer recoverPanic("restore-trace-policies")
-	for range 10 {
-		s.scheduleTracePush(agentID, projectID)
-		time.Sleep(3 * time.Second)
-		// Untracked: nothing to confirm, or the push is still queued behind another.
-		state, tracked := s.AgentBundleStatus(agentID, projectID)["trace_policies"]
-		if !tracked || state.Status == "applied" && state.AppliedGeneration >= state.DesiredGeneration {
+	wait := s.traceRestoreDelay
+	if wait <= 0 {
+		wait = defaultTraceRestoreDelay
+	}
+	// A takeover finds the state of the stream's earlier turn: only a later apply counts.
+	since := s.nextTracePushGeneration()
+	for attempt := 1; ; attempt++ {
+		s.scheduleTracePush(h.ebpfAgentID, h.projectID)
+		time.Sleep(wait)
+		if !s.pushTarget(h) || h.untraced.Load() || h.tracePoliciesAppliedAfter(since) {
 			return
 		}
+		if attempt == 5 {
+			log.Printf("[agentserver] trace policies not confirmed by agent=%s, still trying", h.agentName)
+		}
+		wait = min(2*wait, traceRestoreMaxDelay)
 	}
-	log.Printf("[agentserver] trace policies not confirmed by agent=%s", agentID)
 }
 
 // streamSession is the receive side of one connected agent.

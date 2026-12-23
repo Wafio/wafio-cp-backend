@@ -82,13 +82,7 @@ func (s *Server) pushTracePoliciesOnce(agentID, projectID string) (loaded bool) 
 		if standard != nil && !slices.Contains(h.features, hostpolicy.EnforcementCoverageFeature) {
 			m = standard
 		}
-		send := h.sendHostBundle
-		// An empty set on a stream that was never sent one is not tracked: a host whose
-		// tracing did not start refuses it, and nothing is left unenforced there.
-		if len(rows) == 0 && !h.sentBundle("trace_policies") {
-			send = func(_ string, m *agentv1.ServerMessage) error { return h.send(m) }
-		}
-		if err := send("trace_policies", m); err != nil {
+		if err := h.sendHostBundle("trace_policies", m); err != nil {
 			return err
 		}
 		log.Printf("[agentserver] pushed %d trace policies to agent=%s", len(rows), h.agentName)

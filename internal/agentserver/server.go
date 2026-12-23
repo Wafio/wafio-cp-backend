@@ -161,6 +161,9 @@ type Server struct {
 	// heartbeatMinInterval.
 	heartbeats        heartbeatWrites
 	heartbeatInterval time.Duration
+	// traceRestoreDelay is the first wait for a connected host to confirm its trace policies; 0
+	// means defaultTraceRestoreDelay. Tests only.
+	traceRestoreDelay time.Duration
 	// credLookup and helloValidator replace the database lookups (tests
 	// only); nil means Repo.AgentGRPC and validateHello.
 	credLookup     func(ctx context.Context, fp string) (*repository.MTLSCredential, error)
@@ -211,6 +214,9 @@ type streamHandle struct {
 	// traceChanged is set by a change of trace policies while the stream was up; what it is sent
 	// before that is only what every connect sends.
 	traceChanged atomic.Bool
+	// untraced is set once the host answered that it has no tracing, which it starts only when it
+	// starts itself.
+	untraced     atomic.Bool
 	projectID    string
 	credentialID string
 	agentName    string
