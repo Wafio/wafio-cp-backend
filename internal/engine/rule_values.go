@@ -87,9 +87,21 @@ func (ctx *WAFRuleContext) Coverage() []string {
 	return flags
 }
 
-// budgetSpent reports that something went untested for lack of a budget.
-func (ctx *WAFRuleContext) budgetSpent() bool {
-	return ctx.RegexBudget.Exhausted() || ctx.Work != nil && (ctx.Work.values.spent || ctx.Work.transforms.spent)
+// bodyBudgetSpent reports that conds read the body after something of it went untested for lack of a
+// budget: an exemption on them proves nothing then.
+func (ctx *WAFRuleContext) bodyBudgetSpent(conds []RuleCondition) bool {
+	spent := ctx.RegexBudget.bodySpent() || ctx.Work != nil && (ctx.Work.values.spent || ctx.Work.transforms.spent)
+	return spent && slices.ContainsFunc(conds, namesBody)
+}
+
+// namesBody reports whether c reads something of the request body.
+func namesBody(c RuleCondition) bool {
+	base, _ := splitField(c.Field)
+	switch strings.TrimSpace(base) {
+	case "body", "body_size", "body_truncated", "files_count", "json", "form", "multipart", "param":
+		return true
+	}
+	return false
 }
 
 // Fresh is ctx with nothing spent of its budgets.

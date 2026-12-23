@@ -304,8 +304,14 @@ func NewRegexBudget() *RegexBudget {
 
 // Exhausted reports that a regex condition was left unevaluated.
 func (b *RegexBudget) Exhausted() bool {
-	return b != nil && (b.text.spent || b.json.spent || b.longer.spent)
+	return b.textSpent() || b.bodySpent()
 }
+
+// textSpent reports that a regex on text of the request went without it.
+func (b *RegexBudget) textSpent() bool { return b != nil && b.text.spent }
+
+// bodySpent reports that a regex on text of a JSON body went without it.
+func (b *RegexBudget) bodySpent() bool { return b != nil && (b.json.spent || b.longer.spent) }
 
 // charge takes the worst-case cost of matching a program of insts
 // instructions against n input bytes, or reports that it does not fit.
