@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"sync"
 	"time"
 
@@ -97,10 +98,27 @@ func (s *Server) Stream(stream agentv1.AgentControl_StreamServer) error {
 	touchLive := func() {
 		s.touchStreamLiveness(projectID, id.ebpfAgentID, hello.GetAgentName(), id.hostID)
 	}
-	touchLive()
-	rx.onStall = touchLive
+	// Heartbeats and liveness are written once per interval for one agent, however many streams.
+	agent := id.ebpfAgentID
+	if agent == "" {
+		agent = projectID + "\x00" + strings.TrimSpace(hello.GetAgentName())
+	}
+	every := s.heartbeatInterval
+	if every <= 0 {
+		every = heartbeatMinInterval
+	}
+	// A key of its own, so that the touch on connect does not delay the first heartbeat.
+	touch := func() {
+		s.heartbeats.note("touch\x00"+agent, every, nil, nil, func([]byte, *agentv1.Heartbeat) {
+			if !live.isRevoked() && !live.hostRevokedNow() {
+				touchLive()
+			}
+		})
+	}
+	touch()
+	rx.onStall = touch
 
-	sess := &streamSession{s: s, ctx: ctx, rx: rx, h: handle, touchLive: touchLive}
+	sess := &streamSession{s: s, ctx: ctx, rx: rx, h: handle, live: live, touchLive: touchLive, agentKey: agent, beatEvery: every}
 	return sess.receive()
 }
 
@@ -265,9 +283,13 @@ type streamSession struct {
 	rx        *streamReceiver
 	h         *streamHandle
 	touchLive func()
+	live      *liveStream
+	agentKey  string        // one per agent, whatever its streams
+	beatEvery time.Duration // shortest time between two writes of agentKey
 
-	lastBundleSource string
+	lastBundleSource string // used by the agent's heartbeat writer only
 	badPayloadLogged bool
+	hostInfoIgnored  bool // logged once per stream
 }
 
 // receive handles the messages of the agent. It stops on EOF, context cancellation or revocation.
@@ -279,7 +301,7 @@ func (ss *streamSession) receive() error {
 			return ss.recvError(err)
 		}
 		if hb := msg.GetHeartbeat(); hb != nil {
-			ss.onHeartbeat(hb)
+			ss.noteHeartbeat(hb)
 			continue
 		}
 		if dec := msg.GetDecision(); dec != nil {
@@ -322,35 +344,6 @@ func (ss *streamSession) recvError(err error) error {
 	}
 	log.Printf("[agentserver] recv error project=%s: %v", h.projectID, err)
 	return err
-}
-
-func (ss *streamSession) onHeartbeat(hb *agentv1.Heartbeat) {
-	h := ss.h
-	// Heartbeats keep agents.last_seen (and hosts.last_seen) fresh
-	// so the dashboard online indicator stays green.
-	ss.touchLive()
-	// When the agent includes a HostInfo snapshot, persist it so
-	// the dashboard's Host Info tab stays current.
-	if len(hb.GetHostInfoJson()) > 0 {
-		ss.s.storeAgentHostInfo(h.projectID, h.agentName, h.agentKind, hb.GetHostInfoJson())
-	}
-	// WAF agents report inspection-health counters (panics, partial
-	// coverage, parse budget) for the WAF Agents page.
-	if h.ebpfAgentID != "" {
-		return
-	}
-	if _, ok := wafHealthFromHeartbeat(hb); ok {
-		go ss.s.storeWAFHealth(h.projectID, h.agentName, hb)
-	}
-	// Bundle provenance is stored with the health counters
-	// (migration 000099) and logged when it changes. Only the
-	// sanitized value is logged: the raw field is agent-sent text
-	// of any length and content.
-	if src := bundleSource(hb.BundleSource); src != nil && *src != ss.lastBundleSource {
-		ss.lastBundleSource = *src
-		log.Printf("[agentserver] agent bundle source=%q generation=%d project=%s name=%q",
-			ss.lastBundleSource, hb.GetBundleGeneration(), h.projectID, h.agentName)
-	}
 }
 
 func (ss *streamSession) onDecision(dec *agentv1.WAFDecisionEvent) {

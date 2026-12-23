@@ -95,6 +95,19 @@ func bandwidthRows(entries []bwPayload) []domain.EBPFBandwidthRow {
 	return rows
 }
 
+// maxEventAhead is how far ahead of this server an event time may lie. Each day of event time is its
+// own chunk, so an agent's clock does not get to pick the day.
+const maxEventAhead = 24 * time.Hour
+
+// storedTime is the event time a row is stored under: the receive time when the agent's did not
+// parse (the zero time) or lies more than maxEventAhead ahead, so a wrong clock keeps its events.
+func storedTime(event, received time.Time) time.Time {
+	if event.IsZero() || event.Sub(received) > maxEventAhead {
+		return received
+	}
+	return event
+}
+
 // appendTraceRow adds the stored form of t, with its time ts, to rows.
 func appendTraceRow(rows []domain.TraceEventRow, t *TraceEventPayload, ts time.Time) []domain.TraceEventRow {
 	return append(rows, domain.TraceEventRow{
@@ -150,6 +163,7 @@ func enforcementRows(entries []enforcementPayload) ([]domain.EnforcementLogRow, 
 	for i := range entries {
 		e := &entries[i]
 		ts, _ := time.Parse(time.RFC3339Nano, e.Timestamp)
+		ts = storedTime(ts, time.Now())
 		evtData, _ := gojson.Marshal(e.Event)
 		mode := e.Mode
 		if mode == "" {
@@ -245,6 +259,9 @@ func classifyTraceBatch(p *HostTelemetryPayload, agentID, projectID string, eval
 			continue // drop info/low file/network noise
 		}
 		ts, _ := time.Parse(time.RFC3339Nano, t.Timestamp)
+		if !t.OutcomeUpdate {
+			ts = storedTime(ts, time.Now()) // an update keeps the agent's time: it finds the stored row
+		}
 		b.rows = appendTraceRow(b.rows, t, ts)
 		b.ruleIDs = append(b.ruleIDs, matched)
 		if t.Severity >= 3 && !t.OutcomeUpdate { // only initial event creates incident

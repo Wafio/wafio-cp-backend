@@ -129,8 +129,9 @@ func (r *EBPFRepo) UpdateAgentWAFHealth(ctx context.Context, projectID, agentID 
 
 // UpdateAgentFeatures stores what the WAF agent reported in Hello: whether it can run script rules
 // (engine.AgentScriptRules), whether it supports maintenance mode (engine.AgentMaintenanceMode) and
-// whether it serves TLS certificates (engine.AgentTLSCertificates); nil = unknown. Written on every
-// connect, so an agent replaced by an older build goes back to unknown or false.
+// whether it serves TLS certificates (engine.AgentTLSCertificates); nil = unknown. Called on every
+// connect, so an agent replaced by an older build goes back to unknown or false. An unchanged row is
+// not written: many connects of one agent would queue on its row lock and hold the pool.
 //
 // hostBound says that the stream's credential is bound to a host. When a credential is bound to the
 // agent row (to its host, kind waf and name), only such a stream writes the TLS flag: a project-wide
@@ -143,13 +144,14 @@ func (r *EBPFRepo) UpdateAgentFeatures(ctx context.Context, projectID, agentID s
 	if r == nil || r.pool == nil {
 		return nil
 	}
-	_, err := r.pool.Exec(ctx,
-		`UPDATE agents SET script_rules = $3, maintenance_mode = $4,
-		        tls_certificates = CASE WHEN $6::boolean OR NOT EXISTS (
+	const tlsFlag = `CASE WHEN $6::boolean OR NOT EXISTS (
 		            SELECT 1 FROM mtls_credentials c WHERE c.project_id = agents.project_id AND c.host_id IS NOT NULL
 		               AND c.host_id = agents.host_id AND c.agent_kind = 'waf' AND c.agent_name = agents.name
-		        ) THEN $5::boolean ELSE tls_certificates END
-		 WHERE deleted_at IS NULL AND id = $1 AND project_id = $2`,
+		        ) THEN $5::boolean ELSE tls_certificates END`
+	_, err := r.pool.Exec(ctx,
+		`UPDATE agents SET script_rules = $3, maintenance_mode = $4, tls_certificates = `+tlsFlag+`
+		 WHERE deleted_at IS NULL AND id = $1 AND project_id = $2
+		   AND (script_rules, maintenance_mode, tls_certificates) IS DISTINCT FROM ($3::boolean, $4::boolean, `+tlsFlag+`)`,
 		agentID, projectID, scriptRules, maintenance, tlsCertificates, hostBound)
 	return err
 }

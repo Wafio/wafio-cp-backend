@@ -27,6 +27,9 @@ type RetentionTable struct {
 	MinDays int
 }
 
+// RetentionSettingsKey is the system_settings row holding the saved retention, {"tables":{name:days}}.
+const RetentionSettingsKey = "data_retention"
+
 // RetentionMaxDays is the longest retention an administrator can set.
 const RetentionMaxDays = 3650
 

@@ -1,6 +1,10 @@
 package repository
 
 import (
+	"bytes"
+	"encoding/json"
+	"math"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -114,4 +118,98 @@ func sanitizeDecision(d WAFDecision) WAFDecision {
 	d.Categories = sanitizeStoredSlice(d.Categories)
 	d.RequestHeaders = sanitizeStoredMap(d.RequestHeaders)
 	return d
+}
+
+// sanitizeStoredJSON is sanitizeStoredText for a jsonb value, which also refuses \u0000, a lone
+// surrogate written as an escape and a number outside numeric. Text that is not JSON gives nil.
+func sanitizeStoredJSON(raw json.RawMessage) json.RawMessage {
+	if !json.Valid(raw) {
+		return nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if dec.Decode(&v) != nil {
+		return nil
+	}
+	out, err := json.Marshal(sanitizeStoredValue(v))
+	if err != nil {
+		return nil
+	}
+	return out
+}
+
+// storableNumber reports whether jsonb, which holds numbers as numeric, can hold n.
+func storableNumber(n string) bool {
+	mantissa, exponent, scientific := strings.Cut(strings.ToLower(n), "e")
+	if len(mantissa) > 1000 {
+		return false
+	}
+	e, err := strconv.Atoi(exponent)
+	return !scientific || (err == nil && e >= -1000 && e <= 1000)
+}
+
+func sanitizeStoredValue(v any) any {
+	switch x := v.(type) {
+	case string:
+		return sanitizeStoredText(x)
+	case json.Number:
+		if !storableNumber(string(x)) {
+			return string(x) // kept as text
+		}
+	case []any:
+		for i := range x {
+			x[i] = sanitizeStoredValue(x[i])
+		}
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, e := range x {
+			out[sanitizeStoredText(k)] = sanitizeStoredValue(e)
+		}
+		return out
+	}
+	return v
+}
+
+// maxIndexedTextLen caps agent text that a btree index holds: an index row over about 2.7 kB is
+// refused. Real values are far shorter.
+const maxIndexedTextLen = 256
+
+// int4 holds n to the range of an integer column. It saturates, so that a large uid never reads as 0.
+func int4(n int) int { return min(max(n, math.MinInt32), math.MaxInt32) }
+
+// sanitizeTraceEvent returns e with every value storable in host_security_events.
+func sanitizeTraceEvent(e TraceEventRow) TraceEventRow {
+	for _, s := range []*string{
+		&e.EventID, &e.EventName, &e.Category, &e.SeverityName, &e.Comm, &e.Filename, &e.Args,
+		&e.Addr, &e.Description, &e.ActionName, &e.SignalOutcome, &e.ActivityOutcome,
+		&e.ProcessStartNS, &e.ParentComm, &e.GrandparentComm, &e.ContainerID,
+		&e.ContainerImage, &e.ContainerName, &e.K8sPod, &e.K8sNamespace,
+	} {
+		*s = sanitizeStoredText(*s)
+	}
+	e.Category = capStoredText(e.Category, maxIndexedTextLen)
+	e.EventID = capStoredText(e.EventID, maxIndexedTextLen)
+	for _, n := range []*int{
+		&e.PID, &e.TID, &e.PPID, &e.UID, &e.GID, &e.EventType, &e.Severity, &e.RetVal,
+		&e.Port, &e.AddrFamily, &e.Action, &e.PolicyID,
+	} {
+		*n = int4(*n)
+	}
+	return e
+}
+
+// sanitizeEnforcement returns e with every value storable in host_enforcement_events.
+func sanitizeEnforcement(e EnforcementLogRow) EnforcementLogRow {
+	for _, s := range []*string{
+		&e.PolicyName, &e.Action, &e.Mode, &e.FailureReason, &e.MITRETechniqueID,
+		&e.MITRETechniqueName, &e.MITRETactic, &e.Severity,
+	} {
+		*s = sanitizeStoredText(*s)
+	}
+	e.Action = capStoredText(e.Action, maxIndexedTextLen)
+	e.PolicyID = int4(e.PolicyID)
+	e.EventData = sanitizeStoredJSON(e.EventData)
+	e.Tags = sanitizeStoredJSON(e.Tags)
+	return e
 }

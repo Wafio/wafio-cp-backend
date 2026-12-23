@@ -167,14 +167,17 @@ func admitEdgeMove(ctx context.Context, q queryer, projectID, appID, agentID str
 }
 
 // UpdateEdgeFeatures stores what the WAF agent reported in Hello: whether it applies each part of the
-// edge settings and paths with their own backend. Written on every connect, so an agent replaced by an
-// older build goes back to false.
+// edge settings and paths with their own backend. Called on every connect, so an agent replaced by an
+// older build goes back to false. An unchanged row is not written, as in UpdateAgentFeatures.
 func (r *EdgeRepo) UpdateEdgeFeatures(ctx context.Context, projectID, agentID string, redirects, compression, staticFiles, cache, pathUpstreams bool) error {
 	if r == nil || r.pool == nil {
 		return nil
 	}
 	_, err := r.pool.Exec(ctx, `UPDATE agents SET edge_redirects = $3, edge_compression = $4, edge_static_files = $5, edge_cache = $6, path_upstreams = $7
-		WHERE deleted_at IS NULL AND id = $1 AND project_id = $2`, agentID, projectID, redirects, compression, staticFiles, cache, pathUpstreams)
+		WHERE deleted_at IS NULL AND id = $1 AND project_id = $2
+		  AND (edge_redirects, edge_compression, edge_static_files, edge_cache, path_upstreams)
+		      IS DISTINCT FROM ($3::boolean, $4::boolean, $5::boolean, $6::boolean, $7::boolean)`,
+		agentID, projectID, redirects, compression, staticFiles, cache, pathUpstreams)
 	return err
 }
 
