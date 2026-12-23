@@ -180,6 +180,8 @@ type Server struct {
 	listenCache  map[string]listenCacheEntry
 	agentIDMu    sync.RWMutex
 	agentIDCache map[string]string // key: project_id|agent_name
+	// agentIDMissed holds until when a key is known to have no agent row.
+	agentIDMissed map[string]time.Time
 
 	// recvBudget limits the decompressed bytes each owning account's agent
 	// streams hand the control plane, and shares a process-wide total among

@@ -3,10 +3,12 @@ package agentserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"math"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 	"github.com/wafio/wafio-cp-backend/internal/engine"
 	agentv1 "github.com/wafio/wafio-cp-backend/shared/agentpb"
@@ -160,6 +162,13 @@ func looksLikeUUID(s string) bool {
 	return true
 }
 
+// How long a name without an agent row is remembered, and how many such names: every decision of its
+// stream asked the database again.
+const (
+	agentIDMissTTL = time.Second
+	agentIDMissMax = 4096
+)
+
 // resolveAgentID returns the agent_id row for (project_id, agent_name) with
 // a per-process cache. Returns "" if the agent isn't registered yet.
 func (s *Server) resolveAgentID(projectID, agentName string) string {
@@ -169,13 +178,25 @@ func (s *Server) resolveAgentID(projectID, agentName string) string {
 	key := projectID + "|" + agentName
 	s.agentIDMu.RLock()
 	id, ok := s.agentIDCache[key]
+	missed := s.agentIDMissed[key]
 	s.agentIDMu.RUnlock()
 	if ok && id != "" {
 		return id
 	}
+	if time.Now().Before(missed) {
+		return ""
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	resolved, err := s.Repo.EBPF.LookupAgentIDByName(ctx, projectID, agentName)
+	if errors.Is(err, pgx.ErrNoRows) {
+		s.agentIDMu.Lock()
+		if s.agentIDMissed == nil || len(s.agentIDMissed) >= agentIDMissMax {
+			s.agentIDMissed = map[string]time.Time{}
+		}
+		s.agentIDMissed[key] = time.Now().Add(agentIDMissTTL)
+		s.agentIDMu.Unlock()
+	}
 	if err != nil || resolved == "" {
 		return ""
 	}
