@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -246,7 +247,8 @@ func (h *ProjectsHandler) PutConfig(c fiber.Ctx) error {
 	if err := c.Bind().Body(&body); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid body"})
 	}
-	if bad, err := rejectInvalidRulesJSON(c, body.RulesJSON); bad {
+	live := func() ([]byte, error) { return h.liveRules(c.Context(), id, body.ExpectedRevision) }
+	if bad, err := rejectInvalidRulesJSON(c, body.RulesJSON, live); bad {
 		return err
 	}
 	proj, err := h.Repo.Project.GetByID(c.Context(), id)
@@ -282,15 +284,50 @@ func (h *ProjectsHandler) PutConfig(c fiber.Ctx) error {
 	return c.JSON(fiber.Map{"ok": true, "config_revision": revision})
 }
 
+// liveRules returns the rules_json the project runs at the caller's revision. The revision is read
+// first, so a save that lands after it moves the revision and this one is refused.
+func (h *ProjectsHandler) liveRules(ctx context.Context, id string, expected *int64) ([]byte, error) {
+	if expected == nil {
+		return nil, nil // the save is refused without it
+	}
+	revision, err := h.Repo.Project.ConfigRevision(ctx, id)
+	if err == nil && revision != *expected {
+		err = repository.ErrConfigRevisionConflict
+	}
+	if err != nil {
+		return nil, ignoreMissing(err)
+	}
+	return projectRules(ctx, h.Repo, id)
+}
+
+// projectRules returns the stored rules_json of a project, nil where there is none.
+func projectRules(ctx context.Context, repo *repository.Repository, id string) ([]byte, error) {
+	cfg, err := repo.Project.GetConfig(ctx, id)
+	if err != nil {
+		return nil, ignoreMissing(err)
+	}
+	return cfg.RulesJSON, nil
+}
+
+// ignoreMissing drops the error of a record that is not there: the handler answers that itself.
+func ignoreMissing(err error) error {
+	if isNotFoundOrInvalidID(err) {
+		return nil
+	}
+	return err
+}
+
 // rejectInvalidRulesJSON answers 400 when a WAF config save (project or app)
-// carries no valid rules_json object, and reports whether it did. It runs
-// before any repository access. An absent rules_json used to be stored as
-// `{}`, which switched every category and nine semantic engines off; a save
-// must now send the whole config. Absent or null →
+// carries no valid rules_json object, and reports whether it did. It reads the
+// repository only through live, which returns the stored rules_json and runs
+// only for a document with a value the newer limits apply to: a value stored
+// already passes them (engine.StoredValues). An absent rules_json used to be
+// stored as `{}`, which switched every category and nine semantic engines off;
+// a save must now send the whole config. Absent or null →
 // RULES_JSON_REQUIRED; not an object, or rejected by the save-time validator
 // (engine.ValidateRulesJSONForSave, stricter than what an agent accepts from
 // a stored config) → INVALID_RULES.
-func rejectInvalidRulesJSON(c fiber.Ctx, raw json.RawMessage) (bool, error) {
+func rejectInvalidRulesJSON(c fiber.Ctx, raw json.RawMessage, live func() ([]byte, error)) (bool, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return true, c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "rules_json is required", "code": "RULES_JSON_REQUIRED"})
@@ -298,7 +335,20 @@ func rejectInvalidRulesJSON(c fiber.Ctx, raw json.RawMessage) (bool, error) {
 	if trimmed[0] != '{' {
 		return true, c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "rules_json must be a JSON object", "code": "INVALID_RULES"})
 	}
-	if err := engine.ValidateRulesJSONForSave(trimmed); err != nil {
+	var loadErr error
+	stored := engine.NewStoredConfig(func() (rules []byte) {
+		rules, loadErr = live()
+		return rules
+	})
+	err := engine.ValidateRulesJSONReplacing(trimmed, stored)
+	if errors.Is(loadErr, repository.ErrConfigRevisionConflict) {
+		return true, c.Status(409).JSON(fiber.Map{"error": "configuration changed; reload before saving", "code": "CONFIG_CONFLICT"})
+	}
+	if loadErr != nil {
+		slog.Error("stored_config_load_failed", "err", loadErr)
+		return true, c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to load configuration", "code": "INTERNAL_ERROR"})
+	}
+	if err != nil {
 		return true, invalidInput(c, "INVALID_RULES", err)
 	}
 	if err := domain.ValidateWebSocketRulesJSON(trimmed); err != nil {

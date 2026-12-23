@@ -9,10 +9,19 @@ import (
 	"time"
 
 	"github.com/gofiber/fiber/v3"
+	"github.com/jackc/pgx/v5"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 	"github.com/wafio/wafio-cp-backend/internal/domain"
 	"github.com/wafio/wafio-cp-backend/internal/engine"
 	"github.com/wafio/wafio-cp-backend/internal/validate"
+)
+
+// Limits of a dry-run sample. The body may pass the 64 KiB the engine parses, so size conditions
+// can be tried; the other strings stand for a request line and headers.
+const (
+	maxSampleBodyBytes   = 1 << 20
+	maxSampleStringBytes = 64 << 10
+	ruleBodyWindow       = 4 << 10 // what an agent hands to "body" conditions
 )
 
 // WafCustomRulesHandler handles CRUD for app-scoped WAF custom rules.
@@ -87,8 +96,9 @@ func (h *WafCustomRulesHandler) List(c fiber.Ctx) error {
 	}
 
 	out := make([]fiber.Map, 0, len(rules))
+	work := engine.ResponseParseWork
 	for _, rule := range rules {
-		withRegexError(&rule)
+		withRegexError(&rule, &work)
 		entry := fiber.Map{}
 		if raw, err := json.Marshal(rule); err == nil {
 			_ = json.Unmarshal(raw, &entry)
@@ -122,7 +132,7 @@ func (h *WafCustomRulesHandler) Create(c fiber.Ctx) error {
 	if err := validate.Struct(&body); err != nil {
 		return validationFailed(c, err)
 	}
-	if err := validateCustomRuleBody(body.Mode, body.Action, body.ConditionLogic, body.Conditions, body.Script, body.Tuning); err != nil {
+	if err := validateCustomRuleBody(body.Mode, body.Action, body.ConditionLogic, body.Conditions, body.Script, body.Tuning, nil); err != nil {
 		return invalidRuleInput(c, err)
 	}
 	normalizeLegacyTuning(body.Tuning)
@@ -178,7 +188,8 @@ func (h *WafCustomRulesHandler) Create(c fiber.Ctx) error {
 		go h.AgentServer.PushBundleToProject(projectID)
 	}
 
-	withRegexError(created)
+	work := engine.ResponseParseWork
+	withRegexError(created, &work)
 	return c.Status(fiber.StatusCreated).JSON(created)
 }
 
@@ -215,13 +226,16 @@ func (h *WafCustomRulesHandler) Update(c fiber.Ctx) error {
 		return err
 	}
 
+	existing, err := h.Repo.WafCustomRules.GetByID(c.Context(), appID, ruleID)
+	if err != nil && !isNotFoundOrInvalidID(err) {
+		slog.Error("custom_rule_load_failed", "app_id", appID, "err", err)
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to load rule", "code": "INTERNAL_ERROR"})
+	}
+	// What the stored rule already holds is saved unchecked.
+	stored := storedRuleValues(existing)
+
 	var rule domain.CustomRule
 	if isCustomRulePatch(body) {
-		existing, err := h.Repo.WafCustomRules.GetByID(c.Context(), appID, ruleID)
-		if err != nil && !isNotFoundOrInvalidID(err) {
-			slog.Error("custom_rule_load_failed", "app_id", appID, "err", err)
-			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to load rule", "code": "INTERNAL_ERROR"})
-		}
 		if existing == nil {
 			return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "rule not found", "code": "NOT_FOUND"})
 		}
@@ -232,7 +246,7 @@ func (h *WafCustomRulesHandler) Update(c fiber.Ctx) error {
 		// Enable/priority toggles carry nothing to validate; a patch that
 		// touches the rule's semantics is checked against the merged rule.
 		if customRulePatchTouchesSemantics(body) {
-			if err := validateCustomRuleBody(rule.Mode, rule.Action, rule.ConditionLogic, rule.Conditions, rule.Script, rule.Tuning); err != nil {
+			if err := validateCustomRuleBody(rule.Mode, rule.Action, rule.ConditionLogic, rule.Conditions, rule.Script, rule.Tuning, stored); err != nil {
 				return invalidRuleInput(c, err)
 			}
 		}
@@ -240,20 +254,13 @@ func (h *WafCustomRulesHandler) Update(c fiber.Ctx) error {
 		if err := validate.Struct(&body); err != nil {
 			return validationFailed(c, err)
 		}
-		if err := validateCustomRuleBody(body.Mode, body.Action, body.ConditionLogic, body.Conditions, body.Script, body.Tuning); err != nil {
+		if err := validateCustomRuleBody(body.Mode, body.Action, body.ConditionLogic, body.Conditions, body.Script, body.Tuning, stored); err != nil {
 			return invalidRuleInput(c, err)
 		}
 		// A member may not rewrite an owner's script rule into another mode
 		// either: the stored mode decides too.
-		if !owner {
-			existing, err := h.Repo.WafCustomRules.GetByID(c.Context(), appID, ruleID)
-			if err != nil && !isNotFoundOrInvalidID(err) {
-				slog.Error("custom_rule_load_failed", "app_id", appID, "err", err)
-				return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to load rule", "code": "INTERNAL_ERROR"})
-			}
-			if existing != nil && existing.Mode == "script" {
-				return scriptRuleOwnerRequired(c)
-			}
+		if !owner && existing != nil && existing.Mode == "script" {
+			return scriptRuleOwnerRequired(c)
 		}
 
 		rule = domain.CustomRule{
@@ -281,7 +288,15 @@ func (h *WafCustomRulesHandler) Update(c fiber.Ctx) error {
 		return err
 	}
 
-	updated, err := h.Repo.WafCustomRules.Update(c.Context(), appID, ruleID, rule)
+	// A save that passed because of a stored value must not overwrite a later one.
+	var unchangedSince *time.Time
+	if stored.Used() {
+		unchangedSince = &existing.UpdatedAt
+	}
+	updated, err := h.Repo.WafCustomRules.Update(c.Context(), appID, ruleID, rule, unchangedSince)
+	if unchangedSince != nil && errors.Is(err, pgx.ErrNoRows) {
+		return c.Status(409).JSON(fiber.Map{"error": "rule changed; reload before saving", "code": "CONFIG_CONFLICT"})
+	}
 	if err != nil && isNotFoundOrInvalidID(err) {
 		// Missing, another app's, or not a UUID: no audit, no bundle bump.
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "rule not found", "code": "NOT_FOUND"})
@@ -306,7 +321,8 @@ func (h *WafCustomRulesHandler) Update(c fiber.Ctx) error {
 		go h.AgentServer.PushBundleToProject(projectID)
 	}
 
-	withRegexError(updated)
+	work := engine.ResponseParseWork
+	withRegexError(updated, &work)
 	return c.JSON(updated)
 }
 
@@ -494,7 +510,9 @@ func (h *WafCustomRulesHandler) ValidateGUI(c fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid body"})
 	}
 
-	ctx := buildSampleRuleContext(body.SampleRequest)
+	if err := checkSampleSize(body.SampleRequest); err != nil {
+		return invalidRuleInput(c, err)
+	}
 
 	if body.Mode == "tuning" {
 		if body.Tuning == nil {
@@ -506,11 +524,13 @@ func (h *WafCustomRulesHandler) ValidateGUI(c fiber.Ctx) error {
 		if err := engine.ValidateTuningRule(tr); err != nil {
 			return invalidRuleInput(c, fmt.Errorf("invalid tuning rule: %w", err))
 		}
-		if err := engine.ValidateGUIConditions(tr.Scope.Conditions, tr.Scope.Logic); err != nil {
-			return invalidRuleInput(c, fmt.Errorf("invalid tuning scope: %w", err))
-		}
 
+		ctx := buildSampleRuleContext(body.SampleRequest)
+		if err := engine.CheckWildcardWork(tr.Scope.Conditions, ctx); err != nil {
+			return invalidRuleInput(c, err)
+		}
 		trace := traceTuningScope(tr, ctx)
+		ctx.RegexBudget = engine.NewRegexBudget() // the plan evaluates the scope again
 		plan := engine.ResolveTuningPlan([]engine.TuningRule{tr}, ctx)
 		matched := plan != nil && containsString(plan.MatchedRuleIDs, tr.ID)
 		return c.JSON(fiber.Map{"matched": matched, "action": "", "trace": trace})
@@ -526,20 +546,19 @@ func (h *WafCustomRulesHandler) ValidateGUI(c fiber.Ctx) error {
 	if !validActions[body.Action] {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "action must be one of: block, allow, challenge, log"})
 	}
-	for i, dc := range body.Conditions {
-		if err := engine.ValidateCondition(engine.RuleCondition{
-			Field: dc.Field, Operator: dc.Operator, Value: dc.Value,
-			Negate: dc.Negate, CaseSensitive: dc.CaseSensitive,
-			Transforms: dc.Transforms, BodyScope: dc.BodyScope,
-		}); err != nil {
-			return invalidRuleInput(c, fmt.Errorf("condition %d: %w", i+1, err))
-		}
+	conds := toEngineRuleConditions(body.Conditions)
+	if err := engine.ValidateGUIConditions(conds, body.ConditionLogic); err != nil {
+		return invalidRuleInput(c, err)
 	}
 
 	logic := logicOrAnd(body.ConditionLogic)
 	trace := make([]string, 0, 2*len(body.Conditions)+1)
 	ruleName := "preview"
-	matched := traceGUIRule(ruleName, toEngineRuleConditions(body.Conditions), logic, ctx, &trace)
+	ctx := buildSampleRuleContext(body.SampleRequest)
+	if err := engine.CheckWildcardWork(conds, ctx); err != nil {
+		return invalidRuleInput(c, err)
+	}
+	matched := traceGUIRule(ruleName, conds, logic, ctx, &trace)
 
 	action := ""
 	if matched {
@@ -548,11 +567,30 @@ func (h *WafCustomRulesHandler) ValidateGUI(c fiber.Ctx) error {
 	return c.JSON(fiber.Map{"matched": matched, "action": action, "trace": trace})
 }
 
+// checkSampleSize refuses a sample request too large to dry-run.
+func checkSampleSize(sample map[string]any) error {
+	if len(strFromMap(sample, "body")) > maxSampleBodyBytes {
+		return fmt.Errorf("sample_request.body is too large (max %d bytes)", maxSampleBodyBytes)
+	}
+	n := 0
+	for _, key := range []string{"method", "path", "query", "ip", "country", "user_agent", "content_type"} {
+		n += len(strFromMap(sample, key))
+	}
+	for _, key := range []string{"headers", "cookies"} {
+		for name, value := range strMapFromMap(sample, key) {
+			n += len(name) + len(value)
+		}
+	}
+	if n > maxSampleStringBytes {
+		return fmt.Errorf("sample_request is too large (max %d bytes besides the body)", maxSampleStringBytes)
+	}
+	return nil
+}
+
 // buildSampleRuleContext turns a dry-run sample_request into the engine's
 // full request context, including the v2 fields: Host (from the sample
-// headers), Cookies, URI (path[?query]), PathExt, BodySize, BodyTruncated
-// (>4 KB, mirroring the engine's body window) and the content-type-aware
-// Parsed body.
+// headers), Cookies, URI (path[?query]), PathExt, BodySize, the content-type-aware
+// Parsed body, and the body window, parse cut and regex budget an agent applies.
 func buildSampleRuleContext(sample map[string]any) *engine.WAFRuleContext {
 	headers := strMapFromMap(sample, "headers")
 	path := strFromMap(sample, "path")
@@ -569,15 +607,16 @@ func buildSampleRuleContext(sample map[string]any) *engine.WAFRuleContext {
 		IP:            strFromMap(sample, "ip"),
 		Country:       strFromMap(sample, "country"),
 		UA:            strFromMap(sample, "user_agent"),
-		Body:          bodyStr,
+		Body:          bodyStr[:min(len(bodyStr), ruleBodyWindow)],
 		Headers:       headers,
 		Host:          headerValue(headers, "host"),
 		Cookies:       strMapFromMap(sample, "cookies"),
 		URI:           uri,
 		PathExt:       pathExtension(path),
 		BodySize:      int64(len(bodyStr)),
-		BodyTruncated: len(bodyStr) > 4096,
-		Parsed:        engine.ParseRequestBody(strFromMap(sample, "content_type"), []byte(bodyStr)),
+		BodyTruncated: len(bodyStr) > ruleBodyWindow,
+		Parsed:        engine.ParseRequestBody(strFromMap(sample, "content_type"), []byte(bodyStr[:min(len(bodyStr), engine.MaxBodyParseBytes)])),
+		RegexBudget:   engine.NewRegexBudget(),
 	}
 }
 
@@ -595,6 +634,9 @@ func traceGUIRule(name string, conds []engine.RuleCondition, logic string, ctx *
 			matchedAll = false
 		}
 		*trace = append(*trace, fmt.Sprintf("  %s %s %s → %v", c.Field, c.Operator, c.Value, ok))
+	}
+	if ctx.RegexBudget.Exhausted() {
+		*trace = append(*trace, "  regex budget of one request exceeded: a regex condition was not evaluated and counts as false")
 	}
 	ruleMatched := matchedAll
 	if logic == "or" {
@@ -738,18 +780,32 @@ func customRulePersistedAction(mode, action string) string {
 
 // withRegexError fills a rule's computed regex_error: the check agents
 // apply at load, so the dashboard can badge the rules they drop (a rule saved
-// before the program budget existed). "" for script rules and usable ones.
-func withRegexError(r *domain.CustomRule) {
-	r.RegexError = ""
-	switch r.Mode {
-	case "gui":
-		r.RegexError = engine.RuleRegexProblem(toEngineRuleConditions(r.Conditions), engine.TuningTarget{})
-	case "tuning":
-		if r.Tuning != nil {
-			tr := toEngineTuningRule(r.Tuning)
-			r.RegexError = engine.RuleRegexProblem(tr.Scope.Conditions, tr.Target)
-		}
+// before the program budget existed). "" for script rules, usable ones and
+// patterns past the parse work of the response.
+func withRegexError(r *domain.CustomRule, work *int) {
+	conds, target := ruleRegexParts(r)
+	r.RegexError = engine.RuleRegexProblem(conds, target, work)
+}
+
+// ruleRegexParts are the conditions and tuning target of the rule's own mode, the ones a save checks.
+func ruleRegexParts(r *domain.CustomRule) ([]engine.RuleCondition, engine.TuningTarget) {
+	switch {
+	case r.Mode == "gui":
+		return toEngineRuleConditions(r.Conditions), engine.TuningTarget{}
+	case r.Mode == "tuning" && r.Tuning != nil:
+		tr := toEngineTuningRule(r.Tuning)
+		return tr.Scope.Conditions, tr.Target
 	}
+	return nil, engine.TuningTarget{}
+}
+
+// storedRuleValues holds what a stored rule was checked for. Another mode's fields were never
+// checked, so they count as new.
+func storedRuleValues(r *domain.CustomRule) *engine.StoredValues {
+	if r == nil {
+		return nil
+	}
+	return engine.NewStoredRule(ruleRegexParts(r))
 }
 
 // toEngineRuleConditions converts stored domain conditions to the engine's
@@ -817,9 +873,9 @@ func toEngineTuningRule(t *domain.CustomRuleTuning) engine.TuningRule {
 //     Legacy {field,operator,value} triplets stay valid.
 //   - script: unchanged (non-empty + compiles).
 //   - tuning: requires a tuning payload; the converted engine.TuningRule must
-//     pass engine.ValidateTuningRule and its scope conditions
-//     engine.ValidateGUIConditions. Action is optional (persisted as "log").
-func validateCustomRuleBody(mode, action, logic string, conds []domain.CustomRuleCondition, script string, tuning *domain.CustomRuleTuning) error {
+//     pass engine.ValidateTuningRule, which covers its scope conditions. Action
+//     is optional (persisted as "log").
+func validateCustomRuleBody(mode, action, logic string, conds []domain.CustomRuleCondition, script string, tuning *domain.CustomRuleTuning, stored *engine.StoredValues) error {
 	validModes := map[string]bool{"gui": true, "script": true, "tuning": true}
 	if !validModes[mode] {
 		return fiber.NewError(fiber.StatusBadRequest, "mode must be 'gui', 'script' or 'tuning'")
@@ -845,18 +901,8 @@ func validateCustomRuleBody(mode, action, logic string, conds []domain.CustomRul
 		if len(conds) > engine.MaxConditionsPerRule {
 			return fiber.NewError(fiber.StatusBadRequest, fmt.Sprintf("too many conditions: at most %d per rule", engine.MaxConditionsPerRule))
 		}
-		for i, c := range conds {
-			if err := engine.ValidateCondition(engine.RuleCondition{
-				Field:         c.Field,
-				Operator:      c.Operator,
-				Value:         c.Value,
-				Negate:        c.Negate,
-				CaseSensitive: c.CaseSensitive,
-				Transforms:    c.Transforms,
-				BodyScope:     c.BodyScope,
-			}); err != nil {
-				return fiber.NewError(fiber.StatusBadRequest, fmt.Sprintf("condition %d: %s", i+1, err.Error()))
-			}
+		if err := engine.ValidateGUIConditionsReplacing(toEngineRuleConditions(conds), logic, stored); err != nil {
+			return fiber.NewError(fiber.StatusBadRequest, err.Error())
 		}
 	case "script":
 		if strings.TrimSpace(script) == "" {
@@ -877,19 +923,16 @@ func validateCustomRuleBody(mode, action, logic string, conds []domain.CustomRul
 			return fiber.NewError(fiber.StatusBadRequest, "tuning mode requires a tuning payload")
 		}
 		tr := toEngineTuningRule(tuning)
-		if err := engine.ValidateTuningRule(tr); err != nil {
+		if err := engine.ValidateTuningRuleReplacing(tr, stored); err != nil {
 			return fiber.NewError(fiber.StatusBadRequest, "invalid tuning rule: "+err.Error())
-		}
-		if err := engine.ValidateGUIConditions(tr.Scope.Conditions, tr.Scope.Logic); err != nil {
-			return fiber.NewError(fiber.StatusBadRequest, "invalid tuning scope: "+err.Error())
 		}
 	}
 	return nil
 }
 
-// logicOrAnd defaults an omitted condition logic to "and".
+// logicOrAnd lower-cases the condition logic and defaults an omitted one to "and".
 func logicOrAnd(s string) string {
-	if s == "" {
+	if s = strings.ToLower(strings.TrimSpace(s)); s == "" {
 		return "and"
 	}
 	return s

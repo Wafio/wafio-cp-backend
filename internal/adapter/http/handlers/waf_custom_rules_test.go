@@ -253,7 +253,7 @@ func TestValidateCustomRuleBodyV2(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := validateCustomRuleBody(tc.mode, tc.action, tc.logic, tc.conds, tc.script, tc.tuning)
+			err := validateCustomRuleBody(tc.mode, tc.action, tc.logic, tc.conds, tc.script, tc.tuning, nil)
 			if tc.wantErr && err == nil {
 				t.Fatalf("expected error, got nil")
 			}
@@ -282,8 +282,8 @@ func TestValidateCustomRuleBodyRejectsOversizeRegex(t *testing.T) {
 	}
 	for name, err := range map[string]error{
 		"gui condition": validateCustomRuleBody("gui", "block", "and",
-			[]domain.CustomRuleCondition{{Field: "body", Operator: "matches", Value: oversize}}, "", nil),
-		"tuning target": validateCustomRuleBody("tuning", "", "", nil, "", tuningWith(oversize)),
+			[]domain.CustomRuleCondition{{Field: "body", Operator: "matches", Value: oversize}}, "", nil, nil),
+		"tuning target": validateCustomRuleBody("tuning", "", "", nil, "", tuningWith(oversize), nil),
 	} {
 		var fe *fiber.Error
 		if !errors.As(err, &fe) || fe.Code != fiber.StatusBadRequest || !strings.Contains(err.Error(), "too complex") {
@@ -293,7 +293,7 @@ func TestValidateCustomRuleBodyRejectsOversizeRegex(t *testing.T) {
 	// The review's patterns within budget are accepted.
 	for _, p := range []string{`^[\p{L} ]{2,100}$`, `[\p{L}\p{N}]{200}`} {
 		if err := validateCustomRuleBody("gui", "block", "and",
-			[]domain.CustomRuleCondition{{Field: "body", Operator: "matches", Value: p}}, "", nil); err != nil {
+			[]domain.CustomRuleCondition{{Field: "body", Operator: "matches", Value: p}}, "", nil, nil); err != nil {
 			t.Errorf("%q rejected: %v", p, err)
 		}
 	}
@@ -325,7 +325,8 @@ func TestWithRegexErrorReportsRulesAgentsDrop(t *testing.T) {
 	for _, tc := range cases {
 		r := tc.rule
 		r.RegexError = "stale"
-		withRegexError(&r)
+		work := engine.ResponseParseWork
+		withRegexError(&r, &work)
 		if tc.want == "" && r.RegexError != "" || tc.want != "" && !strings.Contains(r.RegexError, tc.want) {
 			t.Errorf("%s: regex_error %q, want %q", tc.name, r.RegexError, tc.want)
 		}
@@ -414,7 +415,7 @@ func TestValidateCustomRuleBodyTuning(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := validateCustomRuleBody("tuning", "", "", nil, "", tc.tuning)
+			err := validateCustomRuleBody("tuning", "", "", nil, "", tc.tuning, nil)
 			if tc.wantErr && err == nil {
 				t.Fatalf("expected error, got nil")
 			}

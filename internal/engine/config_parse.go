@@ -3,7 +3,6 @@ package engine
 import (
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -58,7 +57,6 @@ func parseRuleMapJSON(data []byte) (*LoadResult, error) {
 		if b := decodeSection[BotProtectionConfig](v); b != nil {
 			applyBotDefaults(b)
 			res.BotProtection = b
-			PrepareBotProtection(b)
 		}
 	}
 	if v, ok := takeKey(raw, "semantic_policies"); ok {
@@ -294,7 +292,6 @@ func applyChallengeDefaults(c *ChallengeConfig) {
 	if c.CustomIPRepBlockXML == "" {
 		c.CustomIPRepBlockXML = DefaultIPRepBlockXML
 	}
-	PrepareChallengeCfg(c)
 }
 
 func parseContentScan(v json.RawMessage) (*ContentScanConfig, error) {
@@ -317,19 +314,6 @@ func parsePathExceptions(v json.RawMessage) ([]PathExceptionConfig, error) {
 	for i := range arr {
 		if arr[i].Match == "" {
 			arr[i].Match = "prefix"
-		}
-		if arr[i].Match == "regex" {
-			fold := arr[i].CaseInsensitiveMatch()
-			if re, err := regexp.Compile(pathExceptionRegexSource(arr[i].Path, fold)); err == nil {
-				arr[i].compiledRegex = re
-				arr[i].compiledRegexFold = fold
-			}
-			// Limits match case-insensitively.
-			if !fold && arr[i].hasLimits() && arr[i].limitCaseInsensitive() {
-				if re, err := regexp.Compile(pathExceptionRegexSource(arr[i].Path, true)); err == nil {
-					arr[i].compiledFoldRegex = re
-				}
-			}
 		}
 	}
 	// Sort by specificity: exact > prefix (longer first) > regex.

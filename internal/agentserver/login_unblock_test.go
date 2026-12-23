@@ -37,3 +37,19 @@ func TestLoginLockoutException(t *testing.T) {
 		t.Fatalf("older agent, by URI: got %+v, want the /login exception", exc)
 	}
 }
+
+// Only a rule with login protection blocks a login, whatever stands before it.
+func TestLoginLockoutExceptionSkipsOtherRules(t *testing.T) {
+	login := &engine.PathLoginProtection{Enabled: true, MaxAttempts: 3, WindowSec: 60, LockoutSec: 120}
+	exceptions := []engine.PathExceptionConfig{
+		{Path: "/", Match: "prefix", InspectionOff: true},
+		{Path: "^/login$", Match: "regex", LoginProtection: &engine.PathLoginProtection{LockoutSec: 30}},
+		{Path: "^/log", Match: "regex", LoginProtection: login},
+	}
+	if exc := loginLockoutException(exceptions, "/login?r=1", ""); exc != &exceptions[2] {
+		t.Errorf("got %+v", exc)
+	}
+	if exc := loginLockoutException(exceptions, "/other", ""); exc != nil {
+		t.Errorf("no login rule matches: got %+v", exc)
+	}
+}

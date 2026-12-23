@@ -124,9 +124,6 @@ func TestParseRuleMapJSONBotProtectionMergesDefaults(t *testing.T) {
 	if !reflect.DeepEqual(b.JA3Blocklist, wantJA3) {
 		t.Errorf("ja3 blocklist ends %v", b.JA3Blocklist[max(0, len(b.JA3Blocklist)-2):])
 	}
-	if b.uaBlockRegex == nil && len(b.UABlocklist) > 0 {
-		t.Error("the bot protection config was not prepared")
-	}
 	// A default entry the user repeats is not added twice.
 	if defaults := DefaultJA4Blocklist(); len(defaults) > 0 {
 		got := mustParse(t, `{"bot_protection":{"ja4_blocklist":["`+strings.ToUpper(defaults[0])+`"]}}`).BotProtection
@@ -206,14 +203,9 @@ func TestParseRuleMapJSONPathExceptions(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("order %v, want %v", got, want)
 	}
-	for _, e := range r.PathExceptions {
-		if e.Match == "regex" && e.compiledRegex == nil {
-			t.Error("a regex exception was not compiled")
-		}
-	}
-	// A regex that does not compile stays uncompiled instead of failing the document.
+	// A regex that does not compile matches nothing instead of failing the document.
 	r = mustParse(t, `{"path_exceptions":[{"path":"(","match":"regex"}]}`)
-	if len(r.PathExceptions) != 1 || r.PathExceptions[0].compiledRegex != nil {
+	if len(r.PathExceptions) != 1 || MatchPathException("/(", r.PathExceptions) != nil {
 		t.Errorf("bad regex %+v", r.PathExceptions)
 	}
 }
