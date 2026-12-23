@@ -216,7 +216,9 @@ type streamHandle struct {
 	traceChanged atomic.Bool
 	// untraced is set once the host answered that it has no tracing, which it starts only when it
 	// starts itself.
-	untraced     atomic.Bool
+	untraced atomic.Bool
+	// restoreTurn numbers the trace policy restore loops of the stream; only the latest goes on.
+	restoreTurn  atomic.Uint64
 	projectID    string
 	credentialID string
 	agentName    string

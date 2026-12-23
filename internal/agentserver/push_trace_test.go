@@ -101,6 +101,25 @@ func TestTracePushRetriesAFailedRead(t *testing.T) {
 		calls := 0
 		s.tracePush.pushFn = func(string, string) bool { calls++; return calls > failures }
 		s.PushTracePoliciesViaGRPC("a1", "p1")
+// A takeover starts a restore loop on a stream whose earlier one still waits: only one stays.
+func TestOneTracePolicyRestoreLoopPerStream(t *testing.T) {
+	s := &Server{streams: map[string]*streamHandle{}, traceRestoreDelay: time.Millisecond}
+	s.tracePush.pushFn = func(string, string) bool { return true }
+	h := &streamHandle{agentKind: "host", projectID: "p1", ebpfAgentID: "a1"}
+	s.registerStream(h)
+	var loops atomic.Int32
+	for range 20 {
+		loops.Add(1)
+		go func() {
+			defer loops.Add(-1)
+			s.restoreTracePolicies(h)
+		}()
+	}
+	waitUntil(t, "one loop", func() bool { return loops.Load() == 1 })
+	s.unregisterStream(h)
+	waitUntil(t, "no loop", func() bool { return loops.Load() == 0 })
+}
+
 		if calls != want {
 			t.Errorf("%d failed reads: %d pushes, want %d", failures, calls, want)
 		}

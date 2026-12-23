@@ -316,12 +316,13 @@ func (s *Server) restoreTracePolicies(h *streamHandle) {
 	if wait <= 0 {
 		wait = defaultTraceRestoreDelay
 	}
-	// A takeover finds the state of the stream's earlier turn: only a later apply counts.
-	since := s.nextTracePushGeneration()
+	// A takeover finds the state of the stream's earlier turn: only a later apply counts. It also
+	// finds that turn's loop still waiting, which ends at its next look.
+	since, turn := s.nextTracePushGeneration(), h.restoreTurn.Add(1)
 	for attempt := 1; ; attempt++ {
 		s.scheduleTracePush(h.ebpfAgentID, h.projectID)
 		time.Sleep(wait)
-		if !s.pushTarget(h) || h.untraced.Load() || h.tracePoliciesAppliedAfter(since) {
+		if h.restoreTurn.Load() != turn || !s.pushTarget(h) || h.untraced.Load() || h.tracePoliciesAppliedAfter(since) {
 			return
 		}
 		if attempt == 5 {
