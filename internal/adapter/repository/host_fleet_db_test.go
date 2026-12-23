@@ -68,7 +68,7 @@ func TestDBFleetQueriesAreTenantScoped(t *testing.T) {
 	ctx := context.Background()
 	other, _ := dbfixture.SeedProject(t, f.repo.DB)
 	status := `{"ebpf":{"running":true,"xdp_attached":true,"config":{"global":{"enabled":true,"monitor_only":true}},
-		"coverage_warnings":["return-flow cache does not validate TCP sequence numbers","a","detection state capacity exhaustion and idle cleanup races can reduce coverage","b"],"geo_degraded_code":"X"},"trace":{"running":true,"missing_probes":{"a":"x","b":"y"}}}`
+		"coverage_warnings":["return-flow cache does not validate TCP sequence numbers","a","detection state capacity exhaustion and idle cleanup races can reduce coverage","b"],"geo_degraded_code":"X","down_reason":"attach TC: busy"},"trace":{"running":true,"missing_probes":{"a":"x","b":"y"}}}`
 	h1 := f.host(project, "h1", `{"env":"prod"}`)
 	h2 := f.host(project, "h2", `{}`)
 	live := f.agent(project, h1, "host", status)
@@ -119,7 +119,7 @@ func TestDBFleetQueriesAreTenantScoped(t *testing.T) {
 		switch a.ID {
 		case live:
 			e := a.EBPF
-			if !a.HasEBPF || !*e.Running || !*e.MonitorOnly || !*e.HasConfig || *e.CoverageWarnings != 2 || *e.GeoDegradedCode != "X" ||
+			if !a.HasEBPF || !*e.Running || !*e.MonitorOnly || !*e.HasConfig || *e.CoverageWarnings != 2 || *e.GeoDegradedCode != "X" || *e.DownReason != "attach TC: busy" ||
 				!a.HasTrace || !*a.TraceRunning || *a.MissingProbes != 2 || a.EnabledPolicies != 3 || a.EnforcingPolicies != 2 {
 				t.Fatalf("host agent row: %+v %+v", a, e)
 			}

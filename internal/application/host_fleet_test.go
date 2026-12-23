@@ -89,6 +89,12 @@ func TestDeriveFirewallDegradedReasonsInOrder(t *testing.T) {
 	if fw := deriveFirewall(hostAgent(stopped), nil); fw.Degraded {
 		t.Fatalf("stopped firewall degraded: %v", fw.DegradedReasons)
 	}
+	// Its own reason is one, and the only one.
+	stopped.DownReason = sp("attach XDP: device busy")
+	fw = deriveFirewall(hostAgent(stopped), nil)
+	if !fw.Degraded || !reflect.DeepEqual(fw.DegradedReasons, []string{"firewall_not_running:attach XDP: device busy"}) {
+		t.Fatalf("stopped firewall with a reason: %v", fw.DegradedReasons)
+	}
 }
 
 func TestDeriveRuntime(t *testing.T) {
