@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -140,9 +141,10 @@ func TestPushReachesEveryStreamOfASharedCredential(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer repo.Close()
-		s.Repo = repo
-		defer func() { s.Repo = nil }()
-		f.reaches(t, func() { s.PushTracePoliciesViaGRPC(hostIDA, e2eProject) }, "host-a")
+		// A fleet of its own: the pushes above leave goroutines that read their server's Repo.
+		f := newSharedFleet()
+		f.s.Repo = repo
+		f.reaches(t, func() { f.s.PushTracePoliciesViaGRPC(hostIDA, e2eProject) }, "host-a")
 	})
 
 	t.Run("trace filter targets", func(t *testing.T) {
@@ -222,6 +224,51 @@ func TestReloadReplacesItsPredecessorOnly(t *testing.T) {
 	}
 	if len(s.streams) != 0 {
 		t.Errorf("%d agents left registered", len(s.streams))
+	}
+}
+
+// Streams of one credential are one agent only when nothing tells them apart.
+func TestStreamsAreToldApart(t *testing.T) {
+	for what, change := range map[string]func(*streamHandle){
+		"host name":  func(h *streamHandle) { h.hostname = "other" },
+		"agent name": func(h *streamHandle) { h.agentName = "other" },
+		"address":    func(h *streamHandle) { h.peerIP = "other" },
+		"kind":       func(h *streamHandle) { h.agentKind = "host" },
+	} {
+		first := streamHandle{credentialID: "c", agentKind: "waf", hostname: "h", agentName: "a", peerIP: "ip"}
+		second := streamHandle{credentialID: "c", agentKind: "waf", hostname: "h", agentName: "a", peerIP: "ip"}
+		change(&second)
+		if first.pushKey() == second.pushKey() {
+			t.Errorf("%s: taken for one agent", what)
+		}
+		first.bound, second.bound = true, true
+		if first.pushKey() != second.pushKey() {
+			t.Errorf("%s: an enrolled credential taken for two agents", what)
+		}
+	}
+}
+
+// Where replicas share an agent row, what the newest connection reported is shown.
+func TestNewestStreamOfARowWins(t *testing.T) {
+	s := NewServer(nil, nil, NewDecisionBroker())
+	start := time.Now()
+	// Registered newest first, so that the order of the registry does not decide.
+	for i := range 8 {
+		age := time.Duration(i) * time.Minute
+		h := &streamHandle{projectID: e2eProject, credentialID: "c", agentID: wafIDA, agentKind: "waf",
+			agentName: "edge", hostname: strconv.Itoa(i), connectedAt: start.Add(-age),
+			bundleStates: map[string]HostBundleApplyStatus{"waf_config": {DesiredGeneration: int64(8 - i)}}}
+		s.registerStream(h)
+		s.setAgentComponentStatus(h, map[string]AgentComponentInfo{"ja4": {Exists: true, SizeBytes: int64(8 - i)}})
+	}
+	if got := s.AgentBundleStatus(wafIDA, e2eProject)["waf_config"].DesiredGeneration; got != 8 {
+		t.Errorf("apply state of generation %d, want the newest", got)
+	}
+	if got := s.GetAgentComponentStatus()["ja4"].SizeBytes; got != 8 {
+		t.Errorf("component of size %d, want the newest", got)
+	}
+	if got := s.GetAgentComponentStatusPerAgent()[0].Components["ja4"].SizeBytes; got != 8 {
+		t.Errorf("first report of size %d, want the newest", got)
 	}
 }
 

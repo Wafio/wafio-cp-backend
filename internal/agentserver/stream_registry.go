@@ -44,9 +44,19 @@ func (s *Server) BroadcastFetchSecurityData(components []string, force bool) int
 
 // pushKey names the agent a stream speaks for among those of its credential: by what it calls
 // itself and the address it comes from, and by kind, so that the WAF agent and the host agent of
-// one machine do not replace each other.
+// one machine do not replace each other. An enrolled credential was issued for one agent, so its
+// newest stream replaces the one before from whatever address it comes.
 func (h *streamHandle) pushKey() string {
-	return strings.Join([]string{h.credentialID, strconv.FormatBool(isHostAgentKind(h.agentKind)), h.hostname, h.agentName, h.peerIP}, "\x00")
+	if h.bound {
+		return h.credentialID
+	}
+	return h.agentKey() + "\x00" + h.peerIP
+}
+
+// agentKey is pushKey without the address: two streams that share it can be one agent before and
+// after its address changed.
+func (h *streamHandle) agentKey() string {
+	return strings.Join([]string{h.credentialID, strconv.FormatBool(isHostAgentKind(h.agentKind)), h.hostname, h.agentName}, "\x00")
 }
 
 // registerStream makes h the push target for its agent. A newer connection of the same agent
