@@ -10,13 +10,14 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Updates the full queue cannot take are counted, not waited for.
+// Updates the full queue cannot take are counted as rejected, not waited for.
 func TestOutcomeQueueCountsWhatItDrops(t *testing.T) {
 	store := &HostEventStore{outCh: make(chan secWriteEntry, 3)}
 	event, update := TraceEventRow{}, TraceEventRow{OutcomeUpdate: true}
-	store.queueOutcomes([]secWriteEntry{{"a", event}, {"a", update}, {"a", update}, {"a", update}}, false)
-	if n, failed := len(store.outCh), store.ingestionCounter("a").failed.Load(); n != 1 || failed != 2 {
-		t.Fatalf("%d updates queued and %d counted, want 1 and 2", n, failed)
+	store.queueOutcomes([]secWriteEntry{{agentID: "a", e: event}, {agentID: "a", e: update}, {agentID: "a", e: update}, {agentID: "a", e: update}}, false)
+	counter := store.ingestionCounter("a")
+	if n, rejected, failed := len(store.outCh), counter.rejected.Load(), counter.failed.Load(); n != 1 || rejected != 2 || failed != 0 {
+		t.Fatalf("%d updates queued, %d rejected and %d failed, want 1, 2 and 0", n, rejected, failed)
 	}
 }
 
@@ -116,9 +117,9 @@ func TestDBOutcomeUpdatesTakeTurns(t *testing.T) {
 	add := func(agent, comm string, i int) {
 		// Over a minute apart, so that each update is a statement of its own.
 		e := TraceEventRow{EventID: fmt.Sprint(i), EventTime: time.Now().Add(-time.Duration(i) * 61 * time.Second), SeverityName: "critical", Comm: comm}
-		events = append(events, secWriteEntry{agent, e})
+		events = append(events, secWriteEntry{agentID: agent, e: e})
 		e.OutcomeUpdate, e.SignalOutcome = true, "accepted"
-		updates = append(updates, secWriteEntry{agent, e})
+		updates = append(updates, secWriteEntry{agentID: agent, e: e})
 	}
 	for i := range 50 {
 		add(noisy, "slow", i) // 2.5 s of updates, over one turn's share
@@ -159,7 +160,7 @@ func TestDBOutcomeUpdatesOfABatch(t *testing.T) {
 	var batch []secWriteEntry
 	add := func(agent string, events ...TraceEventRow) {
 		for _, e := range events {
-			batch = append(batch, secWriteEntry{agent, e})
+			batch = append(batch, secWriteEntry{agentID: agent, e: e})
 		}
 	}
 	flush := func() {
@@ -253,12 +254,69 @@ func TestDBOutcomeUpdatesOfCompressedEvents(t *testing.T) {
 	store := &HostEventStore{pool: strict}
 	var batch []secWriteEntry
 	for _, g := range []int{1, 5000} {
-		batch = append(batch, secWriteEntry{agent, TraceEventRow{OutcomeUpdate: true, SignalOutcome: "accepted", EventID: fmt.Sprint("old-", g), EventTime: old.Add(time.Duration(g) * time.Second)}})
+		batch = append(batch, secWriteEntry{agentID: agent, e: TraceEventRow{OutcomeUpdate: true, SignalOutcome: "accepted", EventID: fmt.Sprint("old-", g), EventTime: old.Add(time.Duration(g) * time.Second)}})
 	}
 	flushWithOutcomes(store, batch)
 	var updated int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM host_security_events WHERE agent_id = $1 AND signal_outcome = 'accepted'`, agent).Scan(&updated); err != nil || updated != 2 {
 		t.Fatalf("%d events updated, want 2, %d counted failed: %v", updated, store.ingestionCounter(agent).failed.Load(), err)
+	}
+}
+
+// An update whose event was found but that could not be written in the turn's time, because
+// compressing the chunk holds writes back, goes back once. The held lock stands for a compression
+// of 12 s against the writer's 10 s, both cut to a tenth.
+func TestDBOutcomeUpdatesBehindALockGoBackOnce(t *testing.T) {
+	pool, agent, _ := hostRowsDB(t)
+	ctx := context.Background()
+	store := &HostEventStore{pool: pool}
+	event := TraceEventRow{EventID: "held", EventTime: time.Now(), SeverityName: "critical"}
+	store.outCh = make(chan secWriteEntry, 1)
+	store.flushSecurityBatch([]secWriteEntry{{agentID: agent, e: event}})
+	update := event
+	update.OutcomeUpdate, update.SignalOutcome = true, "accepted"
+	hold := func() func() {
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The mode compression takes: rows can be read, not written.
+		if _, err := tx.Exec(ctx, `LOCK TABLE host_security_events IN EXCLUSIVE MODE`); err != nil {
+			t.Fatal(err)
+		}
+		return func() { _ = tx.Rollback(ctx) }
+	}
+	turn := func(batch []secWriteEntry) []secWriteEntry {
+		for _, entry := range batch {
+			store.outShare.take("", entry.agentID, 1, hostQueueRows)
+		}
+		return store.writeOutcomes(batch, time.Second)
+	}
+	stored := func() (outcome string) {
+		if err := pool.QueryRow(ctx, `SELECT signal_outcome FROM host_security_events WHERE agent_id = $1`, agent).Scan(&outcome); err != nil {
+			t.Fatal(err)
+		}
+		return outcome
+	}
+
+	release := hold()
+	time.AfterFunc(1200*time.Millisecond, release)
+	left := turn([]secWriteEntry{{agentID: agent, e: update}})
+	if failed := store.ingestionCounter(agent).failed.Load(); len(left) != 1 || failed != 0 {
+		t.Fatalf("%d updates left and %d failed behind the lock, want 1 and 0", len(left), failed)
+	}
+	if left = store.writeOutcomes(left, time.Second); len(left) != 0 || stored() != "accepted" {
+		t.Fatalf("%d updates left, outcome %q after the lock", len(left), stored())
+	}
+
+	release = hold()
+	defer release()
+	left = turn([]secWriteEntry{{agentID: agent, e: update}})
+	if left = store.writeOutcomes(left, time.Second); len(left) != 0 || store.ingestionCounter(agent).failed.Load() != 1 {
+		t.Fatalf("%d updates left after a second turn behind the lock", len(left))
+	}
+	if held := store.outShare.total(); held != 0 {
+		t.Errorf("%d updates still held", held)
 	}
 }
 
@@ -299,10 +357,10 @@ func TestDBOutcomeUpdatesLeaveCompressedChunksAlone(t *testing.T) {
 	store := &HostEventStore{pool: strict}
 
 	event := TraceEventRow{EventID: "now", EventTime: time.Now(), SeverityName: "critical"}
-	flushWithOutcomes(store, []secWriteEntry{{agent, event}})
+	flushWithOutcomes(store, []secWriteEntry{{agentID: agent, e: event}})
 	event.OutcomeUpdate = true
 	for range 8 { // PostgreSQL considers a generic plan from the sixth run of a prepared statement
-		flushWithOutcomes(store, []secWriteEntry{{agent, event}})
+		flushWithOutcomes(store, []secWriteEntry{{agentID: agent, e: event}})
 	}
 	if n := store.ingestionCounter(agent).failed.Load(); n != 0 {
 		t.Fatalf("%d updates failed beside a compressed chunk", n)

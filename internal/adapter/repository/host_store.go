@@ -328,6 +328,7 @@ const hostStoreCloseWait = 15 * time.Second
 type secWriteEntry struct {
 	agentID string
 	e       TraceEventRow
+	retried bool // an outcome update that already went back after a blocked write
 }
 
 type enfWriteEntry struct {

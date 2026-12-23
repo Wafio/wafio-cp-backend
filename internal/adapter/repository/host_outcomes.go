@@ -22,7 +22,7 @@ const (
 	outcomeContendedBudget = 4 * time.Second
 	// outcomeSpan bounds the event times one statement changes: a compressed chunk decompresses all of
 	// the agent's rows between them.
-	outcomeSpan = time.Minute
+	outcomeSpan = time.Second
 )
 
 // Outcome updates take two statements, both naming the agent and the time range as constants so that a
@@ -75,28 +75,30 @@ type outcomeRow struct {
 }
 
 // queueOutcomes hands the outcome updates of a written batch to their writer, only now that their
-// events are committed. It never waits: an update the queue has no room for is counted as failed.
+// events are committed. It never waits: an update the queue has no room for is counted as rejected.
 // down: the database did not answer the copy, and asking it again would only spend another timeout.
 func (s *HostEventStore) queueOutcomes(batch []secWriteEntry, down bool) {
-	dropped := 0
+	dropped := map[string]int{} // by account
 	for _, entry := range batch {
 		if !entry.e.OutcomeUpdate {
 			continue
 		}
-		if !down {
-			owner, _ := s.owners.Load(entry.agentID)
-			account, _ := owner.(string)
-			// Held until written, and this is the only sender, so an admitted row does not wait.
-			if s.outShare.take(account, entry.agentID, 1, cap(s.outCh)-s.outShare.total()) {
-				s.outCh <- entry
-				continue
-			}
-			dropped++
+		if down {
+			s.writeFailed(entry.agentID)
+			continue
 		}
-		s.writeFailed(entry.agentID)
+		owner, _ := s.owners.Load(entry.agentID)
+		account, _ := owner.(string)
+		// Held until written, and this is the only sender, so an admitted row does not wait.
+		if s.outShare.take(account, entry.agentID, 1, cap(s.outCh)-s.outShare.total()) {
+			s.outCh <- entry
+			continue
+		}
+		dropped[account]++
+		s.ingestionCounter(entry.agentID).rejected.Add(1)
 	}
-	if dropped > 0 {
-		log.Printf("[host_store] outcome queue full: %d updates dropped", dropped)
+	for account, n := range dropped {
+		log.Printf("[host_store] outcome queue full: %d updates of account %q dropped", n, account)
 	}
 }
 
@@ -153,6 +155,7 @@ type outcomeTurn struct {
 	until          time.Time // no search starts after this
 	found, missed  []bool    // by row number: the row was updated, or no event matches it
 	settled, ended bool      // a row was updated or missed, the share of time ran out
+	blocked        bool      // the time ran out while matched rows waited to be written
 }
 
 // over says whether to leave the rest for the next turn: only once a row is settled, so that every
@@ -233,6 +236,12 @@ func (s *HostEventStore) writeOutcomes(batch []secWriteEntry, budget time.Durati
 		case again && !t.missed[n]:
 			left = append(left, entry)
 			continue
+		// Compressing a chunk holds its rows' writes back for a while: what the turn could not
+		// settle for that goes back once.
+		case t.blocked && !t.missed[n] && !entry.retried:
+			entry.retried = true
+			left = append(left, entry)
+			continue
 		default:
 			s.writeFailed(entry.agentID)
 			if !t.missed[n] {
@@ -308,6 +317,7 @@ func (s *HostEventStore) tryOutcomes(t *outcomeTurn, g outcomeGroup, rows []outc
 			end++
 		}
 		if err := s.setOutcomes(t.ctx, g.agentID, matches[:end], set, t.found); err != nil {
+			t.blocked = t.blocked || t.ctx.Err() != nil
 			return err
 		}
 		t.settled = true
