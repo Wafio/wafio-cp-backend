@@ -21,7 +21,7 @@ func TestDBStoredValuesOverTheLimitsSaveAgain(t *testing.T) {
 	tok := f.tokens["owner"]
 	agentID, appID := createTestRoute(t, f, "stored-values", 8284, nil)
 
-	heavy := "[" + strings.Repeat(`\x{41}-\x{1e942}`, 17) + "]"
+	heavy := "[" + strings.Repeat("A-\U0001e942", 34) + "]"
 	policy := func(paths ...string) map[string]any {
 		list := []any{}
 		for _, p := range paths {

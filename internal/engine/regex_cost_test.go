@@ -36,7 +36,8 @@ func TestClassCostCountsEveryNotation(t *testing.T) {
 		}
 	}
 	for p, want := range map[string]int{
-		`[a-z0-9_-]+`: 26, `\d\s\w[[:alpha:]]`: 0, `/api/v1/foo-bar`: 0, `[\x00-\x40]`: 0, `\\pL`: 0, `a\-z`: 0,
+		`[a-z0-9_-]+`: 26, `/api/v1/foo-bar`: 0, `[\x00-\x40]`: 0, `\\pL`: 0, `a\-z`: 0, `\\d\\w`: 0,
+		`\d\s\w[[:alpha:]]`: 4 * namedClassCost, `\D\S\W[[:^digit:]]`: 4 * namedClassCost,
 		`\pL\p{Han}\PL\P{^Greek}`: 4 * unicodeClassCost,
 	} {
 		if got := classCost(p); got != want {
@@ -73,9 +74,8 @@ func TestClassCostIsCheckedBeforeParse(t *testing.T) {
 	if _, err := regexProgram(atMax, MaxRuleRegexProgram); err != nil {
 		t.Errorf("at the limit: %v", err)
 	}
-	// A class of n ranges of 125186 runes each: 16 pass, 17 do not.
-	wide := func(n int) string { return "[" + strings.Repeat(`\x{41}-\x{1e942}`, n) + "]" }
-	over, half, third := wide(17), wide(9), wide(8)
+	// 33 ranges of wideRanges pass, 34 do not.
+	over, half, third := wideRanges(34), wideRanges(18), wideRanges(16)
 
 	cond := func(v string) RuleCondition { return RuleCondition{Field: "path", Operator: "matches", Value: v} }
 	rule := func(match string, comps []string, conds ...RuleCondition) TuningRule {
@@ -97,7 +97,7 @@ func TestClassCostIsCheckedBeforeParse(t *testing.T) {
 		}
 		return e
 	}
-	ua := func(n int) []string { return slices.Repeat([]string{wide(3)}, n) }
+	ua := func(n int) []string { return slices.Repeat([]string{wideRanges(6)}, n) }
 
 	for name, tc := range map[string]struct {
 		run  func() error
@@ -115,7 +115,7 @@ func TestClassCostIsCheckedBeforeParse(t *testing.T) {
 	} {
 		var err error
 		got := allocatedBytes(func() { err = tc.run() })
-		if !errors.Is(err, ErrRuleRegexTooComplex) && (err == nil || !strings.Contains(err.Error(), "too many characters")) {
+		if !errors.Is(err, ErrRuleRegexTooComplex) {
 			t.Errorf("%s: got %v", name, err)
 			continue
 		}
@@ -147,7 +147,7 @@ func TestClassCostIsCheckedBeforeParse(t *testing.T) {
 		}, "bot_protection.ua_allowlist[2]"},
 	} {
 		err := tc.run()
-		if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "too many characters") {
+		if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "regexes together span more than 4194304 characters") {
 			t.Errorf("%s: got %v, want %q", name, err, tc.want)
 		}
 	}

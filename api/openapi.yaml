@@ -21358,7 +21358,7 @@ components:
       additionalProperties: false
     CustomRuleCondition:
       type: object
-      description: 'One predicate of a GUI rule or of a tuning scope. A regex is an RE2 pattern of at most 256 compiled instructions. The character class ranges of one rule may span 2097152 characters in all, a \p or \P class counting as 4096.'
+      description: 'One predicate of a GUI rule or of a tuning scope. A regex is an RE2 pattern of at most 256 compiled instructions. The character class ranges of all regexes of one rule may span 4194304 characters in all. Every x-y in a pattern counts, a \p or \P class counts as 4096, and \w, \s, \d, their negations and [:name:] as 32.'
       properties:
         field:
           type: string
@@ -21622,7 +21622,7 @@ components:
               type:
                 - array
                 - 'null'
-              description: 'Request parts the tuning covers: request, args, query:<name>, form:<field>, json:<pointer>, header:<name>, cookie:<name>, multipart:filename, multipart:content_type, multipart:<field>, multipart:filename:<field>. A save and a dry run take at most 256, each at most 2048 bytes.'
+              description: 'Request parts the tuning covers: request, args, query:<name>, form:<field>, json:<pointer>, header:<name>, cookie:<name>, multipart:filename, multipart:content_type, multipart:<field>, multipart:filename:<field>. A save and a dry run take at most 256, each at most 2048 bytes, and with match regex their character class ranges span at most 4194304 characters in all.'
               items:
                 type: string
                 description: Component selector.
@@ -32854,7 +32854,7 @@ components:
           description: Treat an empty or '-' User-Agent as a bot.
         ua_blocklist:
           type: array
-          description: 'User-Agent substrings or regular expressions that mark a bot. Added to the built-in list. A save takes at most 2000 entries of 1024 bytes, each a valid RE2 pattern on its own, with character class ranges spanning at most 2097152 characters in all lists together.'
+          description: 'User-Agent substrings or regular expressions that mark a bot. Added to the built-in list. A save takes at most 2000 entries of 1024 bytes, each a valid RE2 pattern on its own, with character class ranges spanning at most 4194304 characters in all lists together, counted as for a rule condition.'
           items:
             type: string
         ua_allowlist:
@@ -33150,7 +33150,7 @@ components:
       properties:
         path:
           type: string
-          description: 'Path pattern: prefix or exact string, or an RE2 regex when match is regex. Required, at most 500 bytes. A save also refuses a regex that compiles to more than 2048 RE2 instructions, or regexes whose character class ranges span more than 2097152 characters in all; a stored one still loads.'
+          description: 'Path pattern: prefix or exact string, or an RE2 regex when match is regex. Required, at most 500 bytes. A save also refuses a regex that compiles to more than 2048 RE2 instructions, or regexes whose character class ranges span more than 4194304 characters in all, counted as for a rule condition; a stored one still loads.'
           maxLength: 500
         match:
           type: string

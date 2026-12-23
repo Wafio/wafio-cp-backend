@@ -204,7 +204,7 @@ func TestLongRuleErrorsReachTheClient(t *testing.T) {
 
 // A save adds the class cost of a rule's regexes up, as the dry run does.
 func TestSaveClassCostCoversTheRule(t *testing.T) {
-	heavy := cond("path", "matches", "["+strings.Repeat(`\pL`, 300)+"]")
+	heavy := cond("path", "matches", "["+strings.Repeat(`\pL`, 600)+"]")
 	if err := validateCustomRuleBody("gui", "block", "and", []domain.CustomRuleCondition{heavy}, "", nil, nil); err != nil {
 		t.Fatalf("one: %v", err)
 	}

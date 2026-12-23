@@ -7,8 +7,8 @@ import (
 	"testing"
 )
 
-// wideRanges has n ranges of 125186 runes each: 16 are within the class limit, 17 are not.
-func wideRanges(n int) string { return "[" + strings.Repeat(`\x{41}-\x{1e942}`, n) + "]" }
+// wideRanges has n ranges of 125186 runes each: 33 are within the class limit, 34 are not.
+func wideRanges(n int) string { return "[" + strings.Repeat("A-\U0001e942", n) + "]" }
 
 func numbered(prefix string, n int) []string {
 	out := make([]string, n)
@@ -57,7 +57,7 @@ func goodBots(entries ...string) map[string]any {
 
 func TestStoredValuesPassTheNewLimits(t *testing.T) {
 	bigProgram := "a{1000}a{1000}a{1000}"
-	heavy := wideRanges(17)
+	heavy := wideRanges(34)
 	longUA := strings.Repeat("a", maxUAPatternLen+1)
 	longComp := "query:" + strings.Repeat("a", MaxValueLen)
 
@@ -114,7 +114,7 @@ func TestStoredListOverItsLimitMayShrink(t *testing.T) {
 }
 
 func TestStoredValuesAreOutsideTheSharedClassSum(t *testing.T) {
-	old, added := wideRanges(16), wideRanges(16)+"x"
+	old, added := wideRanges(33), wideRanges(33)+"x"
 	doc := rulesDoc(t, regexPaths(old, added))
 	if err := ValidateRulesJSONForSave(doc); err == nil {
 		t.Error("two new paths at the limit each must exceed the sum")
@@ -144,7 +144,7 @@ func TestStoredConfigIsReadOnlyWhenAsked(t *testing.T) {
 }
 
 func TestStoredRuleValues(t *testing.T) {
-	heavy := wideRanges(17)
+	heavy := wideRanges(34)
 	cond := func(v string) RuleCondition { return RuleCondition{Field: "path", Operator: "matches", Value: v} }
 	stored := func() *StoredValues { return NewStoredRule([]RuleCondition{cond(heavy)}, TuningTarget{}) }
 
@@ -173,7 +173,7 @@ func TestStoredRuleValues(t *testing.T) {
 
 // Rollback takes an older document as before: the class limit is on saves only.
 func TestRollbackIgnoresTheClassLimit(t *testing.T) {
-	if err := ValidateRulesJSON(rulesDoc(t, tunedPath("regex", "query:"+wideRanges(17)))); err != nil {
+	if err := ValidateRulesJSON(rulesDoc(t, tunedPath("regex", "query:"+wideRanges(34)))); err != nil {
 		t.Error(err)
 	}
 }

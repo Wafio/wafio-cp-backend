@@ -37,7 +37,8 @@ import (
 // compile to 202; `[\p{L}\p{N}]{1000}` (1002) is rejected.
 const MaxRuleRegexProgram = 256
 
-// ErrRuleRegexTooComplex marks a pattern over MaxRuleRegexProgram.
+// ErrRuleRegexTooComplex marks a pattern over its program limit (MaxRuleRegexProgram,
+// maxPathRegexProgram for a path) and regexes that together are over maxClassCost.
 var ErrRuleRegexTooComplex = errors.New("regex too complex")
 
 // RuleRegexError is the save-time verdict on a pattern: "" when it compiles
@@ -117,8 +118,10 @@ func boundedSimplify(re *syntax.Regexp, limit int) (*syntax.Regexp, int) {
 // a dry run sum both, in runes, over the new regexes of one document or rule and hold the sum to
 // maxClassCost.
 const (
-	maxClassCost     = 1 << 21
+	maxClassCost     = 1 << 22
 	unicodeClassCost = 1 << 12
+	// \w, \s, \d, their negations and [:name:] hold about this many runes or fewer.
+	namedClassCost = 32
 	// unicode.SimpleFold has no pairs outside these.
 	firstFoldRune = 'A'
 	lastFoldRune  = 0x1e943
@@ -130,8 +133,11 @@ func classCost(pattern string) int {
 	cost := 0
 	before, last, dash := rune(-1), rune(-1), false
 	for s := pattern; s != ""; {
-		if strings.HasPrefix(s, `\p`) || strings.HasPrefix(s, `\P`) {
+		switch {
+		case strings.HasPrefix(s, `\p`) || strings.HasPrefix(s, `\P`):
 			cost += unicodeClassCost
+		case strings.HasPrefix(s, "[:") || len(s) > 1 && s[0] == '\\' && strings.IndexByte("wWsSdD", s[1]) >= 0:
+			cost += namedClassCost
 		}
 		r, n := classRune(s)
 		if dash && before >= 0 && r >= 0 {
@@ -180,7 +186,7 @@ func classRune(s string) (rune, int) {
 
 func checkClassCost(cost int) error {
 	if cost > maxClassCost {
-		return fmt.Errorf("%w: its character classes span too many characters", ErrRuleRegexTooComplex)
+		return fmt.Errorf("%w: the character ranges of all regexes together span more than %d characters", ErrRuleRegexTooComplex, maxClassCost)
 	}
 	return nil
 }
