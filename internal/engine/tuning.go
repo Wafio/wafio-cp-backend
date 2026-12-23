@@ -81,20 +81,10 @@ func matchTuningScope(s *TuningScope, ctx *WAFRuleContext) bool {
 	if len(s.Conditions) == 0 {
 		return true
 	}
-	logic := strings.ToLower(strings.TrimSpace(s.Logic))
-	if logic != "or" {
-		logic = "and"
-	}
-	for i := range s.Conditions {
-		match := evalCondition(&s.Conditions[i], ctx)
-		if logic == "or" && match {
-			return true
-		}
-		if logic == "and" && !match {
-			return false
-		}
-	}
-	return logic == "and"
+	or := strings.ToLower(strings.TrimSpace(s.Logic)) == "or"
+	held, _ := conditionsHold(s.Conditions, or, ctx, func(c *RuleCondition) bool { return evalCondition(c, ctx) })
+	// A tuning rule exempts: not on the body after a budget of it ran out.
+	return held && !ctx.bodyBudgetSpent(s.Conditions)
 }
 
 // CanonicalScanMode reads a tuning scan_mode as the pipeline does: trimmed, lower case, with crs_only

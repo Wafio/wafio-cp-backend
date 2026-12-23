@@ -32,6 +32,9 @@ type RuleCondition struct {
 	// BodyScope restricts json pointer matching to keys or values
 	// ("all"|"key"|"value", default "all"). JSON body fields only.
 	BodyScope string `json:"body_scope,omitempty"`
+	// EachValue lets a condition of a block, challenge or log rule also hold for any one value of its
+	// target.
+	EachValue bool `json:"each_value,omitempty"`
 }
 
 // CustomGUIRule is a visual condition rule evaluated pre-semantic.
@@ -78,6 +81,12 @@ type WAFRuleContext struct {
 	Parsed        *ParsedBody       // content-type-aware body parse (parsed_body.go)
 	// RegexBudget bounds this request's regex condition work. nil = unlimited.
 	RegexBudget *RegexBudget
+	// The values of a header or cookie name that Headers or Cookies do not show.
+	MoreHeaders, MoreCookies []FormValue
+	// Work bounds testing single values and records what rules could not read. nil = unlimited.
+	Work *RuleWork
+	// CPU bounds what a dry run may cost, over the rule and its trace. nil = unlimited.
+	CPU *DryRunWork
 
 	// Post-decision context, read by the score, action and detected conditions.
 	Score    float64
@@ -160,71 +169,61 @@ func matchGUIRule(r *CustomGUIRule, ctx *WAFRuleContext) bool {
 	if len(r.Conditions) == 0 {
 		return false
 	}
-	logic := strings.ToLower(r.Logic)
-	if logic != "or" {
-		logic = "and"
+	or := strings.ToLower(r.Logic) == "or"
+	restricting := restricts(r.Action)
+	holds := func(ctx *WAFRuleContext) (bool, bool) {
+		return conditionsHold(r.Conditions, or, ctx, func(c *RuleCondition) bool { return ruleCondition(restricting, c, ctx) })
 	}
-	for _, cond := range r.Conditions {
-		match := evalCondition(&cond, ctx)
-		if logic == "or" && match {
-			return true
-		}
-		if logic == "and" && !match {
-			return false
-		}
+	hit, read := holds(ctx)
+	// Some frameworks ignore data after a document and some refuse the body: a rule that restricts
+	// also holds on the reading with nothing of such a body.
+	if !hit && read && restricting && ctx.hasTrailingData() {
+		hit, _ = holds(ctx.withoutBody())
 	}
-	return logic == "and"
+	// An allow rule does not apply when it read a body it could not see all of, when a regex of the request
+	// went without its text, or when it reads the body after a budget of the body ran out.
+	return hit && (restricting || (!read || !ctx.Parsed.Unread) &&
+		!ctx.RegexBudget.textSpent() && !ctx.bodyBudgetSpent(r.Conditions))
 }
 
-// evalCondition resolves the field value, applies per-condition transforms,
-// evaluates the operator, then honors Negate.
-func evalCondition(c *RuleCondition, ctx *WAFRuleContext) bool {
-	value := conditionValue(c, ctx)
-	if isRegexOperator(c.Operator) {
-		// An invalid or over-budget pattern never matches, negated or not:
-		// a negated condition that cannot match would match every request.
-		// Neither does one the request's regex budget cannot pay for;
-		// the caller then marks the verdict incomplete.
-		e := ruleRegexLookup(c.Value)
-		if e.re == nil || !ctx.RegexBudget.charge(e.insts, len(value)) {
-			return false
-		}
-		return e.re.MatchString(value) != c.Negate
-	}
-	matched := evalOperator(c.Operator, c.Value, value, c.CaseSensitive)
-	if c.Negate {
-		return !matched
-	}
-	return matched
+// maxDryRunWork bounds what one dry run may cost, the rule and its trace together, in units of one regex
+// instruction over one byte, a few nanoseconds each: about a second of one core.
+const maxDryRunWork = 1 << 27
+
+// ErrDryRunWork refuses a dry run that would cost more. A save is not affected, and a smaller sample
+// tries the same rule.
+var ErrDryRunWork = errors.New("the sample is too large for these conditions: shorten the sample or the patterns")
+
+// DryRunWork is what a dry run may still spend. nil = unlimited.
+type DryRunWork struct {
+	left meter
+	// regexes holds the patterns compiled for this dry run: they are not registered, and compiling one
+	// for each value it is held against would cost more than holding it.
+	regexes map[string]ruleRegexEntry
 }
 
-// conditionValue is the field value a condition compares, after its transforms.
-func conditionValue(c *RuleCondition, ctx *WAFRuleContext) string {
-	value := getFieldValue(c.Field, c.BodyScope, ctx)
-	if len(c.Transforms) > 0 {
-		value = applyTransformsSafe(value, c.Transforms)
-	}
-	return value
+// NewDryRunWork returns the budget of one dry run.
+func NewDryRunWork() *DryRunWork {
+	return &DryRunWork{left: meter{left: maxDryRunWork}, regexes: map[string]ruleRegexEntry{}}
 }
 
-// maxWildcardWork bounds the wildcard matching of one dry run, in pattern bytes × value bytes:
-// filepath.Match costs that product, a few nanoseconds a unit at worst.
-const maxWildcardWork = 1 << 27
-
-// CheckWildcardWork refuses a dry run whose wildcard conditions would take too long against ctx.
-// A save is not affected, and a smaller sample tries the same rule.
-func CheckWildcardWork(conds []RuleCondition, ctx *WAFRuleContext) error {
-	work := 0
-	for i := range conds {
-		if conds[i].Operator == "wildcard" {
-			work += len(conds[i].Value) * len(conditionValue(&conds[i], ctx))
-		}
+func (w *DryRunWork) regex(pattern string) ruleRegexEntry {
+	if w == nil {
+		return ruleRegexLookup(pattern)
 	}
-	if work > maxWildcardWork {
-		return errors.New("the sample is too large for these wildcard patterns: shorten the sample or the patterns")
+	e, ok := w.regexes[pattern]
+	if !ok {
+		e = ruleRegexLookup(pattern)
+		w.regexes[pattern] = e
 	}
-	return nil
+	return e
 }
+
+// pays takes the cost of work about to be done; false when it must not be.
+func (w *DryRunWork) pays(cost int) bool { return w == nil || w.left.take(int64(cost)) }
+
+// Exceeded reports that something was left undone, so that the dry run has no answer.
+func (w *DryRunWork) Exceeded() bool { return w != nil && w.left.spent }
 
 // evalOperator applies an operator to a RESOLVED value. caseSensitive only
 // affects string operators (default insensitive); regex is always sensitive.
@@ -378,8 +377,28 @@ func containsWordBounded(hay, needle string) bool {
 // param: match the way apps bind them (engine/field_names.go: case, PHP
 // spellings, bracket names by dot path, every value of a repeated name);
 // json: pointers match keys case-insensitively and take "*" segments.
-// bodyScope is the per-condition BodyScope, used by json fields only.
-func getFieldValue(field, bodyScope string, ctx *WAFRuleContext) string {
+// bodyScope is the per-condition BodyScope, used by json fields only. With
+// last, only the last value of a repeated JSON name is read.
+func getFieldValue(field, bodyScope string, last bool, ctx *WAFRuleContext) string {
+	base, _ := splitField(field)
+	p := ctx.jsonBody()
+	if p == nil || base != "json" && base != "param" {
+		return readFieldValue(field, bodyScope, last, ctx)
+	}
+	key := textKey{field, bodyScope, last}
+	text, kept := p.texts[key]
+	if !kept {
+		text = readFieldValue(field, bodyScope, last, ctx)
+		ctx.CPU.pays(len(text))
+		if p.texts == nil {
+			p.texts = map[textKey]string{}
+		}
+		p.texts[key] = text
+	}
+	return text
+}
+
+func readFieldValue(field, bodyScope string, last bool, ctx *WAFRuleContext) string {
 	base, name, hasName := strings.Cut(field, ":")
 	switch strings.ToLower(base) {
 	case "path":
@@ -410,27 +429,17 @@ func getFieldValue(field, bodyScope string, ctx *WAFRuleContext) string {
 		}
 		return strconv.Itoa(ctx.Parsed.FilesCount)
 	case "json":
-		return jsonFieldValue(ctx.Parsed, name, bodyScope) // empty name = whole doc
+		return jsonFieldValue(ctx.jsonBody(), name, bodyScope, last) // empty name = whole doc
 	case "header":
 		if !hasName {
 			return ""
 		}
-		for k, v := range ctx.Headers {
-			if strings.EqualFold(k, name) {
-				return v
-			}
-		}
-		return ""
+		return shownValue(ctx.Headers, name)
 	case "cookie":
 		if !hasName {
 			return ""
 		}
-		for k, v := range ctx.Cookies {
-			if strings.EqualFold(k, name) {
-				return v
-			}
-		}
-		return ""
+		return shownValue(ctx.Cookies, name)
 	case "query":
 		if !hasName {
 			return ctx.Query // raw query string
@@ -450,7 +459,7 @@ func getFieldValue(field, bodyScope string, ctx *WAFRuleContext) string {
 		if !hasName {
 			return ""
 		}
-		return paramFieldValue(ctx, name)
+		return strings.Join(paramValueList(ctx, name, last), "\n")
 	}
 	return ""
 }
@@ -481,16 +490,11 @@ func partNamed(f *FormField, part MultipartPart) bool {
 	return false
 }
 
-// paramFieldValue joins ("\n") every value a name or dot path names in the
-// query string and in the body, whatever its type (paramValueList).
-func paramFieldValue(ctx *WAFRuleContext, field string) string {
-	return strings.Join(paramValueList(ctx, field), "\n")
-}
-
 // paramValueList lists every value a name or dot path names in the query
 // string and in the body: form and multipart fields as formValueList reads
-// them, JSON by WalkJSONPath (a named object or array gives all its scalars).
-func paramValueList(ctx *WAFRuleContext, field string) []string {
+// them, JSON by followJSONPath (a named object or array gives all its
+// scalars), with last only the last of a repeated JSON name.
+func paramValueList(ctx *WAFRuleContext, field string, last bool) []string {
 	vals := formValueList(ParseFormPairs(ctx.Query), field)
 	if p := ctx.Parsed; p != nil {
 		vals = append(vals, formValueList(p.FormPairs, field)...)
@@ -500,36 +504,16 @@ func paramValueList(ctx *WAFRuleContext, field string) []string {
 				vals = append(vals, part.Value)
 			}
 		}
-		if p.JSON != nil {
-			WalkJSONPath(p.JSON, field, func(v any) { vals = appendJSONScalars(vals, v) })
+		if p := ctx.jsonBody(); p != nil {
+			followJSONPath(p.JSON, field, last, func(v any) {
+				anyScalar(v, last, func(s string) bool {
+					vals = append(vals, s)
+					return false
+				})
+			})
 		}
 	}
 	return vals
-}
-
-// appendJSONScalars appends v if it is a scalar, else every scalar below it
-// (object keys in sorted order).
-func appendJSONScalars(out []string, v any) []string {
-	switch node := v.(type) {
-	case map[string]any:
-		keys := make([]string, 0, len(node))
-		for k := range node {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
-			out = appendJSONScalars(out, node[k])
-		}
-	case []any:
-		for _, e := range node {
-			out = appendJSONScalars(out, e)
-		}
-	default:
-		if s, ok := scalarToString(v); ok {
-			out = append(out, s)
-		}
-	}
-	return out
 }
 
 // multipartFieldValue resolves multipart:<...> field variants:

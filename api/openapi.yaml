@@ -9157,7 +9157,7 @@ paths:
     post:
       operationId: WafCustomRulesHandler_ValidateGUI
       summary: Dry-run rule conditions against a sample request
-      description: 'Evaluates GUI conditions (mode gui or omitted) or a tuning scope (mode tuning) against sample_request without saving anything. Returns whether the rule would fire, the action it would take (empty for tuning or when it does not match) and a readable trace. sample_request keys: method, path, query, ip, country, user_agent, body, headers (map), cookies (map), content_type. The body is at most 1 MiB and the other strings, header and cookie names included, at most 64 KiB together. As on an agent, a body condition reads the first 4 KiB, json, form and multipart conditions read the first 64 KiB (a JSON body cut there does not parse, so json conditions see nothing), and regex conditions share the regex budget of one request (the trace says when it runs out). A sample too large for the wildcard conditions, pattern bytes times value bytes over 134217728 in all, answers 400; a smaller sample tries the same rule.'
+      description: 'Evaluates GUI conditions (mode gui or omitted) or a tuning scope (mode tuning) against sample_request without saving anything. Returns whether the rule would fire, the action it would take (empty for tuning or when it does not match) and a readable trace. sample_request keys: method, path, query, ip, country, user_agent, body, headers (map), cookies (map), content_type. The body is at most 1 MiB and the other strings, header and cookie names included, at most 64 KiB together. As on an agent, a body condition reads the first 4 KiB, json conditions read a JSON body up to 1 MiB, form and multipart conditions read the first 64 KiB, and the budgets of one request apply (coverage and the trace say when a condition could not be evaluated). A dry run that would take more than about a second of processor time, counted as regex instructions or wildcard pattern bytes times the bytes read, the rule and its trace together, answers 400; a smaller sample tries the same rule.'
       tags:
         - Applications
         - WAF agents
@@ -9206,8 +9206,11 @@ paths:
                   $ref: '#/components/schemas/CustomRuleTuning'
                 sample_request:
                   type: object
-                  description: 'Sample request: method, path, query, ip, country, user_agent, body, content_type (strings), headers and cookies (string maps). Missing keys are empty; unknown keys are ignored.'
+                  description: 'Sample request: method, path, query, ip, country, user_agent, body, content_type (strings), headers and cookies (maps of a name to a string, or to a list of strings for a name the request carries more than once; a condition without each_value shows the first of a header and the last of a cookie). Missing keys are empty; unknown keys are ignored.'
                   additionalProperties: true
+                rule_id:
+                  type: string
+                  description: 'The stored rule this dry run previews: conditions without each_value take what a save of that rule would give them. Without it, a stored rule with the same conditions is used.'
               additionalProperties: false
             example:
               mode: gui
@@ -9235,6 +9238,15 @@ paths:
                   action:
                     type: string
                     description: Action the rule would take; empty when it does not match and always empty for tuning.
+                  coverage:
+                    type: array
+                    description: What the rules could not evaluate, as an agent flags its decision. Left out when they evaluated everything.
+                    items:
+                      type: string
+                      enum:
+                        - regex_budget
+                        - rule_body_unread
+                        - rule_value_limit
                   trace:
                     type: array
                     description: Per-condition results and a summary line.
@@ -10286,7 +10298,7 @@ paths:
     get:
       operationId: WAFAgentHandler_GetAppAgent
       summary: Get the WAF agent assigned to an application
-      description: Returns the WAF agent that serves the application, the enforcement mode and script_rules (whether it can run script rules, true, false, or null when unknown). Answers 404 WAF_AGENT_NOT_ASSIGNED when no agent is assigned.
+      description: Returns the WAF agent that serves the application, the enforcement mode script_rules (whether it can run script rules, true, false, or null when unknown) and rule_each_value (whether it applies each_value in custom rules). Answers 404 WAF_AGENT_NOT_ASSIGNED when no agent is assigned.
       tags:
         - Applications
         - WAF agents
@@ -10306,6 +10318,7 @@ paths:
                 agent_id: a1f0c2d4-8e5b-4a77-b1c9-5d1c2e3f4a5b
                 mode: block
                 script_rules: true
+                rule_each_value: true
         '401':
           description: 'Missing, invalid or revoked token. Codes: UNAUTHORIZED, TOKEN_REVOKED.'
           content:
@@ -20693,10 +20706,16 @@ components:
             - boolean
             - 'null'
           description: Whether that agent can run script rules, as it reported in its last Hello. true = it can; false = its Hello carries no_script_rules, so a script rule would leave every request of the application unfinished (LOG); null = unknown (never connected, an agent built before Hello.features existed, or the value could not be read). Always present.
+        rule_each_value:
+          type:
+            - boolean
+            - 'null'
+          description: Whether that agent applies each_value in a condition of a custom rule, as it reported in its last Hello. false = it is older and reads such a condition as if each_value were absent; null = unknown (never connected, or the value could not be read). Always present.
       required:
         - agent_id
         - mode
         - script_rules
+        - rule_each_value
       additionalProperties: false
     AppWafDecisionPage:
       type: object
@@ -21344,6 +21363,9 @@ components:
         regex_error:
           type: string
           description: Why a regex of the rule is invalid or over the 256-instruction budget; empty when all regexes are usable. Agents drop a rule with a regex error when they load the bundle. Also empty for a pattern past what one response checks.
+        each_value_note:
+          type: string
+          description: Only in the answer to an update, when each_value is off for a condition because it cannot be told which stored condition, if any, it replaces. It names the conditions by number, from 1.
       required:
         - id
         - app_id
@@ -21403,6 +21425,9 @@ components:
         case_sensitive:
           type: boolean
           description: Compare case-sensitively. Omitted when false.
+        each_value:
+          type: boolean
+          description: 'In a block, challenge or log rule, also hold when the condition holds for any one value of its target: of a JSON body, a repeated query or form name, a header or a cookie. Off, a condition reads its target as one text. Omitted when false. A create or update that does not send it keeps the value of the stored condition it replaces: the one equal in everything else, or else, when one condition of a field is left on each side and both have the same operator, that one. Where that cannot be told it is off, and each_value_note says for which conditions. false removes it. An agent applies it only when the assignment reports rule_each_value true.'
         transforms:
           type: array
           description: Transformations applied to the request value before comparing, in order (at most 16). Omitted when none.

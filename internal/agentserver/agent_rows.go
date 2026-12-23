@@ -227,7 +227,7 @@ func (s *Server) storeAgentFeatures(projectID, agentID string, features []string
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	if err := w.UpdateAgentFeatures(ctx, projectID, agentID, engine.AgentScriptRules(features), engine.AgentMaintenanceMode(features),
-		engine.AgentTLSCertificates(features), hostBound); err != nil {
+		engine.AgentTLSCertificates(features), engine.AgentRuleEachValue(features), hostBound); err != nil {
 		log.Printf("[agentserver] store agent features failed project=%s agent=%s: %v", projectID, agentID, err)
 	}
 }
