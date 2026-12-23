@@ -182,6 +182,9 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 		// body is not copied into form values before a handler looks at it, which an upload of a
 		// private key would otherwise leave behind.
 		DisablePreParseMultipartForm: true,
+		// Handlers pass request strings to goroutines, such as a push to the agents. Without this
+		// the next request on the connection overwrites them.
+		Immutable: true,
 	})
 	// First: every later middleware and handler reads the resolved client
 	// address through c.IP() (server.trusted_proxies; never Fiber's
