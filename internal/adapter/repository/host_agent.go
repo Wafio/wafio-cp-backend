@@ -233,18 +233,6 @@ func (r *EBPFRepo) UpsertUnattachedAgent(ctx context.Context, projectID, name, k
 	return "", err
 }
 
-// UpdateAgentCallbackURL is a no-op retained for backward compatibility.
-// The callback_url column was dropped in migration 000031; agents now communicate
-// via the bidirectional gRPC stream instead of the old HTTP callback model.
-func (r *EBPFRepo) UpdateAgentCallbackURL(ctx context.Context, projectID, agentID, callbackURL string) error {
-	// Only update last_seen; callback_url column no longer exists.
-	// Scoped by project_id as the mandatory second isolation layer.
-	_, err := r.pool.Exec(ctx,
-		`UPDATE agents SET last_seen = NOW() WHERE deleted_at IS NULL AND id = $1 AND project_id = $2`,
-		agentID, projectID)
-	return err
-}
-
 // GetAgentByID returns a single agent by id including its last_seen timestamp.
 // Useful for liveness checks where we need to tell "agent offline" apart from
 // "agent online but no data yet". Looks up the unified `agents` table so it

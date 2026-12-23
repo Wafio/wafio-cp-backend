@@ -218,3 +218,16 @@ func storedHealth(env *e2eEnv) (n int, newest int64) {
 	}
 	return n, newest
 }
+
+// Many notes of one key while its write waits are one write.
+func TestTouchesCoalesce(t *testing.T) {
+	var q Touches
+	var writes atomic.Int32
+	for range 100 {
+		q.Note("agent", func() { writes.Add(1) })
+	}
+	time.Sleep(200 * time.Millisecond)
+	if n := writes.Load(); n < 1 || n > 2 {
+		t.Fatalf("%d writes, want the first and none until the interval is over", n)
+	}
+}
