@@ -21,7 +21,7 @@ require (
 	github.com/valyala/fasthttp v1.83.0
 	github.com/valyala/fastjson v1.6.10
 	github.com/wafio/wafio-cp-backend/shared v0.0.0
-	golang.org/x/crypto v0.61.0
+	golang.org/x/crypto v0.62.0
 	golang.org/x/sync v0.25.0
 	golang.org/x/sys v0.51.0
 	golang.org/x/term v0.49.0
