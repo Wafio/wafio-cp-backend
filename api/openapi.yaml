@@ -4043,7 +4043,7 @@ paths:
     get:
       summary: Get the latest firewall status of a host agent
       operationId: HostPolicyHandler_GetStatus
-      description: 'Returns the host agent''s last reported firewall status (the ebpf object) plus control-plane fields: agent_online (telemetry or host heartbeat within 90 seconds), agent_last_seen, agent_name, ingestion (counters since the control plane started) and bundle_status (delivery state of each policy bundle). The agent''s own keys pass through unchanged, so the schema lists only the ones the dashboard reads. Includes jail (addresses the WAF agent jailed at XDP, latest expiry first, at most 100; read-only, separate from the blocklist) and jail_count. conntrack_entries in the metrics counts entries created since the program loaded, not the table size. If the agent never reported a status the answer is {running: false, never_reported: true, agent_online, agent_id, agent_name, agent_last_seen, coverage_warnings}. Asks the agent to report live status. Agent resolution: agent_id wins over host_id; with neither, the most recently seen host agent of the project.'
+      description: 'Returns the host agent''s last reported firewall status (the ebpf object) plus control-plane fields: agent_online (telemetry or host heartbeat within 90 seconds), agent_last_seen, agent_name, ingestion (counters since the control plane started) and bundle_status (delivery state of each policy bundle). The agent''s own keys pass through unchanged, so the schema lists only the ones the dashboard reads. Includes jail (addresses the WAF agent jailed at XDP, latest expiry first, at most 100; read-only, separate from the blocklist) and jail_count. conntrack_entries in the metrics counts entries created since the program loaded, not the table size. If the agent never reported a firewall status the answer has running: false, never_reported: true and agent_id beside the control-plane fields. Asks the agent to report live status. Agent resolution: agent_id wins over host_id; with neither, the most recently seen host agent of the project.'
       tags:
         - Hosts
       parameters:
@@ -26354,7 +26354,7 @@ components:
           description: Firewall running on the host (agent-reported). With never_reported it is false.
         never_reported:
           type: boolean
-          description: 'Only when the agent never sent a firewall status (for example started without --ebpf): always true then, and only running, agent_online, agent_id, agent_name and agent_last_seen accompany it.'
+          description: 'True when the agent never sent a firewall status (just registered, or for example started without --ebpf); running is then false and agent_id is set. A GET answer leaves it out otherwise; a status stream frame sends false, so a merged frame clears it.'
         agent_online:
           type: boolean
           description: 'Control plane liveness: telemetry seen within 90 seconds, or the host heartbeat within 90 seconds.'
@@ -31994,7 +31994,7 @@ components:
           description: The agent or its host was seen in the last 90 seconds.
         never_reported:
           type: boolean
-          description: Only present (true) when no status snapshot exists for the agent.
+          description: True when no status snapshot exists for the agent. A GET answer leaves it out otherwise; a status stream frame sends false, so a merged frame clears it.
         agent_id:
           type: string
           description: Agent ID. Only on the never-reported answer.

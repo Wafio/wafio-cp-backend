@@ -644,6 +644,8 @@ func (h *HostStreamHandler) buildStatus(agentID string) (any, bool) {
 			continue
 		}
 		setStatusField(inner, "agent_online", agentOnline)
+		// The dashboard merges frames: this clears the never_reported of an earlier read.
+		setStatusField(inner, "never_reported", false)
 		if h.Policy != nil && agentErr == nil && agent != nil {
 			if key == "ebpf" {
 				h.Policy.addCoverageNotes(ctx, agent.ProjectID, agentID, inner)

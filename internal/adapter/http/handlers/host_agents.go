@@ -234,11 +234,18 @@ func (h *HostPolicyHandler) GetStatus(c fiber.Ctx) error {
 			_ = json.Unmarshal(inner, &innerObj)
 		}
 	}
-	if innerObj == nil {
+	// Never a firewall status: no report yet, or reports with the trace section only.
+	neverReported := len(payload) == 0 || wrapper["ebpf"] == nil && wrapper["trace"] != nil
+	if innerObj == nil && !neverReported {
 		_ = json.Unmarshal(payload, &innerObj)
 	}
 	if innerObj == nil {
 		innerObj = map[string]json.RawMessage{}
+	}
+	if neverReported {
+		setStatusField(innerObj, "running", false)
+		setStatusField(innerObj, "never_reported", true)
+		setStatusField(innerObj, "agent_id", agentID)
 	}
 	ingestionJSON, _ := json.Marshal(h.Repo.EBPF.IngestionStatus(agentID))
 	innerObj["ingestion"] = ingestionJSON

@@ -173,18 +173,29 @@ func TestDBHostStatusReadsCarryTheNotes(t *testing.T) {
 		wantStatus(t, path, r, fiber.StatusOK, "")
 		return r.raw
 	}
-	for _, when := range []string{"never reported", "reported"} {
-		if when == "reported" {
+	for _, tc := range []struct {
+		when, status    string
+		firewall, trace bool // never reported
+	}{
+		{"never reported", "", true, true},
+		{"trace only", `{"trace":{"running":true}}`, true, false},
+		{"reported", `{"ebpf":{"running":true},"trace":{"running":true}}`, false, false},
+	} {
+		if tc.status != "" {
 			if _, err := f.repo.DB.Exec(context.Background(),
-				`UPDATE agents SET last_status_json = '{"ebpf":{"running":true},"trace":{"running":true}}' WHERE id = $1`, agentID); err != nil {
+				`UPDATE agents SET last_status_json = $2::jsonb WHERE id = $1`, agentID, tc.status); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if got := get("status"); !strings.Contains(got, `"coverage_warnings":[]`) {
-			t.Errorf("%s firewall: %s", when, got)
+		got := get("status")
+		if !strings.Contains(got, `"coverage_warnings":[]`) || strings.Contains(got, `"never_reported":true`) != tc.firewall ||
+			strings.Contains(got, `"running":false`) != tc.firewall {
+			t.Errorf("%s firewall: %s", tc.when, got)
 		}
-		if got := get("trace/status"); !strings.Contains(got, `"coverage_warnings":[]`) || !strings.Contains(got, `"enforcement_coverage_supported":null`) {
-			t.Errorf("%s trace: %s", when, got)
+		got = get("trace/status")
+		if !strings.Contains(got, `"coverage_warnings":[]`) || !strings.Contains(got, `"enforcement_coverage_supported":null`) ||
+			strings.Contains(got, `"never_reported":true`) != tc.trace {
+			t.Errorf("%s trace: %s", tc.when, got)
 		}
 	}
 }

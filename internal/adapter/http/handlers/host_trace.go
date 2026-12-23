@@ -50,7 +50,7 @@ func (h *HostPolicyHandler) GetTraceStatus(c fiber.Ctx) error {
 	}
 
 	payload, _, err := h.Repo.EBPF.LatestStatus(c.Context(), agentID)
-	if err != nil {
+	if err != nil || len(payload) == 0 {
 		resp := fiber.Map{"running": false, "agent_online": agentOnline, "never_reported": true}
 		if agentErr == nil && agent != nil {
 			resp["agent_id"] = agent.ID

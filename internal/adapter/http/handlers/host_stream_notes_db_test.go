@@ -51,7 +51,8 @@ func TestDBStreamStatusCarriesTheCoverageNotes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := string(raw); strings.Count(got, `"coverage_warnings":[]`) != 2 || !strings.Contains(got, `"enforcement_coverage_supported":null`) {
+	if got := string(raw); strings.Count(got, `"coverage_warnings":[]`) != 2 || !strings.Contains(got, `"enforcement_coverage_supported":null`) ||
+		strings.Count(got, `"never_reported":false`) != 2 {
 		t.Errorf("frame with nothing to note: %s", got)
 	}
 }
