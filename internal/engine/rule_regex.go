@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"regexp"
 	"regexp/syntax"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"unicode"
+	"unicode/utf8"
 	"unsafe"
 )
 
@@ -26,35 +29,35 @@ import (
 // at save (400) and dropped at agent load. Typical rule patterns compile to
 // 10–70 instructions and match 4 KiB in well under a millisecond.
 //
-// The control plane compiles a pattern when a rule is saved and for the rule
-// editor's dry run, under the same budget. Request input never grows a cache.
+// The control plane sizes a pattern when a rule is saved and compiles it for the
+// rule editor's dry run, under the same budget. Request input never grows a cache.
 
 // MaxRuleRegexProgram is the largest compiled program, in RE2 instructions,
 // a custom-rule regex may have. `^[\p{L} ]{2,100}$` and `[\p{L}\p{N}]{200}`
 // compile to 202; `[\p{L}\p{N}]{1000}` (1002) is rejected.
 const MaxRuleRegexProgram = 256
 
-// ErrRuleRegexTooComplex marks a pattern over MaxRuleRegexProgram.
+// ErrRuleRegexTooComplex marks a pattern over its program limit (MaxRuleRegexProgram,
+// maxPathRegexProgram for a path) and regexes that together are over maxClassCost.
 var ErrRuleRegexTooComplex = errors.New("regex too complex")
-
-// CompileRuleRegex compiles a custom-rule pattern (RE2 syntax, as regexp)
-// within the program budget. It also returns the program's estimated memory.
-func CompileRuleRegex(pattern string) (*regexp.Regexp, int, error) {
-	e, err := compileRuleRegexEntry(pattern)
-	return e.re, e.size, err
-}
 
 // RuleRegexError is the save-time verdict on a pattern: "" when it compiles
 // within the budget, else the reason ("regex too complex: ...", a syntax
 // error). The control plane reports it per rule (regex_error) on every rule
 // listing, so verdicts are memoized per pattern (deterministic; at most
-// maxRegexVerdicts patterns, then computed per call).
-func RuleRegexError(pattern string) string {
+// maxRegexVerdicts patterns, then computed per call). A pattern that needs more
+// parse work than *work has left is not parsed and reports "".
+func RuleRegexError(pattern string, work *int) string {
 	if v, ok := regexVerdicts.Load(pattern); ok {
 		return v.(string)
 	}
+	cost := classCost(pattern) + parseByteCost*len(pattern)
+	if cost > *work {
+		return ""
+	}
+	*work -= cost
 	msg := ""
-	if _, _, err := CompileRuleRegex(pattern); err != nil {
+	if _, err := regexProgram(pattern, MaxRuleRegexProgram); err != nil {
 		msg = err.Error()
 	}
 	if regexVerdictCount.Load() < maxRegexVerdicts {
@@ -67,23 +70,178 @@ func RuleRegexError(pattern string) string {
 
 const maxRegexVerdicts = 2048
 
+// ResponseParseWork is the parse work one response spends on patterns without a remembered verdict,
+// in the units of classCost plus parseByteCost a byte: about 0.2 s, and enough for the conditions
+// of any one rule that passes the save limits.
+const (
+	ResponseParseWork = 1 << 23
+	parseByteCost     = 32
+)
+
 var (
 	regexVerdicts     sync.Map // pattern -> RuleRegexError result
 	regexVerdictCount atomic.Int64
 )
 
-func compileRuleRegexEntry(pattern string) (ruleRegexEntry, error) {
-	ruleRegexCompiles.Add(1)
+// instFloor is a lower bound on the instructions re compiles to, limit+1 once past limit.
+// perQuantifier is 0 on a parsed tree, where Simplify may still fold x** into x*, and 1 after it.
+func instFloor(re *syntax.Regexp, perQuantifier, limit int) int {
+	n := 0
+	switch re.Op {
+	case syntax.OpNoMatch:
+		return 0
+	case syntax.OpLiteral:
+		return max(1, len(re.Rune))
+	case syntax.OpCapture:
+		n = 2
+	case syntax.OpStar, syntax.OpPlus, syntax.OpQuest:
+		n = perQuantifier
+	case syntax.OpRepeat:
+		copies := re.Max
+		if copies < 0 {
+			copies = max(re.Min, 1)
+		}
+		if copies == 0 {
+			return 1
+		}
+		return min(copies*instFloor(re.Sub[0], perQuantifier, limit), limit+1)
+	case syntax.OpConcat, syntax.OpAlternate:
+	default: // a class, an any-char or empty-width test, an empty match
+		return 1
+	}
+	for _, sub := range re.Sub {
+		if n += instFloor(sub, perQuantifier, limit); n > limit {
+			return limit + 1
+		}
+	}
+	return n
+}
+
+// boundedSimplify returns re simplified for syntax.Compile and the floor of that program's size.
+// The first count runs before Simplify writes out every counted repetition, so past limit the tree
+// may be nil.
+func boundedSimplify(re *syntax.Regexp, limit int) (*syntax.Regexp, int) {
+	if n := instFloor(re, 0, limit); n > limit {
+		return nil, n
+	}
+	re = re.Simplify()
+	return re, instFloor(re, 1, limit)
+}
+
+// Parse time grows with the runes the class ranges of a pattern span and with each \p, so a save and
+// a dry run sum both, in runes, over the new regexes of one document or rule and hold the sum to
+// maxClassCost.
+const (
+	maxClassCost     = 1 << 22
+	unicodeClassCost = 1 << 12
+	// \w, \s, \d, their negations and [:name:] hold about this many runes or fewer.
+	namedClassCost = 32
+	// unicode.SimpleFold has no pairs outside these.
+	firstFoldRune = 'A'
+	lastFoldRune  = 0x1e943
+)
+
+// classCost is that cost for one pattern. Every "x-y" counts, wherever it stands and whatever the
+// flags say, so the sum can be too high but not too low.
+func classCost(pattern string) int {
+	cost := 0
+	before, last, dash := rune(-1), rune(-1), false
+	for s := pattern; s != ""; {
+		switch {
+		case strings.HasPrefix(s, `\p`) || strings.HasPrefix(s, `\P`):
+			cost += unicodeClassCost
+		case strings.HasPrefix(s, "[:") || len(s) > 1 && s[0] == '\\' && strings.IndexByte("wWsSdD", s[1]) >= 0:
+			cost += namedClassCost
+		}
+		r, n := classRune(s)
+		if dash && before >= 0 && r >= 0 {
+			cost += int(max(0, min(r, lastFoldRune)-max(before, firstFoldRune)+1))
+		}
+		before, last, dash = last, r, s[:n] == "-"
+		s = s[n:]
+	}
+	return cost
+}
+
+// classRune reads one character or escape of a pattern: the rune it stands for (-1 for a class or
+// assertion such as \d) and its length in bytes.
+func classRune(s string) (rune, int) {
+	if s[0] != '\\' || len(s) == 1 {
+		return utf8.DecodeRuneInString(s)
+	}
+	switch c := s[1]; {
+	case c == 'x':
+		if rest := s[2:]; strings.HasPrefix(rest, "{") {
+			if end := strings.IndexByte(rest, '}'); end > 0 {
+				if v, err := strconv.ParseUint(rest[1:end], 16, 31); err == nil {
+					return rune(v), 2 + end + 1
+				}
+			}
+		} else if len(rest) >= 2 {
+			if v, err := strconv.ParseUint(rest[:2], 16, 8); err == nil {
+				return rune(v), 4
+			}
+		}
+		return -1, 2
+	case '0' <= c && c <= '7':
+		v, n := rune(0), 1
+		for ; n < 4 && n < len(s) && '0' <= s[n] && s[n] <= '7'; n++ {
+			v = v*8 + rune(s[n]-'0')
+		}
+		return v, n
+	case strings.IndexByte("afnrtv", c) >= 0:
+		return 0, 2 // a control character, below every rune that folds
+	case c < utf8.RuneSelf && !unicode.IsLetter(rune(c)) && !unicode.IsDigit(rune(c)):
+		return rune(c), 2
+	default:
+		return -1, 2
+	}
+}
+
+func checkClassCost(cost int) error {
+	if cost > maxClassCost {
+		return fmt.Errorf("%w: the character ranges of all regexes together span more than %d characters", ErrRuleRegexTooComplex, maxClassCost)
+	}
+	return nil
+}
+
+// shortRegexError drops the pattern that the parser quotes. It can be the whole of a long value, and
+// a response replaces a message that holds "://" or "json:". The caller names the value by position.
+func shortRegexError(err error) error {
+	var se *syntax.Error
+	if errors.As(err, &se) {
+		return fmt.Errorf("error parsing regexp: %s", se.Code)
+	}
+	return err
+}
+
+// regexProgram compiles pattern to its RE2 program and refuses one over limit instructions,
+// without building it when the syntax tree already shows the size. The class cost is the caller's
+// to check: a stored pattern over it still loads and runs.
+func regexProgram(pattern string, limit int) (*syntax.Prog, error) {
 	parsed, err := syntax.Parse(pattern, syntax.Perl)
 	if err != nil {
-		return ruleRegexEntry{}, err
+		return nil, shortRegexError(err)
 	}
-	prog, err := syntax.Compile(parsed.Simplify())
+	simple, floor := boundedSimplify(parsed, limit)
+	if floor > limit {
+		return nil, fmt.Errorf("%w: compiles to more than %d instructions", ErrRuleRegexTooComplex, limit)
+	}
+	prog, err := syntax.Compile(simple)
+	if err != nil {
+		return nil, err
+	}
+	if n := len(prog.Inst); n > limit {
+		return nil, fmt.Errorf("%w: compiles to %d instructions (max %d)", ErrRuleRegexTooComplex, n, limit)
+	}
+	return prog, nil
+}
+
+func compileRuleRegexEntry(pattern string) (ruleRegexEntry, error) {
+	ruleRegexCompiles.Add(1)
+	prog, err := regexProgram(pattern, MaxRuleRegexProgram)
 	if err != nil {
 		return ruleRegexEntry{}, err
-	}
-	if n := len(prog.Inst); n > MaxRuleRegexProgram {
-		return ruleRegexEntry{}, fmt.Errorf("%w: compiles to %d instructions (max %d)", ErrRuleRegexTooComplex, n, MaxRuleRegexProgram)
 	}
 	re, err := regexp.Compile(pattern)
 	if err != nil {
@@ -105,11 +263,17 @@ const RegexBudgetPerRequest = 1 << 19
 // is evaluated: those conditions count as not matching and the caller marks
 // the verdict incomplete (coverage CoverageRegexBudget). The input is never
 // truncated; a payload past a cut would slip a block rule. A nil budget is
-// unlimited (rule editor dry run).
+// unlimited.
 type RegexBudget struct {
 	remaining int64
 	exhausted bool
 }
+
+// NewRegexBudget returns the regex budget of one request.
+func NewRegexBudget() *RegexBudget { return &RegexBudget{remaining: RegexBudgetPerRequest} }
+
+// Exhausted reports that a regex condition was left unevaluated.
+func (b *RegexBudget) Exhausted() bool { return b != nil && b.exhausted }
 
 // charge takes the worst-case cost of matching a program of insts
 // instructions against n input bytes, or reports that it does not fit.
@@ -176,7 +340,7 @@ func ruleRegexLookup(pattern string) ruleRegexEntry {
 }
 
 func targetRegexes(t TuningTarget, fn func(pattern string)) {
-	if strings.ToLower(strings.TrimSpace(t.Match)) != "regex" {
+	if !isRegexTarget(t) {
 		return
 	}
 	for _, comp := range t.Components {
@@ -193,11 +357,12 @@ func isRegexOperator(op string) bool { return op == "matches" || op == "regex" }
 // a tuning rule, its target) that is invalid or over the program budget, as
 // "condition N: <reason>" or "target <component>: <reason>"; "" when every
 // regex is usable. The agent drops such a rule at load; the control plane
-// returns this text as the rule's regex_error.
-func RuleRegexProblem(conds []RuleCondition, target TuningTarget) string {
+// returns this text as the rule's regex_error. work is the parse work left for
+// this response (ResponseParseWork at the start).
+func RuleRegexProblem(conds []RuleCondition, target TuningTarget, work *int) string {
 	for i := range conds {
 		if isRegexOperator(conds[i].Operator) {
-			if msg := RuleRegexError(conds[i].Value); msg != "" {
+			if msg := RuleRegexError(conds[i].Value, work); msg != "" {
 				return fmt.Sprintf("condition %d: %s", i+1, msg)
 			}
 		}
@@ -205,7 +370,7 @@ func RuleRegexProblem(conds []RuleCondition, target TuningTarget) string {
 	var problem string
 	targetRegexes(target, func(p string) {
 		if problem == "" {
-			if msg := RuleRegexError(p); msg != "" {
+			if msg := RuleRegexError(p, work); msg != "" {
 				problem = fmt.Sprintf("target %q: %s", p, msg)
 			}
 		}

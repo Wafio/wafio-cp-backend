@@ -10,8 +10,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"maps"
 	"mime"
 	"mime/multipart"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,6 +27,8 @@ const (
 	maxMultipartParts   = 64
 	maxPartValueBytes   = 64 * 1024
 	maxFilePreviewBytes = 4 * 1024
+	// The flattened names of one JSON body may take this many bytes together.
+	maxJSONFlatNameBytes = 4 * 1024 * 1024
 )
 
 // ParseRequestBody dispatches on the normalized Content-Type:
@@ -34,7 +38,8 @@ const (
 //	multipart/*                                → Multipart maps (bounded)
 //	anything else (incl. empty)                → collections nil
 //
-// Parse failures set ParsedBody.ParseError and leave collections nil.
+// Parse failures set ParsedBody.ParseError and leave collections nil, except that a JSON body past
+// maxJSONFlatNameBytes keeps its tree.
 func ParseRequestBody(contentType string, raw []byte) *ParsedBody {
 	full := contentType
 	p := &ParsedBody{ContentType: normalizeContentType(contentType)}
@@ -78,18 +83,53 @@ func parseJSONBody(raw []byte, p *ParsedBody) {
 		return
 	}
 	p.JSON = v
-	p.JSONFlat = make(map[string]string, 8)
-	flattenJSON("json", v, p.JSONFlat)
+	left := maxJSONFlatNameBytes
+	if !jsonNamesFit(v, len("json"), &left) {
+		// The tree stays: pointers and param targets read it, and "json" takes its values from it.
+		p.ParseError = "json body exceeds maxJSONFlatNameBytes"
+		return
+	}
+	flat := make(map[string][]string, 8)
+	flattenJSON("json", v, flat)
+	p.JSONFlat = make(map[string]string, len(flat))
+	for name, values := range flat {
+		p.JSONFlat[name] = strings.Join(values, "\n")
+	}
+}
+
+// jsonNamesFit takes the length of every name flattenJSON would build for v and below from left,
+// without building one, and returns false once left runs out.
+func jsonNamesFit(v any, nameLen int, left *int) bool {
+	*left -= nameLen
+	if *left < 0 {
+		return false
+	}
+	switch node := v.(type) {
+	case map[string]any:
+		for k, child := range node {
+			if !jsonNamesFit(child, nameLen+1+len(k), left) {
+				return false
+			}
+		}
+	case []any:
+		for i, child := range node {
+			if !jsonNamesFit(child, nameLen+1+len(strconv.Itoa(i)), left) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // flattenJSON walks the JSON tree building dotted names rooted at
 // "json.": objects json.a.b, arrays json.a.0.b. Nulls and empty containers
-// produce no entries.
-func flattenJSON(prefix string, v any, out map[string]string) {
+// produce no entries. A key may hold dots, so two paths can share a name: it keeps every value, in
+// the order of the sorted tree.
+func flattenJSON(prefix string, v any, out map[string][]string) {
 	switch node := v.(type) {
 	case map[string]any:
-		for k, child := range node {
-			flattenJSON(prefix+"."+k, child, out)
+		for _, k := range slices.Sorted(maps.Keys(node)) {
+			flattenJSON(prefix+"."+k, node[k], out)
 		}
 	case []any:
 		for i, child := range node {
@@ -97,20 +137,21 @@ func flattenJSON(prefix string, v any, out map[string]string) {
 		}
 	default:
 		if s, ok := scalarToString(v); ok {
-			out[prefix] = s
+			out[prefix] = append(out[prefix], s)
 		}
 	}
 }
 
 func parseFormBody(raw []byte, p *ParsedBody) {
 	p.FormPairs = ParseFormPairs(string(raw))
-	p.Form = make(map[string]string, len(p.FormPairs))
+	// The values of one name are joined once, after all of them are read.
+	values := make(map[string][]string, len(p.FormPairs))
 	for _, kv := range p.FormPairs {
-		if prev, ok := p.Form[kv.Name]; ok {
-			p.Form[kv.Name] = prev + "," + kv.Value // a=1&a=2 → "1,2"
-		} else {
-			p.Form[kv.Name] = kv.Value
-		}
+		values[kv.Name] = append(values[kv.Name], kv.Value)
+	}
+	p.Form = make(map[string]string, len(values))
+	for name, v := range values {
+		p.Form[name] = strings.Join(v, ",") // a=1&a=2 → "1,2"
 	}
 }
 
@@ -262,6 +303,10 @@ func jsonFieldValue(p *ParsedBody, pointer, bodyScope string) string {
 		return ""
 	}
 	if pointer == "" {
+		// A body past the name limit has no flat map, and its values still have to reach the rules.
+		if len(p.JSONFlat) == 0 && p.JSON != nil {
+			return strings.Join(appendJSONScalars(nil, p.JSON), "\n")
+		}
 		return joinMapValues(p.JSONFlat, false)
 	}
 	nodes := resolveJSONPointerAll(p.JSON, pointer)

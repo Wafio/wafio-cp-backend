@@ -591,6 +591,30 @@ func mergeProjectChallenge(c fiber.Ctx, h *AgentManagerHandler, projectID string
 	return appJSON
 }
 
+// liveAppRules is liveRules for an application, as GetAppConfig shows it: its own rules_json with
+// the project's challenge block where it has none, or else the project's.
+func (h *AgentManagerHandler) liveAppRules(c fiber.Ctx, projectID, appID string, expected *int64) ([]byte, error) {
+	if expected == nil {
+		return nil, nil
+	}
+	// The revision is found only under the app's own project, so no other project's values are read.
+	revision, err := h.Repo.WAF.AppConfigRevision(c.Context(), projectID, appID)
+	if err == nil && revision != *expected {
+		err = repository.ErrConfigRevisionConflict
+	}
+	if err != nil {
+		return nil, ignoreMissing(err)
+	}
+	cfg, err := h.Repo.WAF.GetAppConfig(c.Context(), appID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return projectRules(c.Context(), h.Repo, projectID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return mergeProjectChallenge(c, h, projectID, cfg.RulesJSON), nil
+}
+
 type putAppConfigBody struct {
 	ExpectedRevision *int64          `json:"expected_revision"`
 	RulesJSON        json.RawMessage `json:"rules_json"`
@@ -609,7 +633,8 @@ func (h *AgentManagerHandler) PutAppConfig(c fiber.Ctx) error {
 	if err := c.Bind().Body(&body); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid body"})
 	}
-	if bad, err := rejectInvalidRulesJSON(c, body.RulesJSON); bad {
+	live := func() ([]byte, error) { return h.liveAppRules(c, projectID, appID, body.ExpectedRevision) }
+	if bad, err := rejectInvalidRulesJSON(c, body.RulesJSON, live); bad {
 		return err
 	}
 

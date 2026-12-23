@@ -261,7 +261,9 @@ func (r *WafCustomRulesRepo) Create(ctx context.Context, appID string, rule doma
 	return &out, nil
 }
 
-func (r *WafCustomRulesRepo) Update(ctx context.Context, appID, ruleID string, rule domain.CustomRule) (*domain.CustomRule, error) {
+// Update rewrites a rule. With unchangedSince, the updated_at the caller read, a rule saved since
+// is left alone and the answer is pgx.ErrNoRows, as for a missing one.
+func (r *WafCustomRulesRepo) Update(ctx context.Context, appID, ruleID string, rule domain.CustomRule, unchangedSince *time.Time) (*domain.CustomRule, error) {
 	condJSON, _ := json.Marshal(rule.Conditions)
 	var tuningJSON []byte
 	if rule.Tuning != nil {
@@ -273,11 +275,11 @@ func (r *WafCustomRulesRepo) Update(ctx context.Context, appID, ruleID string, r
 		UPDATE waf_custom_rules
 		SET name=$3, description=$4, enabled=$5, priority=$6, mode=$7,
 		    conditions=$8, condition_logic=$9, action=$10, script=$11, tuning=$12, updated_at=NOW()
-		WHERE id=$1 AND app_id=$2
+		WHERE id=$1 AND app_id=$2 AND ($13::timestamptz IS NULL OR updated_at=$13)
 		RETURNING id, app_id, name, description, enabled, priority, mode,
 		          conditions, condition_logic, action, script, tuning, created_at, updated_at
 	`, ruleID, appID, rule.Name, rule.Description, rule.Enabled, rule.Priority,
-		rule.Mode, condJSON, rule.ConditionLogic, rule.Action, rule.Script, tuningJSON,
+		rule.Mode, condJSON, rule.ConditionLogic, rule.Action, rule.Script, tuningJSON, unchangedSince,
 	).Scan(
 		&out.ID, &out.AppID, &out.Name, &out.Description, &out.Enabled,
 		&out.Priority, &out.Mode, &outCondJSON, &out.ConditionLogic,

@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"net"
 	"path/filepath"
 	"sort"
@@ -178,10 +179,7 @@ func matchGUIRule(r *CustomGUIRule, ctx *WAFRuleContext) bool {
 // evalCondition resolves the field value, applies per-condition transforms,
 // evaluates the operator, then honors Negate.
 func evalCondition(c *RuleCondition, ctx *WAFRuleContext) bool {
-	value := getFieldValue(c.Field, c.BodyScope, ctx)
-	if len(c.Transforms) > 0 {
-		value = applyTransformsSafe(value, c.Transforms)
-	}
+	value := conditionValue(c, ctx)
 	if isRegexOperator(c.Operator) {
 		// An invalid or over-budget pattern never matches, negated or not:
 		// a negated condition that cannot match would match every request.
@@ -198,6 +196,34 @@ func evalCondition(c *RuleCondition, ctx *WAFRuleContext) bool {
 		return !matched
 	}
 	return matched
+}
+
+// conditionValue is the field value a condition compares, after its transforms.
+func conditionValue(c *RuleCondition, ctx *WAFRuleContext) string {
+	value := getFieldValue(c.Field, c.BodyScope, ctx)
+	if len(c.Transforms) > 0 {
+		value = applyTransformsSafe(value, c.Transforms)
+	}
+	return value
+}
+
+// maxWildcardWork bounds the wildcard matching of one dry run, in pattern bytes × value bytes:
+// filepath.Match costs that product, a few nanoseconds a unit at worst.
+const maxWildcardWork = 1 << 27
+
+// CheckWildcardWork refuses a dry run whose wildcard conditions would take too long against ctx.
+// A save is not affected, and a smaller sample tries the same rule.
+func CheckWildcardWork(conds []RuleCondition, ctx *WAFRuleContext) error {
+	work := 0
+	for i := range conds {
+		if conds[i].Operator == "wildcard" {
+			work += len(conds[i].Value) * len(conditionValue(&conds[i], ctx))
+		}
+	}
+	if work > maxWildcardWork {
+		return errors.New("the sample is too large for these wildcard patterns: shorten the sample or the patterns")
+	}
+	return nil
 }
 
 // evalOperator applies an operator to a RESOLVED value. caseSensitive only

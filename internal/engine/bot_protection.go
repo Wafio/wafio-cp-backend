@@ -2,7 +2,9 @@
 package engine
 
 import (
+	"fmt"
 	"regexp"
+	"regexp/syntax"
 	"strings"
 )
 
@@ -23,73 +25,48 @@ type BotProtectionConfig struct {
 	ClientHintsCheck          bool     `json:"client_hints_check"`          // verify Sec-CH-UA consistency and HeadlessChrome
 	BrowserImpersonationCheck bool     `json:"browser_impersonation_check"` // detect tools impersonating browser UA without browser headers
 	BlockAICrawlers           bool     `json:"block_ai_crawlers"`           // block AI scrapers (GPTBot, ClaudeBot, Bytespider, etc.)
-	uaBlockRegex              *regexp.Regexp
-	uaAllowRegex              *regexp.Regexp
-	aiCrawlerRegex            *regexp.Regexp
-	ja4BlockSet               map[string]struct{}
-	ja4AllowSet               map[string]struct{}
-	ja3BlockSet               map[string]struct{}
-	ja3AllowSet               map[string]struct{}
 }
 
-// PrepareBotProtection compiles regexes and builds sets from config. Call once after loading config.
-func PrepareBotProtection(cfg *BotProtectionConfig) {
-	if cfg == nil {
-		return
+// Limits a save puts on each User-Agent list, far above the built-in blocklist of about 700 short
+// entries.
+const (
+	maxUAPatterns   = 2000
+	maxUAPatternLen = 1024
+)
+
+// uaPattern returns a list entry as regex source: one without metacharacters is a literal substring.
+func uaPattern(p string) string {
+	p = strings.TrimSpace(p)
+	if !strings.ContainsAny(p, ".*+?[]()|^$\\") {
+		p = regexp.QuoteMeta(p)
 	}
-	cfg.uaBlockRegex = buildCombinedRegex(cfg.UABlocklist)
-	cfg.uaAllowRegex = buildCombinedRegex(cfg.UAAllowlist)
-	cfg.ja4BlockSet = sliceToSet(normalizeFingerprintList(cfg.JA4Blocklist))
-	cfg.ja4AllowSet = sliceToSet(normalizeFingerprintList(cfg.JA4Allowlist))
-	cfg.ja3BlockSet = sliceToSet(normalizeFingerprintList(cfg.JA3Blocklist))
-	cfg.ja3AllowSet = sliceToSet(normalizeFingerprintList(cfg.JA3Allowlist))
-	if cfg.BlockAICrawlers {
-		cfg.aiCrawlerRegex = regexp.MustCompile(`(?i)(?:gptbot|chatgpt-user|claudebot|anthropic-ai|bytespider|ccbot|perplexitybot|diffbot|facebookbot|amazonbot|omgilibot|youbot|applebot-extended)`)
-	}
+	return p
 }
 
-// buildCombinedRegex compiles all patterns into a single case-insensitive alternation regex.
-// Patterns without regex metacharacters are treated as literal substrings.
-// Returns nil if patterns is empty.
-func buildCombinedRegex(patterns []string) *regexp.Regexp {
-	parts := make([]string, 0, len(patterns))
-	for _, p := range patterns {
-		p = strings.TrimSpace(p)
-		if p == "" {
+// checkUAList bounds one list. With cost, the agent joins the entries into one regex and drops the
+// whole list when that fails, so each entry has to parse on its own; cost adds up their class cost.
+// A stored entry passes unchecked.
+func checkUAList(name string, list []string, cost *int, stored *StoredValues) error {
+	if stored.tooLong(name, len(list), maxUAPatterns) {
+		return fmt.Errorf("%s: max %d patterns allowed (got %d)", name, maxUAPatterns, len(list))
+	}
+	for i, p := range list {
+		if stored.holds(name, strings.TrimSpace(p)) {
 			continue
 		}
-		if !strings.ContainsAny(p, ".*+?[]()|^$\\") {
-			p = regexp.QuoteMeta(p)
+		if len(p) > maxUAPatternLen {
+			return fmt.Errorf("%s[%d] too long (max %d bytes)", name, i, maxUAPatternLen)
 		}
-		parts = append(parts, p)
-	}
-	if len(parts) == 0 {
-		return nil
-	}
-	re, err := regexp.Compile("(?i)(?:" + strings.Join(parts, "|") + ")")
-	if err != nil {
-		return nil
-	}
-	return re
-}
-
-func sliceToSet(ss []string) map[string]struct{} {
-	m := make(map[string]struct{}, len(ss))
-	for _, s := range ss {
-		if s != "" {
-			m[s] = struct{}{}
+		if p = uaPattern(p); p == "" || cost == nil {
+			continue
+		}
+		*cost += classCost(p)
+		if err := checkClassCost(*cost); err != nil {
+			return fmt.Errorf("%s[%d]: %w", name, i, err)
+		}
+		if _, err := syntax.Parse("(?i)"+p, syntax.Perl); err != nil {
+			return fmt.Errorf("%s[%d] invalid regex: %w", name, i, shortRegexError(err))
 		}
 	}
-	return m
-}
-
-func normalizeFingerprintList(list []string) []string {
-	out := make([]string, 0, len(list))
-	for _, s := range list {
-		s = strings.TrimSpace(strings.ToLower(s))
-		if s != "" {
-			out = append(out, s)
-		}
-	}
-	return out
+	return nil
 }
