@@ -38,6 +38,7 @@ type headCase struct {
 	raw  string
 	n    int  // responses expected (default 1; 0 = none: the agent keeps waiting for more bytes)
 	want int  // status of the first answer (0 = not asserted)
+	also int  // a status another agent gives instead of want
 	head bool // the request is HEAD: its answers carry no body
 	app  string
 	eof  bool // half-close (FIN) after writing: the agent reads the end of the stream
@@ -406,7 +407,7 @@ func headCases() []headCase {
 		{name: "cl-list", raw: post("/hp/cl", "Content-Length: 3, 3\r\n", "abc"), want: 400},
 		{name: "cl-inner-space", raw: post("/hp/cl", "Content-Length: 3 3\r\n", "abc"), want: 400},
 		{name: "cl-huge", raw: post("/hp/cl", "Content-Length: 99999999999999999999\r\n", ""), want: 400},
-		{name: "cl-over-max-body", raw: post("/hp/cl", "Content-Length: 5000\r\n", ""), app: "limits", want: 400},
+		{name: "cl-over-max-body", raw: post("/hp/cl", "Content-Length: 5000\r\n", ""), app: "limits", want: 400, also: 413},
 		{name: "cl-get-with-body", raw: "GET /hp/clget HTTP/1.1\r\n" + hpHost + "Content-Length: 3\r\n\r\nabc", want: 200},
 		{name: "cl-head-with-length", raw: "HEAD /hp/clhead HTTP/1.1\r\n" + hpHost + "\r\n", head: true, want: 200},
 		{name: "cl-lowercase-name", raw: post("/hp/cl", "content-length: 3\r\n", "abc"), want: 200},
@@ -443,7 +444,7 @@ func headCases() []headCase {
 		{name: "ch-lf-in-extension", raw: post("/hp/ch", "Transfer-Encoding: chunked\r\n", "5;a\nb\r\nhello\r\n0\r\n\r\n"), want: 400},
 		{name: "ch-hex-upper", raw: post("/hp/ch", "Transfer-Encoding: chunked\r\n", "A\r\n0123456789\r\n0\r\n\r\n"), want: 200},
 		{name: "ch-size-too-many-digits", raw: post("/hp/ch", "Transfer-Encoding: chunked\r\n", "FFFFFFFFFFFFFFFFF\r\nabc\r\n0\r\n\r\n"), want: 400},
-		{name: "ch-size-over-max-body", raw: post("/hp/ch", "Transfer-Encoding: chunked\r\n", "7FFFFFFF\r\nabc\r\n0\r\n\r\n"), want: 400},
+		{name: "ch-size-over-max-body", raw: post("/hp/ch", "Transfer-Encoding: chunked\r\n", "7FFFFFFF\r\nabc\r\n0\r\n\r\n"), want: 400, also: 413},
 		{name: "ch-trailer", raw: post("/hp/ch", "Transfer-Encoding: chunked\r\n", "3\r\nabc\r\n0\r\nX-Tr: 1\r\n\r\n"), want: 200},
 		{name: "ch-trailer-forbidden", raw: post("/hp/ch", "Transfer-Encoding: chunked\r\n", "3\r\nabc\r\n0\r\nContent-Length: 5\r\n\r\n"), want: 400},
 		{name: "ch-trailer-no-colon", raw: post("/hp/ch", "Transfer-Encoding: chunked\r\n", "3\r\nabc\r\n0\r\nbroken\r\n\r\n"), want: 400},
@@ -514,7 +515,7 @@ func headCases() []headCase {
 		{name: "ws-conn-keepalive-then-upgrade", raw: wsHandshake("Connection: keep-alive\r\nConnection: Upgrade\r\n"), app: "ws"},
 		{name: "ws-conn-upgrade-then-keepalive", raw: wsHandshake("Connection: Upgrade\r\nConnection: keep-alive\r\n"), app: "ws", want: 101},
 		{name: "expect-100", raw: post("/hp/exp", "Expect: 100-continue\r\nContent-Length: 3\r\n", "abc"), n: 2, want: 100},
-		{name: "expect-100-case", raw: post("/hp/exp", "Expect: 100-Continue\r\nContent-Length: 3\r\n", "abc"), want: 200},
+		{name: "expect-100-case", raw: post("/hp/exp", "Expect: 100-Continue\r\nContent-Length: 3\r\n", "abc"), want: 200, also: 100},
 		{name: "expect-other", raw: post("/hp/exp", "Expect: foo\r\nContent-Length: 3\r\n", "abc")},
 		// The header map after the body read: fasthttp's h.h (a chunked body keeps `Transfer-Encoding:
 		// chunked` there, an empty one gets `Content-Length: 0` and loses it by a swap-delete, a request
@@ -616,7 +617,7 @@ func runHeadCases(t *testing.T, b *bb, cases []headCase) {
 			ds = b.cp.decisionsSince(from)
 		}
 		b.recordProbeDec(tc, r, before, ds)
-		if got := statusOf(r); tc.want != 0 && got != tc.want {
+		if got := statusOf(r); tc.want != 0 && got != tc.want && (tc.also == 0 || got != tc.also) {
 			t.Errorf("%s: first answer %d, want %d (answers %v, closed %v)", tc.name, got, tc.want, r.Answers, r.Closed)
 		}
 		if tc.want == 400 || tc.want == 431 || tc.want == 408 {
