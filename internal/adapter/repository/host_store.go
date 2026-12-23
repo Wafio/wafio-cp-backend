@@ -277,11 +277,13 @@ type HostEventStore struct {
 	// channels for async PG writes
 	secCh chan secWriteEntry
 	enfCh chan enfWriteEntry
+	// outCh holds the outcome updates of written events, apart so that events never wait for them.
+	outCh chan secWriteEntry
 
 	stop chan struct{}
 	once sync.Once
-	// writers tracks the two DB writer goroutines so Close can wait for
-	// them to drain.
+	// writers tracks the DB writer goroutines so Close can wait for them to
+	// drain.
 	writers sync.WaitGroup
 	// secKeepDays and enfKeepDays are how many days the event tables keep (0: not read yet).
 	secKeepDays, enfKeepDays atomic.Int32
@@ -315,13 +317,14 @@ func NewHostEventStore(pool *pgxpool.Pool) *HostEventStore {
 	return s
 }
 
-// newHostEventStore starts only the two DB writers; tests pass their own
+// newHostEventStore starts only the DB writers; tests pass their own
 // batch sinks.
 func newHostEventStore(pool *pgxpool.Pool, secFlush func([]secWriteEntry), enfFlush func([]enfWriteEntry)) *HostEventStore {
 	s := &HostEventStore{
 		pool:     pool,
 		secCh:    make(chan secWriteEntry, 4096),
 		enfCh:    make(chan enfWriteEntry, 4096),
+		outCh:    make(chan secWriteEntry, 4096),
 		stop:     make(chan struct{}),
 		secFlush: secFlush,
 		enfFlush: enfFlush,
@@ -333,15 +336,19 @@ func newHostEventStore(pool *pgxpool.Pool, secFlush func([]secWriteEntry), enfFl
 	if s.enfFlush == nil {
 		s.enfFlush = s.flushEnforcementBatch
 	}
-	s.writers.Add(2)
+	s.writers.Add(3)
 	go s.runSecurityWriter()
 	go s.runEnforcementWriter()
+	go func() {
+		defer s.writers.Done()
+		s.runOutcomeWriter()
+	}()
 	return s
 }
 
 // Close stops accepting rows, then waits (at most hostStoreCloseWait) for
-// the security and enforcement writers to write everything already queued
-// -- up to 4096 rows each that used to be lost on SIGTERM. Safe to
+// the writers to write everything already queued, up to 4096 rows in each
+// queue, that used to be lost on SIGTERM. Safe to
 // call more than once. Call it before the pool is closed.
 func (s *HostEventStore) Close() {
 	s.closeWithin(hostStoreCloseWait)
@@ -363,8 +370,8 @@ func (s *HostEventStore) closeWithin(wait time.Duration) {
 	select {
 	case <-done:
 	case <-time.After(wait):
-		log.Printf("[host-store] close timed out after %v: %d security and %d enforcement rows not written",
-			wait, len(s.secCh), len(s.enfCh))
+		log.Printf("[host-store] close timed out after %v: %d security rows, %d enforcement rows and %d outcome updates not written",
+			wait, len(s.secCh), len(s.enfCh), len(s.outCh))
 	}
 }
 
@@ -534,6 +541,7 @@ func (s *HostEventStore) InsertEnforcementEntries(agentID string, entries []Enfo
 
 func (s *HostEventStore) runSecurityWriter() {
 	defer s.writers.Done()
+	defer close(s.outCh) // it is the only sender
 	const batchSize = 200
 	batch := make([]secWriteEntry, 0, batchSize)
 	ticker := time.NewTicker(500 * time.Millisecond)
@@ -630,7 +638,7 @@ func (s *HostEventStore) flushSecurityBatch(batch []secWriteEntry) {
 		rows,
 	)
 
-	s.writeOutcomes(batch, down)
+	s.queueOutcomes(batch, down)
 }
 
 func (s *HostEventStore) runEnforcementWriter() {
