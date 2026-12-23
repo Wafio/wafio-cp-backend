@@ -150,3 +150,32 @@ func TestDisconnectHostMatchesAgentIDs(t *testing.T) {
 		t.Fatal("nil server")
 	}
 }
+
+// One credential holds and opens a bounded number of streams.
+func TestStreamsOfOneCredentialAreBounded(t *testing.T) {
+	s := &Server{}
+	now := time.Now()
+	for i := range maxConnectsPerMinute {
+		if !s.admitStream("busy", now) {
+			t.Fatalf("connect %d refused", i)
+		}
+	}
+	if s.admitStream("busy", now.Add(30*time.Second)) {
+		t.Fatal("connects are not bounded")
+	}
+	if !s.admitStream("other", now) || !s.admitStream("busy", now.Add(time.Minute)) {
+		t.Fatal("another credential or a later minute refused")
+	}
+	for range maxStreamsPerCredential {
+		_, untrack := s.trackLive("held", "p")
+		defer untrack()
+	}
+	if !s.admitStream("held", now) {
+		t.Fatal("the last stream under the bound refused")
+	}
+	_, untrack := s.trackLive("held", "p")
+	defer untrack()
+	if s.admitStream("held", now) {
+		t.Fatal("open streams are not bounded")
+	}
+}

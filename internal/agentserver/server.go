@@ -150,6 +150,8 @@ type Server struct {
 	// target in streams) so DisconnectCredential can end all of them.
 	liveMu sync.Mutex
 	live   map[string]map[*liveStream]struct{}
+	// connects counts the streams each credential opened lately (admitStream), under liveMu.
+	connects map[string]connectWindow
 	// credentialRecheck is how often an open stream re-reads its credential;
 	// 0 means defaultCredentialRecheck.
 	credentialRecheck time.Duration

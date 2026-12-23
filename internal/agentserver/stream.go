@@ -29,6 +29,9 @@ func (s *Server) Stream(stream agentv1.AgentControl_StreamServer) error {
 	// interceptor's lookup and the tracking would otherwise be missed.
 	live, untrack := s.trackLive(credID, projectID)
 	defer untrack()
+	if !s.admitStream(credID, time.Now()) {
+		return status.Error(codes.ResourceExhausted, "too many streams for this credential")
+	}
 	fp, _ := ctx.Value(ctxKeyFingerprint).(string)
 	if !s.credentialStillValid(ctx, fp, credID, projectID) {
 		return errCredentialRevoked

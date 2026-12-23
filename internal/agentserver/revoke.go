@@ -99,6 +99,44 @@ func (l *liveStream) ending() bool {
 // markStuck ends the stream because a push could not be delivered in time.
 func (l *liveStream) markStuck() { l.stuckOnce.Do(func() { close(l.stuck) }) }
 
+// Bounds of one credential, far above what an agent does: it holds one stream, two for a moment on a
+// reload or one for each replica sharing the credential, and it reconnects with a growing wait.
+const (
+	maxStreamsPerCredential = 64
+	maxConnectsPerMinute    = 120
+)
+
+type connectWindow struct {
+	start   time.Time
+	n       int
+	refused bool // logged once per window
+}
+
+// admitStream says whether a tracked stream of credID may go on. Every stream costs queries, a bundle
+// or the host's desired state, and memory while it is open.
+func (s *Server) admitStream(credID string, now time.Time) bool {
+	s.liveMu.Lock()
+	defer s.liveMu.Unlock()
+	if s.connects == nil {
+		s.connects = map[string]connectWindow{}
+	}
+	w := s.connects[credID]
+	if now.Sub(w.start) >= time.Minute {
+		w = connectWindow{start: now}
+	}
+	// The caller's own stream is among the open ones, so streams that arrive together cannot all pass.
+	ok := w.n < maxConnectsPerMinute && len(s.live[credID]) <= maxStreamsPerCredential
+	switch {
+	case ok:
+		w.n++
+	case !w.refused:
+		w.refused = true
+		log.Printf("[agentserver] too many streams credential=%s open=%d opened in the last minute=%d", credID, len(s.live[credID]), w.n)
+	}
+	s.connects[credID] = w
+	return ok
+}
+
 // trackLive records a stream for credID of projectID and returns the handle
 // plus the function that forgets it.
 func (s *Server) trackLive(credID, projectID string) (*liveStream, func()) {
