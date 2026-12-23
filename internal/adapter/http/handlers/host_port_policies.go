@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"math"
+	"slices"
 	"strconv"
 
 	"github.com/gofiber/fiber/v3"
@@ -30,12 +31,13 @@ func (h *HostPolicyHandler) ListPortPolicies(c fiber.Ctx) error {
 	if cfg == nil {
 		cfg = &hostpolicy.PortPolicyConfigAPI{Enabled: false, DefaultIngress: "allow", DefaultEgress: "allow"}
 	}
-	projectID := c.Params("id")
+	features := h.agentFirewallFeatures(c.Context(), c.Params("id"), agentID)
 	return c.JSON(fiber.Map{
-		"policies":                  s.PortPolicies,
-		"config":                    cfg,
-		"count":                     len(s.PortPolicies),
-		"other_protocols_supported": h.agentHasFirewallFeature(c.Context(), projectID, agentID, hostpolicy.PortPolicyFeatureOtherProtocols),
+		"policies":                       s.PortPolicies,
+		"config":                         cfg,
+		"count":                          len(s.PortPolicies),
+		"other_protocols_supported":      slices.Contains(features, hostpolicy.PortPolicyFeatureOtherProtocols),
+		"control_plane_egress_supported": slices.Contains(features, hostpolicy.PortPolicyFeatureControlPlaneEgress),
 	})
 }
 
@@ -175,6 +177,7 @@ func (h *HostPolicyHandler) UpdatePortPolicyConfig(c fiber.Ctx) error {
 		hostpolicy.PortPolicyConfigAPI
 		OtherProtocolsIngress *string `json:"other_protocols_ingress"`
 		OtherProtocolsEgress  *string `json:"other_protocols_egress"`
+		ControlPlaneEgress    *string `json:"control_plane_egress"`
 	}
 	if err := json.Unmarshal(c.Body(), &req); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid config body", "code": "BAD_REQUEST"})
@@ -190,6 +193,8 @@ func (h *HostPolicyHandler) UpdatePortPolicyConfig(c fiber.Ctx) error {
 	}
 	cfg.OtherProtocolsIngress = otherProtocolsUpdate(req.OtherProtocolsIngress, stored.OtherProtocolsIngress)
 	cfg.OtherProtocolsEgress = otherProtocolsUpdate(req.OtherProtocolsEgress, stored.OtherProtocolsEgress)
+	// An update without the field keeps the stored value; a chosen any_process stays explicit.
+	cfg.ControlPlaneEgress = *cmp.Or(req.ControlPlaneEgress, &stored.ControlPlaneEgress)
 	s.PortPolicyConfig = &cfg
 	warnings, err := h.writeState(c.Context(), agentID, projectID, s)
 	if err != nil {
@@ -202,7 +207,8 @@ func (h *HostPolicyHandler) UpdatePortPolicyConfig(c fiber.Ctx) error {
 		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
 		MetadataJSON: map[string]any{"enabled": cfg.Enabled, "default_ingress": cfg.DefaultIngress, "default_egress": cfg.DefaultEgress,
 			"other_protocols_ingress": cmp.Or(cfg.OtherProtocolsIngress, hostpolicy.OtherProtocolsAllow),
-			"other_protocols_egress":  cmp.Or(cfg.OtherProtocolsEgress, hostpolicy.OtherProtocolsAllow)},
+			"other_protocols_egress":  cmp.Or(cfg.OtherProtocolsEgress, hostpolicy.OtherProtocolsAllow),
+			"control_plane_egress":    cmp.Or(cfg.ControlPlaneEgress, hostpolicy.ControlPlaneEgressAnyProcess)},
 	})
 	return jsonWithWarnings(c, cfg, warnings)
 }

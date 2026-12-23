@@ -113,7 +113,7 @@ func (h *HostPolicyHandler) readState(ctx context.Context, agentID string) (*ebp
 func (h *HostPolicyHandler) writeState(ctx context.Context, agentID, projectID string, s *ebpfDesiredState) ([]hostpolicy.FirewallWarning, error) {
 	sshPorts := h.agentSSHPorts(ctx, projectID, agentID)
 	var features []string
-	if hostpolicy.HasScopedAllowlistEntry(s.Allowlist) || hostpolicy.NeedsOtherProtocols(s.PortPolicyConfig, s.PortPolicies) {
+	if hostpolicy.HasScopedAllowlistEntry(s.Allowlist) || needsPolicyFeature(s) {
 		features = h.agentFirewallFeatures(ctx, projectID, agentID)
 	}
 	warnings, err := h.validateStateFor(s, sshPorts, features)
@@ -134,18 +134,44 @@ var otherProtocolsUnsupported = hostpolicy.FirewallWarning{
 		"under a default deny it passes every protocol other than TCP and UDP.",
 }
 
-// leavesOutOtherProtocols reports whether the agent gets the policy without something that would
-// act. An expired rule never acts, and nothing is known of a host that never reported (nil).
-func leavesOutOtherProtocols(s *ebpfDesiredState, features []string) bool {
-	if features == nil || slices.Contains(features, hostpolicy.PortPolicyFeatureOtherProtocols) {
-		return false
+// controlPlaneEgressUnsupported is the coverage note for a host whose agent ignores agents_only.
+var controlPlaneEgressUnsupported = hostpolicy.FirewallWarning{
+	Code: hostpolicy.WarnControlPlaneEgressUnsupported,
+	Message: "This agent does not support the choice of who may reach the control plane: " +
+		"every program on this server can open connections to the control plane's address and port, " +
+		"whatever the outbound rules say. Update the host agent.",
+}
+
+func agentsOnly(cfg *hostpolicy.PortPolicyConfigAPI) bool {
+	return cfg != nil && cfg.ControlPlaneEgress == hostpolicy.ControlPlaneEgressAgentsOnly
+}
+
+// needsPolicyFeature reports whether the port policy holds a part that only some agents apply.
+func needsPolicyFeature(s *ebpfDesiredState) bool {
+	return hostpolicy.NeedsOtherProtocols(s.PortPolicyConfig, s.PortPolicies) || agentsOnly(s.PortPolicyConfig)
+}
+
+// leftOutNotes are the coverage notes for the parts of the policy that would act and that this
+// agent does not apply. An expired rule never acts, and nothing is known of a host that never
+// reported (nil).
+func leftOutNotes(s *ebpfDesiredState, features []string) []hostpolicy.FirewallWarning {
+	if features == nil {
+		return nil
 	}
+	var notes []hostpolicy.FirewallWarning
 	now := time.Now()
 	live := slices.DeleteFunc(slices.Clone(s.PortPolicies), func(p hostpolicy.PortPolicyAPI) bool {
 		_, _, expired := hostpolicy.PortPolicyDeadline(p, now)
 		return expired
 	})
-	return hostpolicy.NeedsOtherProtocols(s.PortPolicyConfig, live)
+	if !slices.Contains(features, hostpolicy.PortPolicyFeatureOtherProtocols) &&
+		hostpolicy.NeedsOtherProtocols(s.PortPolicyConfig, live) {
+		notes = append(notes, otherProtocolsUnsupported)
+	}
+	if !slices.Contains(features, hostpolicy.PortPolicyFeatureControlPlaneEgress) && agentsOnly(s.PortPolicyConfig) {
+		notes = append(notes, controlPlaneEgressUnsupported)
+	}
+	return notes
 }
 
 // validateStateFor is the firewall lockout guard for one host:
@@ -176,8 +202,8 @@ func (h *HostPolicyHandler) validateStateFor(s *ebpfDesiredState, sshPorts []uin
 		AllowlistPortsUnsupported: hostpolicy.HasScopedAllowlistEntry(s.Allowlist) &&
 			!slices.Contains(features, hostpolicy.AllowlistFeaturePorts),
 	})
-	if err == nil && leavesOutOtherProtocols(s, features) {
-		warnings = append(warnings, otherProtocolsUnsupported)
+	if err == nil {
+		warnings = append(warnings, leftOutNotes(s, features)...)
 	}
 	return warnings, err
 }

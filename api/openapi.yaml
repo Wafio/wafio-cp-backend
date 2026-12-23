@@ -5231,6 +5231,7 @@ paths:
                   default_egress: allow
                 count: 1
                 other_protocols_supported: true
+                control_plane_egress_supported: true
         '401':
           description: Not authenticated. Missing, invalid or revoked token.
           content:
@@ -5525,7 +5526,7 @@ paths:
     put:
       operationId: HostPolicyHandler_UpdatePortPolicyConfig
       summary: Replace the port policy settings
-      description: 'Replaces the global port policy settings (enabled, default_ingress, default_egress). default_ingress or default_egress deny with enabled true is Deny All and passes the lockout guard first: connection tracking must be on and, for ingress, a permanent TCP allow rule for the SSH port must exist. Values other than deny count as allow and are stored as sent. other_protocols_ingress and other_protocols_egress say what Deny All does with protocols other than TCP and UDP; a body without one keeps the stored value, and allow is stored as absent. The response echoes the stored settings. Audit firewall.port_policy_config_updated.'
+      description: 'Replaces the global port policy settings (enabled, default_ingress, default_egress). default_ingress or default_egress deny with enabled true is Deny All and passes the lockout guard first: connection tracking must be on and, for ingress, a permanent TCP allow rule for the SSH port must exist. Values other than deny count as allow and are stored as sent. other_protocols_ingress and other_protocols_egress say what Deny All does with protocols other than TCP and UDP; a body without one keeps the stored value, and allow is stored as absent. control_plane_egress says who may open connections to the control plane''s address and port past the egress policy; a body without it keeps the stored value, and a sent value is stored as it is. The response echoes the stored settings. Audit firewall.port_policy_config_updated.'
       tags:
         - Host firewall
       x-required-project-role: member
@@ -5546,6 +5547,7 @@ paths:
               default_egress: allow
       x-400-error-codes:
         OTHER_PROTOCOLS_INVALID: other_protocols_ingress or other_protocols_egress is not allow, essential, deny or empty.
+        CONTROL_PLANE_EGRESS_INVALID: control_plane_egress is not any_process, agents_only or empty.
         HOST_TARGET_REQUIRED: The project has more than one host agent and the request names neither agent_id nor host_id.
         CONNTRACK_REQUIRED: Ingress or egress Deny All, a live 0.0.0.0/0 or ::/0 blocklist or egress entry, or geo allow mode needs global.enable_conntrack=true.
         SSH_ALLOW_REQUIRED: Enabled ingress Deny All needs a permanent TCP ingress ALLOW rule for a reported sshd port (else 22).
@@ -5562,7 +5564,7 @@ paths:
         GEO_COUNTRY_INVALID: A country code is not two ASCII letters.
         GEO_ALLOW_EMPTY: Geo allow mode needs at least one allowed country.
         GEO_ALLOW_UNACKNOWLEDGED: Geo allow mode needs allow_acknowledged=true when switching to it or removing an allowed country.
-      x-200-warnings: 'An accepted state may add a top-level warnings array of {code, message}: SSH_PORT_ASSUMED (ingress Deny All guarded on 22/tcp because no sshd listener was reported), EGRESS_CONTROL_PLANE_RULE_MISSING (egress Deny All without a permanent egress ALLOW for the control-plane port), EGRESS_DNS_RULE_MISSING (without 53/udp), EGRESS_WILDCARD_BLOCK (a 0.0.0.0/0 or ::/0 egress entry), GEO_ALLOW_ACTIVE (geo allow mode enforced), GEO_ALLOW_NO_ESCAPE (geo allow mode enforced without a lockout-escape allowlist entry), OTHER_PROTOCOLS_TUNNEL (a default deny with essential or deny and no allow rule for esp, gre or ipip), OTHER_PROTOCOLS_PING (deny without an allow rule for icmp or for icmpv6; the message names the missing one), OTHER_PROTOCOLS_UNSUPPORTED (the agent gets the policy without other_protocols_* and the port 0 rules; not for an expired rule or a host that never reported). Geo PUT can add GEO_ALLOW_REQUESTER_OUTSIDE or GEO_BLOCK_REQUESTER_INSIDE and allowlist DELETE GEO_ALLOW_ALLOWLIST_REMOVED.'
+      x-200-warnings: 'An accepted state may add a top-level warnings array of {code, message}: SSH_PORT_ASSUMED (ingress Deny All guarded on 22/tcp because no sshd listener was reported), EGRESS_CONTROL_PLANE_RULE_MISSING (egress Deny All without a permanent egress ALLOW for the control-plane port), EGRESS_DNS_RULE_MISSING (without 53/udp), EGRESS_WILDCARD_BLOCK (a 0.0.0.0/0 or ::/0 egress entry), GEO_ALLOW_ACTIVE (geo allow mode enforced), GEO_ALLOW_NO_ESCAPE (geo allow mode enforced without a lockout-escape allowlist entry), OTHER_PROTOCOLS_TUNNEL (a default deny with essential or deny and no allow rule for esp, gre or ipip), OTHER_PROTOCOLS_PING (deny without an allow rule for icmp or for icmpv6; the message names the missing one), CONTROL_PLANE_EGRESS_UNSUPPORTED (control_plane_egress is agents_only and the agent does not apply it), OTHER_PROTOCOLS_UNSUPPORTED (the agent gets the policy without other_protocols_* and the port 0 rules; not for an expired rule or a host that never reported). Geo PUT can add GEO_ALLOW_REQUESTER_OUTSIDE or GEO_BLOCK_REQUESTER_INSIDE and allowlist DELETE GEO_ALLOW_ALLOWLIST_REMOVED.'
       responses:
         '200':
           description: Settings stored and pushed.
@@ -5578,7 +5580,7 @@ paths:
                   - code: SSH_PORT_ASSUMED
                     message: No sshd listener was detected on the host, so the lockout check guards 22/tcp. Make sure your management port is allowed.
         '400':
-          description: 'Validation or lockout-guard failure; nothing is stored. Codes: HOST_TARGET_REQUIRED, OTHER_PROTOCOLS_INVALID, CONNTRACK_REQUIRED, SSH_ALLOW_REQUIRED, WILDCARD_BLOCK_NEEDS_ALLOWLIST, EGRESS_BLOCK_TOO_BROAD, PORT_POLICY_INVALID, INVALID_IP, ALLOWLIST_NESTING_TOO_DEEP, BLOCKLIST_NESTING_TOO_DEEP, ALLOWLIST_WILDCARD_SCOPED, ALLOWLIST_PORTS_TOO_MANY, INVALID_PORTS, GEO_MODE_INVALID, GEO_COUNTRY_INVALID, GEO_ALLOW_EMPTY, GEO_ALLOW_UNACKNOWLEDGED. A body that is not valid JSON answers 400 with code BAD_REQUEST.'
+          description: 'Validation or lockout-guard failure; nothing is stored. Codes: HOST_TARGET_REQUIRED, OTHER_PROTOCOLS_INVALID, CONTROL_PLANE_EGRESS_INVALID, CONNTRACK_REQUIRED, SSH_ALLOW_REQUIRED, WILDCARD_BLOCK_NEEDS_ALLOWLIST, EGRESS_BLOCK_TOO_BROAD, PORT_POLICY_INVALID, INVALID_IP, ALLOWLIST_NESTING_TOO_DEEP, BLOCKLIST_NESTING_TOO_DEEP, ALLOWLIST_WILDCARD_SCOPED, ALLOWLIST_PORTS_TOO_MANY, INVALID_PORTS, GEO_MODE_INVALID, GEO_COUNTRY_INVALID, GEO_ALLOW_EMPTY, GEO_ALLOW_UNACKNOWLEDGED. A body that is not valid JSON answers 400 with code BAD_REQUEST.'
           content:
             application/json:
               schema:
@@ -23973,6 +23975,13 @@ components:
             - allow
             - essential
             - deny
+        control_plane_egress:
+          type: string
+          description: 'Who may open connections to the control plane''s address and port past the egress policy, whenever the firewall is on. any_process: every program on the host, also when absent. agents_only: the WAFio agents and programs run by root; every other program follows the egress rules. PUT: a body without the field keeps the stored value.'
+          enum:
+            - ''
+            - any_process
+            - agents_only
       required:
         - enabled
         - default_ingress
@@ -24007,6 +24016,13 @@ components:
             - allow
             - essential
             - deny
+        control_plane_egress:
+          type: string
+          description: 'Who may open connections to the control plane''s address and port past the egress policy, whenever the firewall is on. any_process: every program on the host, also when absent. agents_only: the WAFio agents and programs run by root; every other program follows the egress rules. PUT: a body without the field keeps the stored value.'
+          enum:
+            - ''
+            - any_process
+            - agents_only
         warnings:
           type: array
           items:
@@ -24035,11 +24051,15 @@ components:
         other_protocols_supported:
           type: boolean
           description: The host agent reported that it applies other_protocols_ingress, other_protocols_egress and rules with port 0.
+        control_plane_egress_supported:
+          type: boolean
+          description: The host agent reported that it applies control_plane_egress.
       required:
         - policies
         - config
         - count
         - other_protocols_supported
+        - control_plane_egress_supported
       additionalProperties: false
     FirewallPortPolicyRemoveRequest:
       type: object
@@ -24206,7 +24226,7 @@ components:
       additionalProperties: false
     FirewallWarning:
       type: object
-      description: 'Non-blocking finding of the lockout check for an accepted state. Codes: SSH_PORT_ASSUMED, EGRESS_CONTROL_PLANE_RULE_MISSING, EGRESS_DNS_RULE_MISSING, EGRESS_WILDCARD_BLOCK, GEO_ALLOW_ACTIVE, GEO_ALLOW_NO_ESCAPE, GEO_ALLOW_REQUESTER_OUTSIDE, GEO_BLOCK_REQUESTER_INSIDE, GEO_ALLOW_ALLOWLIST_REMOVED, OTHER_PROTOCOLS_TUNNEL, OTHER_PROTOCOLS_PING, OTHER_PROTOCOLS_UNSUPPORTED; trace policy writes: ENFORCEMENT_COVERAGE_UNSUPPORTED.'
+      description: 'Non-blocking finding of the lockout check for an accepted state. Codes: SSH_PORT_ASSUMED, EGRESS_CONTROL_PLANE_RULE_MISSING, EGRESS_DNS_RULE_MISSING, EGRESS_WILDCARD_BLOCK, GEO_ALLOW_ACTIVE, GEO_ALLOW_NO_ESCAPE, GEO_ALLOW_REQUESTER_OUTSIDE, GEO_BLOCK_REQUESTER_INSIDE, GEO_ALLOW_ALLOWLIST_REMOVED, OTHER_PROTOCOLS_TUNNEL, OTHER_PROTOCOLS_PING, OTHER_PROTOCOLS_UNSUPPORTED, CONTROL_PLANE_EGRESS_UNSUPPORTED; trace policy writes: ENFORCEMENT_COVERAGE_UNSUPPORTED.'
       properties:
         code:
           type: string
@@ -26454,7 +26474,7 @@ components:
           format: date-time
         coverage_warnings:
           type: array
-          description: Coverage warnings reported by the agent, plus the control plane note when the agent gets the policy without its other_protocols settings and port 0 rules; [] when there are none.
+          description: Coverage warnings reported by the agent, plus the control plane notes for what the agent does not apply, other_protocols settings and port 0 rules or control_plane_egress agents_only; [] when there are none.
           items:
             type: string
             description: Warning.
