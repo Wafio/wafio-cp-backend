@@ -2,6 +2,8 @@ package engine_test
 
 import (
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/wafio/wafio-cp-backend/internal/engine"
@@ -50,6 +52,37 @@ func TestResolveTuningPlan_StableOrderAndTelemetry(t *testing.T) {
 	want = []string{"b", "z", "a"}
 	if !reflect.DeepEqual(plan.MatchedRuleIDs, want) {
 		t.Errorf("created_at order = %v, want %v", plan.MatchedRuleIDs, want)
+	}
+}
+
+// A tuning rule on the body exempts nothing once a budget of the body ran out; one on the path still does.
+func TestResolveTuningPlan_AfterASpentBodyBudget(t *testing.T) {
+	body := `{"a":"` + strings.Repeat("x", 1<<20-1000) + `","src":"partner"}`
+	ctx := &engine.WAFRuleContext{
+		Path: "/p", Body: body[:4096], BodySize: int64(len(body)), BodyTruncated: true,
+		Parsed:      engine.ParseRequestBody("application/json", []byte(body)),
+		RegexBudget: engine.NewRegexBudget(),
+		Work:        engine.NewRuleWork(),
+	}
+	scope := func(id, field, operator, value string) []engine.TuningRule {
+		return []engine.TuningRule{{ID: id, Enabled: true, Scope: engine.TuningScope{
+			Logic: "and", Conditions: []engine.RuleCondition{{Field: field, Operator: operator, Value: value}},
+		}}}
+	}
+	onBody, onPath := scope("body", "json:/src", "equals", "partner"), scope("path", "path", "equals", "/p")
+	if engine.ResolveTuningPlan(onBody, ctx) == nil {
+		t.Fatal("a scope on the body does not match with nothing spent")
+	}
+	hashed := engine.RuleCondition{Field: "json", Operator: "equals", Value: "x", Transforms: []string{"sha256"}}
+	spend := engine.CustomGUIRule{
+		ID: "b", Enabled: true, Logic: "or", Action: "block", Conditions: slices.Repeat([]engine.RuleCondition{hashed}, 50),
+	}
+	engine.EvalGUIRules([]engine.CustomGUIRule{spend}, ctx)
+	if engine.ResolveTuningPlan(onBody, ctx) != nil {
+		t.Error("a scope on the body matches after a budget of the body ran out")
+	}
+	if engine.ResolveTuningPlan(onPath, ctx) == nil {
+		t.Error("a scope on the path does not match after a budget of the body ran out")
 	}
 }
 

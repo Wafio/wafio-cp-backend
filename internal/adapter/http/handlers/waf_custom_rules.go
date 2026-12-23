@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -170,6 +172,7 @@ func (h *WafCustomRulesHandler) Create(c fiber.Ctx) error {
 		rule.Priority = *body.Priority
 	}
 
+	keepEachValue(nil, &rule)
 	created, err := h.Repo.WafCustomRules.Create(c.Context(), appID, rule)
 	if err != nil {
 		apiErr := ResolveDBError(err, "custom_rule")
@@ -180,7 +183,8 @@ func (h *WafCustomRulesHandler) Create(c fiber.Ctx) error {
 		ProjectID: projectID, ActorUserID: userID,
 		Action:     repository.AuditCustomRuleCreated,
 		TargetType: "custom_rule", TargetID: created.ID, TargetName: created.Name,
-		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
+		MetadataJSON: eachValueAudit(nil, created),
+		IP:           c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
 	})
 
 	_ = h.Repo.WAF.BumpBundleForApp(c.Context(), appID)
@@ -284,6 +288,7 @@ func (h *WafCustomRulesHandler) Update(c fiber.Ctx) error {
 	}
 
 	normalizeLegacyTuning(rule.Tuning)
+	note := keepEachValue(existing, &rule)
 	if bad, err := h.refuseUnsupportedRule(c, projectID, appID, ruleID, rule); bad {
 		return err
 	}
@@ -313,7 +318,8 @@ func (h *WafCustomRulesHandler) Update(c fiber.Ctx) error {
 		ProjectID: projectID, ActorUserID: userID,
 		Action:     repository.AuditCustomRuleUpdated,
 		TargetType: "custom_rule", TargetID: ruleID, TargetName: updated.Name,
-		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
+		MetadataJSON: eachValueAudit(existing, updated),
+		IP:           c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
 	})
 
 	_ = h.Repo.WAF.BumpBundleForApp(c.Context(), appID)
@@ -323,6 +329,7 @@ func (h *WafCustomRulesHandler) Update(c fiber.Ctx) error {
 
 	work := engine.ResponseParseWork
 	withRegexError(updated, &work)
+	updated.EachValueNote = note
 	return c.JSON(updated)
 }
 
@@ -505,6 +512,7 @@ func (h *WafCustomRulesHandler) ValidateGUI(c fiber.Ctx) error {
 		Action         string                       `json:"action"`
 		Tuning         *domain.CustomRuleTuning     `json:"tuning"`
 		SampleRequest  map[string]any               `json:"sample_request"`
+		RuleID         string                       `json:"rule_id"`
 	}
 	if err := c.Bind().Body(&body); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid body"})
@@ -526,14 +534,9 @@ func (h *WafCustomRulesHandler) ValidateGUI(c fiber.Ctx) error {
 		}
 
 		ctx := buildSampleRuleContext(body.SampleRequest)
-		if err := engine.CheckWildcardWork(tr.Scope.Conditions, ctx); err != nil {
-			return invalidRuleInput(c, err)
-		}
-		trace := traceTuningScope(tr, ctx)
-		ctx.RegexBudget = engine.NewRegexBudget() // the plan evaluates the scope again
 		plan := engine.ResolveTuningPlan([]engine.TuningRule{tr}, ctx)
 		matched := plan != nil && containsString(plan.MatchedRuleIDs, tr.ID)
-		return c.JSON(fiber.Map{"matched": matched, "action": "", "trace": trace})
+		return dryRunAnswer(c, matched, "", traceTuningScope(tr, matched, ctx), ctx)
 	}
 
 	if body.Mode != "" && body.Mode != "gui" {
@@ -546,25 +549,79 @@ func (h *WafCustomRulesHandler) ValidateGUI(c fiber.Ctx) error {
 	if !validActions[body.Action] {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "action must be one of: block, allow, challenge, log"})
 	}
+	note, err := h.previewEachValue(c, body.RuleID, body.Action, body.Conditions)
+	if err != nil {
+		return err
+	}
 	conds := toEngineRuleConditions(body.Conditions)
 	if err := engine.ValidateGUIConditions(conds, body.ConditionLogic); err != nil {
 		return invalidRuleInput(c, err)
 	}
 
-	logic := logicOrAnd(body.ConditionLogic)
-	trace := make([]string, 0, 2*len(body.Conditions)+1)
-	ruleName := "preview"
 	ctx := buildSampleRuleContext(body.SampleRequest)
-	if err := engine.CheckWildcardWork(conds, ctx); err != nil {
-		return invalidRuleInput(c, err)
+	rule := engine.CustomGUIRule{
+		ID: "preview", Name: "preview", Enabled: true,
+		Logic: logicOrAnd(body.ConditionLogic), Conditions: conds, Action: body.Action,
 	}
-	matched := traceGUIRule(ruleName, conds, logic, ctx, &trace)
+	// The rule as a whole decides: it is not the sum of its conditions on an unread body or on data
+	// after a JSON document.
+	_, id := engine.EvalGUIRules([]engine.CustomGUIRule{rule}, ctx)
+	matched := id == rule.ID
 
-	action := ""
+	trace := traceConditions(conds, body.Action, ctx)
+	outcome, action := "no-match", ""
 	if matched {
-		action = body.Action
+		outcome, action = "matched", body.Action
 	}
-	return c.JSON(fiber.Map{"matched": matched, "action": action, "trace": trace})
+	trace = append(trace, fmt.Sprintf("rule %s: %s", rule.Name, outcome))
+	if note != "" {
+		trace = append(trace, note)
+	}
+	return dryRunAnswer(c, matched, action, trace, ctx)
+}
+
+// previewEachValue gives conditions without each_value what a save would give them: of the rule named,
+// or else of a stored rule with the same conditions. The answer is the note of that save.
+func (h *WafCustomRulesHandler) previewEachValue(c fiber.Ctx, ruleID, action string, conds []domain.CustomRuleCondition) (string, error) {
+	unsaid := slices.ContainsFunc(conds, func(c domain.CustomRuleCondition) bool { return c.EachValue == nil })
+	// An allow rule reads no single value.
+	if !unsaid || action == "allow" || h.Repo == nil {
+		return "", nil
+	}
+	appID := c.Params("appId")
+	if err := h.resolveApp(c, c.Params("id"), appID); err != nil {
+		return "", err
+	}
+	stored, err := h.Repo.WafCustomRules.List(c.Context(), appID)
+	if err != nil {
+		slog.Error("custom_rules_list_failed", "app_id", appID, "err", err)
+		return "", c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to load rules", "code": "INTERNAL_ERROR"})
+	}
+	return domain.PreviewEachValue(stored, ruleID, conds), nil
+}
+
+// dryRunAnswer adds what the agent would flag on the decision: "coverage" lists what the rules could
+// not evaluate and is left out when they evaluated everything.
+func dryRunAnswer(c fiber.Ctx, matched bool, action string, trace []string, ctx *engine.WAFRuleContext) error {
+	if ctx.CPU.Exceeded() {
+		return invalidRuleInput(c, engine.ErrDryRunWork)
+	}
+	answer := fiber.Map{"matched": matched, "action": action}
+	coverage := ctx.Coverage()
+	if len(coverage) > 0 {
+		answer["coverage"] = coverage
+	}
+	for _, flag := range coverage {
+		trace = append(trace, coverageNotes[flag])
+	}
+	answer["trace"] = trace
+	return c.JSON(answer)
+}
+
+var coverageNotes = map[string]string{
+	engine.CoverageRegexBudget:    "regex budget of one request exceeded: a regex condition was not evaluated and counts as false",
+	engine.CoverageRuleBodyUnread: "a condition read a JSON body that is too long, not valid or has data after it: the agent logs the request, and an allow rule that read it does not apply",
+	engine.CoverageRuleValueLimit: "value budget of one request exceeded: not every single value was tested",
 }
 
 // checkSampleSize refuses a sample request too large to dry-run.
@@ -577,8 +634,12 @@ func checkSampleSize(sample map[string]any) error {
 		n += len(strFromMap(sample, key))
 	}
 	for _, key := range []string{"headers", "cookies"} {
-		for name, value := range strMapFromMap(sample, key) {
+		shown, more := sampleValues(sample, key)
+		for name, value := range shown {
 			n += len(name) + len(value)
+		}
+		for _, v := range more {
+			n += len(v.Name) + len(v.Value)
 		}
 	}
 	if n > maxSampleStringBytes {
@@ -590,9 +651,10 @@ func checkSampleSize(sample map[string]any) error {
 // buildSampleRuleContext turns a dry-run sample_request into the engine's
 // full request context, including the v2 fields: Host (from the sample
 // headers), Cookies, URI (path[?query]), PathExt, BodySize, the content-type-aware
-// Parsed body, and the body window, parse cut and regex budget an agent applies.
+// Parsed body, and the body window and budgets an agent applies.
 func buildSampleRuleContext(sample map[string]any) *engine.WAFRuleContext {
-	headers := strMapFromMap(sample, "headers")
+	headers, moreHeaders := sampleValues(sample, "headers")
+	cookies, moreCookies := sampleValues(sample, "cookies")
 	path := strFromMap(sample, "path")
 	query := strFromMap(sample, "query")
 	bodyStr := strFromMap(sample, "body")
@@ -609,66 +671,79 @@ func buildSampleRuleContext(sample map[string]any) *engine.WAFRuleContext {
 		UA:            strFromMap(sample, "user_agent"),
 		Body:          bodyStr[:min(len(bodyStr), ruleBodyWindow)],
 		Headers:       headers,
+		MoreHeaders:   moreHeaders,
 		Host:          headerValue(headers, "host"),
-		Cookies:       strMapFromMap(sample, "cookies"),
+		Cookies:       cookies,
+		MoreCookies:   moreCookies,
 		URI:           uri,
 		PathExt:       pathExtension(path),
 		BodySize:      int64(len(bodyStr)),
 		BodyTruncated: len(bodyStr) > ruleBodyWindow,
-		Parsed:        engine.ParseRequestBody(strFromMap(sample, "content_type"), []byte(bodyStr[:min(len(bodyStr), engine.MaxBodyParseBytes)])),
+		Parsed:        engine.ParseRequestBody(strFromMap(sample, "content_type"), []byte(bodyStr)),
 		RegexBudget:   engine.NewRegexBudget(),
+		Work:          engine.NewRuleWork(),
+		CPU:           engine.NewDryRunWork(),
 	}
 }
 
-// traceGUIRule appends one trace line per condition (evaluated individually
-// through the engine) plus a summary line for the rule, and reports whether
-// the rule as a whole matches under the given logic.
-func traceGUIRule(name string, conds []engine.RuleCondition, logic string, ctx *engine.WAFRuleContext, trace *[]string) bool {
-	matchedAny := false
-	matchedAll := true
-	for _, c := range conds {
-		ok := evalConditionProbe(c, ctx)
-		if ok {
-			matchedAny = true
-		} else {
-			matchedAll = false
+// sampleValues reads a header or cookie map of a sample. A value is a string, or a list of strings for
+// a name the request carries more than once. A condition shows the one a WAF agent does: the first of a
+// header, which has a line for each, and the last of a cookie, whose pairs are on one line.
+func sampleValues(sample map[string]any, key string) (shown map[string]string, more []engine.FormValue) {
+	raw, ok := sample[key].(map[string]any)
+	if !ok {
+		return nil, nil
+	}
+	shown = make(map[string]string, len(raw))
+	for _, name := range slices.Sorted(maps.Keys(raw)) {
+		switch v := raw[name].(type) {
+		case string:
+			shown[name] = v
+		case []any:
+			for _, e := range v {
+				s, ok := e.(string)
+				if !ok {
+					continue
+				}
+				if earlier, again := shown[name]; again {
+					if key != "cookies" {
+						more = append(more, engine.FormValue{Name: name, Value: s})
+						continue
+					}
+					more = append(more, engine.FormValue{Name: name, Value: earlier})
+				}
+				shown[name] = s
+			}
 		}
-		*trace = append(*trace, fmt.Sprintf("  %s %s %s → %v", c.Field, c.Operator, c.Value, ok))
 	}
-	if ctx.RegexBudget.Exhausted() {
-		*trace = append(*trace, "  regex budget of one request exceeded: a regex condition was not evaluated and counts as false")
-	}
-	ruleMatched := matchedAll
-	if logic == "or" {
-		ruleMatched = matchedAny
-	}
-	outcome := "no-match"
-	if ruleMatched {
-		outcome = "matched"
-	}
-	*trace = append(*trace, fmt.Sprintf("rule %s: %s", name, outcome))
-	return ruleMatched
+	return shown, more
 }
 
-// traceTuningScope appends per-condition lines for the tuning rule's scope
-// and a summary line reporting whether the scope matched.
-func traceTuningScope(tr engine.TuningRule, ctx *engine.WAFRuleContext) []string {
-	logic := logicOrAnd(tr.Scope.Logic)
-	trace := make([]string, 0, 2*len(tr.Scope.Conditions)+1)
-	scopeMatched := traceGUIRule(tr.Name, tr.Scope.Conditions, logic, ctx, &trace)
-	// Replace the "rule <name>:" summary with the tuning-flavored line; the
-	// per-condition lines above it stay as-is.
-	trace[len(trace)-1] = fmt.Sprintf("tuning %s: scope %s", tr.Name, map[bool]string{true: "matched", false: "not matched"}[scopeMatched])
+// traceConditions is one trace line for each condition, tried alone through the engine as a rule of the
+// same action reads it, with budgets of its own.
+func traceConditions(conds []engine.RuleCondition, action string, ctx *engine.WAFRuleContext) []string {
+	trace := make([]string, 0, len(conds)+1)
+	for _, c := range conds {
+		ok := evalConditionProbe(c, action, ctx.Fresh())
+		trace = append(trace, fmt.Sprintf("  %s %s %s → %v", c.Field, c.Operator, c.Value, ok))
+	}
 	return trace
 }
 
+// traceTuningScope appends per-condition lines for the tuning rule's scope
+// and a summary line reporting whether the scope matched. A scope reads its
+// conditions as an allow rule does.
+func traceTuningScope(tr engine.TuningRule, matched bool, ctx *engine.WAFRuleContext) []string {
+	trace := traceConditions(tr.Scope.Conditions, "allow", ctx)
+	return append(trace, fmt.Sprintf("tuning %s: scope %s", tr.Name, map[bool]string{true: "matched", false: "not matched"}[matched]))
+}
+
 // evalConditionProbe evaluates a single condition through the engine by
-// wrapping it in a one-condition block rule. "block" is used because it is a
-// terminating action in every engine version, so a match always surfaces.
-func evalConditionProbe(c engine.RuleCondition, ctx *engine.WAFRuleContext) bool {
+// wrapping it in a one-condition rule of the given action.
+func evalConditionProbe(c engine.RuleCondition, action string, ctx *engine.WAFRuleContext) bool {
 	probe := engine.CustomGUIRule{
 		ID: "probe", Name: "probe", Enabled: true, Priority: 0,
-		Logic: "and", Conditions: []engine.RuleCondition{c}, Action: "block",
+		Logic: "and", Conditions: []engine.RuleCondition{c}, Action: action,
 	}
 	_, id := engine.EvalGUIRules([]engine.CustomGUIRule{probe}, ctx)
 	return id == "probe"
@@ -778,6 +853,41 @@ func customRulePersistedAction(mode, action string) string {
 	return action
 }
 
+// keepEachValue applies domain.KeepEachValue to the conditions and the tuning scope of rule, which
+// replaces stored (nil for a new one). It returns the conditions of a gui rule that it could not tell.
+func keepEachValue(stored, rule *domain.CustomRule) string {
+	var conds, scope []domain.CustomRuleCondition
+	if stored != nil {
+		conds = stored.Conditions
+		if stored.Tuning != nil {
+			scope = stored.Tuning.Scope.Conditions
+		}
+	}
+	unsure := domain.KeepEachValue(conds, rule.Conditions)
+	if rule.Tuning != nil {
+		// Exemptions read no single value, so there is nothing to say about a scope.
+		domain.KeepEachValue(scope, rule.Tuning.Scope.Conditions)
+	}
+	return domain.EachValueNote(unsure)
+}
+
+// eachValueAudit says which conditions of a rule read every value, before and after a save; nil when
+// none did and none does.
+func eachValueAudit(before, after *domain.CustomRule) map[string]any {
+	var had []string
+	if before != nil {
+		had = before.EachValueConditions()
+	}
+	has := after.EachValueConditions()
+	if len(had) == 0 && len(has) == 0 {
+		return nil
+	}
+	return map[string]any{
+		"each_value_before": len(had), "each_value_after": len(has),
+		"each_value_conditions_before": had, "each_value_conditions_after": has,
+	}
+}
+
 // withRegexError fills a rule's computed regex_error: the check agents
 // apply at load, so the dashboard can badge the rules they drop (a rule saved
 // before the program budget existed). "" for script rules, usable ones and
@@ -821,6 +931,7 @@ func toEngineRuleConditions(conds []domain.CustomRuleCondition) []engine.RuleCon
 			CaseSensitive: c.CaseSensitive,
 			Transforms:    c.Transforms,
 			BodyScope:     c.BodyScope,
+			EachValue:     c.EachValue != nil && *c.EachValue,
 		}
 	}
 	return out
@@ -944,21 +1055,4 @@ func strFromMap(m map[string]any, key string) string {
 	}
 	v, _ := m[key].(string)
 	return v
-}
-
-func strMapFromMap(m map[string]any, key string) map[string]string {
-	if m == nil {
-		return nil
-	}
-	raw, ok := m[key].(map[string]any)
-	if !ok {
-		return nil
-	}
-	out := make(map[string]string, len(raw))
-	for k, v := range raw {
-		if sv, ok := v.(string); ok {
-			out[k] = sv
-		}
-	}
-	return out
 }

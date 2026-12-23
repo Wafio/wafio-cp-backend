@@ -216,11 +216,18 @@ func (r *WafCustomRulesRepo) HitStats(ctx context.Context, projectID, appID stri
 		if err := rows.Scan(&detail, &stat.Count, &stat.LastHit); err != nil {
 			return map[string]HitStat{}, err
 		}
-		idx := strings.LastIndex(detail, ":")
-		if idx < 0 || idx == len(detail)-1 {
+		// The first note names the rule. Others, as "coverage:...", may follow it.
+		note, _, _ := strings.Cut(detail, ";")
+		_, id, _ := strings.Cut(note, ":")
+		if id == "" {
 			continue
 		}
-		stats[detail[idx+1:]] = stat
+		sum := stats[id]
+		sum.Count += stat.Count
+		if stat.LastHit.After(sum.LastHit) {
+			sum.LastHit = stat.LastHit
+		}
+		stats[id] = sum
 	}
 	if err := rows.Err(); err != nil {
 		return map[string]HitStat{}, err

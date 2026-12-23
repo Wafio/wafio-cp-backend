@@ -2,7 +2,9 @@ package engine_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"mime/multipart"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -17,77 +19,72 @@ func TestParseRequestBody_JSONNested(t *testing.T) {
 	if p.ContentType != "application/json" {
 		t.Errorf("ContentType = %q, want application/json", p.ContentType)
 	}
-	want := map[string]string{
-		"json.top":   "str",
-		"json.a.b.0": "x",
-		"json.a.b.1": "1",
-		"json.a.b.2": "true",
+	num := func(s string) json.Number { return json.Number(s) }
+	want := engine.JSONObject{
+		{Name: "a", Value: engine.JSONObject{{Name: "b", Value: []any{"x", num("1"), true}}}},
+		{Name: "n", Value: nil},
+		{Name: "top", Value: "str"},
 	}
-	if len(p.JSONFlat) != len(want) { // null produces no entry
-		t.Fatalf("JSONFlat = %v, want %d entries", p.JSONFlat, len(want))
-	}
-	for k, v := range want {
-		if p.JSONFlat[k] != v {
-			t.Errorf("JSONFlat[%q] = %q, want %q", k, p.JSONFlat[k], v)
-		}
+	if !reflect.DeepEqual(p.JSON, want) {
+		t.Errorf("JSON = %#v, want %#v", p.JSON, want)
 	}
 }
 
 func TestParseRequestBody_JSONScalars(t *testing.T) {
 	tests := []struct {
 		raw  string
-		want string
+		want any
 	}{
-		{`42`, "42"},
-		{`1.50`, "1.50"},  // json.Number keeps the literal
-		{`1e3`, "1e3"},    // literal preserved
-		{`"txt"`, "txt"},  // JSON string, not Go-quoted
-		{`true`, "true"},  //
-		{`[{"b":2}]`, ""}, // container: no top-level flat entry
+		{`42`, json.Number("42")},
+		{`1.50`, json.Number("1.50")}, // json.Number keeps the literal
+		{`1e3`, json.Number("1e3")},
+		{`"txt"`, "txt"},
+		{`true`, true},
+		{`[{"b":2}]`, []any{engine.JSONObject{{Name: "b", Value: json.Number("2")}}}},
 	}
 	for _, tt := range tests {
 		p := engine.ParseRequestBody("application/json", []byte(tt.raw))
-		if p.ParseError != "" {
-			t.Errorf("ParseRequestBody(%s): ParseError %q", tt.raw, p.ParseError)
-			continue
-		}
-		if got := p.JSONFlat["json"]; got != tt.want {
-			t.Errorf("JSONFlat[%s][json] = %q, want %q", tt.raw, got, tt.want)
+		if p.ParseError != "" || !reflect.DeepEqual(p.JSON, tt.want) {
+			t.Errorf("ParseRequestBody(%s): %#v, ParseError %q", tt.raw, p.JSON, p.ParseError)
 		}
 	}
-	// top-level array flattening
-	p := engine.ParseRequestBody("application/json", []byte(`["a",{"b":2}]`))
-	if p.JSONFlat["json.0"] != "a" || p.JSONFlat["json.1.b"] != "2" {
-		t.Errorf("array flatten wrong: %v", p.JSONFlat)
+}
+
+func TestParseRequestBody_JSONMembers(t *testing.T) {
+	// Every member of a repeated name is kept, but not a member equal to the one before it.
+	p := engine.ParseRequestBody("application/json", []byte(`{"b":1,"a":1,"a":1,"a":2}`))
+	want := engine.JSONObject{
+		{Name: "a", Value: json.Number("1")},
+		{Name: "a", Value: json.Number("2")},
+		{Name: "b", Value: json.Number("1")},
+	}
+	if !p.Repeats || !reflect.DeepEqual(p.JSON, want) {
+		t.Errorf("repeats %v, JSON %#v", p.Repeats, p.JSON)
 	}
 }
 
 func TestParseRequestBody_JSONParseError(t *testing.T) {
 	p := engine.ParseRequestBody("application/json", []byte(`{"a":`))
-	if p.ParseError == "" {
-		t.Error("expected ParseError for truncated JSON")
+	if p.ParseError == "" || !p.Unread || p.JSON != nil {
+		t.Errorf("truncated JSON: %+v", p)
 	}
-	if p.JSON != nil || p.JSONFlat != nil {
-		t.Error("collections must stay nil on parse error")
-	}
-	// trailing garbage is a parse error (parser differential guard)
-	p = engine.ParseRequestBody("application/json", []byte(`{}{}`))
-	if p.ParseError == "" {
-		t.Error("expected ParseError for trailing garbage after JSON value")
+	// The first document of a body with data after it is read, and the body counts as unread.
+	p = engine.ParseRequestBody("application/json", []byte("\ufeff{}{}"))
+	if p.ParseError == "" || !p.Unread || !p.Trailing || p.JSON == nil {
+		t.Errorf("data after the document: %+v", p)
 	}
 }
 
 func TestParseRequestBody_ContentTypeNormalization(t *testing.T) {
-	p := engine.ParseRequestBody("Application/JSON; charset=utf-8", []byte(`{"ok":1}`))
-	if p.ParseError != "" || p.JSONFlat["json.ok"] != "1" {
-		t.Errorf("charset/params must be stripped: %+v", p)
+	want := engine.JSONObject{{Name: "ok", Value: json.Number("1")}}
+	for _, ct := range []string{"Application/JSON; charset=utf-8", "application/vnd.api+json"} {
+		p := engine.ParseRequestBody(ct, []byte(`{"ok":1}`))
+		if p.ParseError != "" || !reflect.DeepEqual(p.JSON, want) {
+			t.Errorf("%s: %+v", ct, p)
+		}
 	}
-	if p.ContentType != "application/json" {
+	if p := engine.ParseRequestBody("Application/JSON; charset=utf-8", nil); p.ContentType != "application/json" {
 		t.Errorf("ContentType = %q", p.ContentType)
-	}
-	p = engine.ParseRequestBody("application/vnd.api+json", []byte(`{"ok":1}`))
-	if p.JSONFlat["json.ok"] != "1" {
-		t.Error("+json suffix content types must parse as JSON")
 	}
 }
 
@@ -195,33 +192,35 @@ func TestParseRequestBody_UnknownAndEmptyContentType(t *testing.T) {
 		if p.ParseError != "" {
 			t.Errorf("ct %q: unexpected ParseError %q", ct, p.ParseError)
 		}
-		if p.JSON != nil || p.JSONFlat != nil || p.Form != nil || p.Multipart != nil ||
+		if p.JSON != nil || p.Form != nil || p.Multipart != nil ||
 			p.MultipartFilenames != nil || p.MultipartContentTypes != nil || p.FilesCount != 0 {
 			t.Errorf("ct %q: collections must be nil for unknown content types: %+v", ct, p)
 		}
 	}
 }
 
-func TestParseRequestBody_OversizedGuard(t *testing.T) {
-	big := []byte(`{"a":"` + strings.Repeat("x", engine.MaxBodyParseBytes) + `"}`)
-	if len(big) <= engine.MaxBodyParseBytes {
-		t.Fatalf("test body not oversized: %d", len(big))
+func TestParseRequestBody_Limits(t *testing.T) {
+	long := func(n int) []byte { return []byte(`{"a":"` + strings.Repeat("x", n) + `"}`) }
+	if p := engine.ParseRequestBody("application/json", long(engine.MaxBodyParseBytes)); p.JSON == nil || p.Unread {
+		t.Errorf("over MaxBodyParseBytes: %q", p.ParseError)
 	}
-	p := engine.ParseRequestBody("application/json", big)
-	if p.ParseError == "" {
-		t.Error("expected ParseError for oversized body")
+	p := engine.ParseRequestBody("application/json", long(engine.MaxJSONParseBytes))
+	if p.ParseError == "" || !p.Unread || p.JSON != nil {
+		t.Errorf("over MaxJSONParseBytes: %q", p.ParseError)
 	}
-	if p.JSONFlat != nil || p.JSON != nil {
-		t.Error("collections must stay nil beyond MaxBodyParseBytes (raw matching only)")
+	// A longer body is read when its first bytes hold the whole document.
+	padded := append([]byte(`{"a":1}`), bytes.Repeat([]byte(" "), engine.MaxJSONParseBytes)...)
+	if p := engine.ParseRequestBody("application/json", padded); p.JSON == nil || !p.Unread {
+		t.Errorf("padded body: %+v", p.ParseError)
 	}
-	if engine.MaxBodyParseBytes != 64*1024 {
-		t.Errorf("MaxBodyParseBytes = %d, want 65536", engine.MaxBodyParseBytes)
+	if engine.MaxBodyParseBytes != 64*1024 || engine.MaxJSONParseBytes != 1<<20 {
+		t.Errorf("limits %d, %d", engine.MaxBodyParseBytes, engine.MaxJSONParseBytes)
 	}
 }
 
 func TestParseRequestBody_EmptyBody(t *testing.T) {
 	p := engine.ParseRequestBody("application/json", nil)
-	if p.ParseError != "" || p.JSONFlat != nil {
+	if p.ParseError != "" || p.JSON != nil {
 		t.Errorf("empty body must not parse: %+v", p)
 	}
 	if p.ContentType != "application/json" {

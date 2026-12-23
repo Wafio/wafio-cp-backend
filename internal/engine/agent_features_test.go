@@ -96,3 +96,18 @@ func TestAgentEdgeFeatures(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentRuleEachValue(t *testing.T) {
+	for _, tc := range []struct {
+		features []string
+		want     bool
+	}{
+		{nil, false},
+		{[]string{FeatureScriptRules, FeaturePathUpstreams}, false},
+		{[]string{FeatureScriptRules, FeatureRuleEachValue}, true},
+	} {
+		if v := AgentRuleEachValue(tc.features); v == nil || *v != tc.want {
+			t.Errorf("AgentRuleEachValue(%v) = %v, want %v", tc.features, v, tc.want)
+		}
+	}
+}
