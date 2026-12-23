@@ -161,6 +161,18 @@ func addCoverageWarnings(status map[string]json.RawMessage, notes ...string) {
 	setStatusField(status, "coverage_warnings", append(append([]string{}, reported...), notes...))
 }
 
+// explainUnavailableFirewall adds the agent's down_reason to the delivery it failed for want of
+// a firewall.
+func explainUnavailableFirewall(states map[string]agentserver.HostBundleApplyStatus, status map[string]json.RawMessage) {
+	var reason string
+	_ = json.Unmarshal(status["down_reason"], &reason)
+	// "firewall unavailable" is the host agent's answer to a push it has no firewall for.
+	if st := states["ebpf_state"]; reason != "" && st.Error == "firewall unavailable" {
+		st.Error += ": " + reason
+		states["ebpf_state"] = st
+	}
+}
+
 // GetStatus returns the latest eBPF + trace status for an agent.
 //
 //	GET /api/ebpf/status?agent_id=<uuid>
@@ -263,7 +275,9 @@ func (h *HostPolicyHandler) GetStatus(c fiber.Ctx) error {
 	if reader, ok := h.GRPCSrv.(interface {
 		HostBundleStatus(string, string) map[string]agentserver.HostBundleApplyStatus
 	}); ok && agent != nil {
-		bundleJSON, _ := json.Marshal(reader.HostBundleStatus(agentID, agent.ProjectID))
+		states := reader.HostBundleStatus(agentID, agent.ProjectID)
+		explainUnavailableFirewall(states, innerObj)
+		bundleJSON, _ := json.Marshal(states)
 		innerObj["bundle_status"] = bundleJSON
 	}
 	out, _ := json.Marshal(innerObj)

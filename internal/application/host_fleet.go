@@ -304,6 +304,11 @@ func deriveFirewall(a *domain.FleetAgentRow, bundles map[string]domain.BundleApp
 		fw.State = FleetFirewallEnforce
 	}
 	if !running {
+		// An agent that says why it has no firewall makes the host degraded with that text.
+		if e.DownReason != nil && *e.DownReason != "" {
+			fw.DegradedReasons = append(fw.DegradedReasons, "firewall_not_running:"+*e.DownReason)
+			fw.Degraded = true
+		}
 		return fw
 	}
 	if st, ok := bundles[a.ID]; ok {

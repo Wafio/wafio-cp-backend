@@ -62,6 +62,7 @@ type FleetEBPFStatus struct {
 	GeoDegradedCode        *string `json:"geo_degraded_code"`
 	AllowlistScopedSkipped *int    `json:"allowlist_scoped_skipped"`
 	CoverageWarnings       *int    `json:"coverage_warnings"`
+	DownReason             *string `json:"down_reason"`
 }
 
 // FleetAgentRow is one live agent of a fleet page's hosts.
