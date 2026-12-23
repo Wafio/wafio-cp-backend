@@ -149,9 +149,16 @@ func (h *EncryptionKeyHold) connect(ctx context.Context) (*pgx.Conn, error) {
 		return fail(ErrEncryptionKeyLocked)
 	}
 	if err := checkEncryptionKeyID(ctx, conn, h.enc); err != nil {
+		h.unlock(ctx, conn)
 		return fail(err)
 	}
 	return conn, nil
+}
+
+// unlock gives the lock back before the connection is closed: the server ends the session of a
+// closed connection, and frees its locks, a moment after Close returns.
+func (h *EncryptionKeyHold) unlock(ctx context.Context, conn *pgx.Conn) {
+	_, _ = conn.Exec(ctx, `SELECT pg_advisory_unlock_shared($1)`, h.tune.lockKey)
 }
 
 // checkEncryptionKeyID stores the id of enc when none is stored (two servers that start together
@@ -191,6 +198,7 @@ func (h *EncryptionKeyHold) Close() {
 	defer h.mu.Unlock()
 	if h.conn != nil {
 		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		h.unlock(closeCtx, h.conn)
 		_ = h.conn.Close(closeCtx)
 		cancel()
 		h.conn = nil
