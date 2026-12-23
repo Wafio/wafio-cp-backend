@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"net"
+	"slices"
 	"strings"
 	"time"
 
@@ -223,11 +224,9 @@ func (s *Server) recordBlockWindowEntry(projectID, agentName string, dec *agentv
 	var unblockType, unblockScope, unblockKey, reason string
 	var ttl time.Duration
 
-	// Skip body_limit blocks: these are technical size rejections, not security events.
-	for _, cat := range categories {
-		if cat == "body_limit" {
-			return
-		}
+	// A body over the size limit is no security event. An agent of v1 names the category body_limit.
+	if slices.Contains(categories, "BodyLimit") || slices.Contains(categories, "body_limit") {
+		return
 	}
 
 	// Check for persistent-block categories (LoginProtection takes priority).

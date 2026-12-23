@@ -26,7 +26,7 @@ func TestTraceOutcomesSurviveColdQueriesExactly(t *testing.T) {
 	}()
 	store := &HostEventStore{pool: pool}
 	signalErr := int32(-3)
-	store.flushSecurityBatch([]secWriteEntry{{agentID: agent, e: TraceEventRow{PID: 3, EventTime: time.Now(), Category: "process", SeverityName: "critical", ProcessStartNS: "18446744073709551615", SignalOutcome: "failed", SignalError: &signalErr, ActivityOutcome: "attempt"}}})
+	flushWithOutcomes(store, []secWriteEntry{{agentID: agent, e: TraceEventRow{PID: 3, EventTime: time.Now(), Category: "process", SeverityName: "critical", ProcessStartNS: "18446744073709551615", SignalOutcome: "failed", SignalError: &signalErr, ActivityOutcome: "attempt"}}})
 	checks := []func() ([]TraceEventRow, error){func() ([]TraceEventRow, error) { return store.QuerySecurityEvents(ctx, agent, 10) }, func() ([]TraceEventRow, error) { return store.QuerySecurityEventsByCategory(ctx, agent, "process", 10) }, func() ([]TraceEventRow, error) {
 		return store.QuerySecurityEventsSince(ctx, agent, time.Now().Add(-time.Minute), 10, 0)
 	}, func() ([]TraceEventRow, error) { return store.QuerySecurityEventsMulti(ctx, []string{agent}, 0, 10) }}
@@ -51,12 +51,12 @@ func TestTraceOutcomesSurviveColdQueriesExactly(t *testing.T) {
 	update.OutcomeUpdate = true
 	update.SignalOutcome = "accepted"
 	update.SignalError = nil
-	store.flushSecurityBatch([]secWriteEntry{{agentID: agent, e: update}})
+	flushWithOutcomes(store, []secWriteEntry{{agentID: agent, e: update}})
 	updated, err := store.QuerySecurityEvents(ctx, agent, 10)
 	if err != nil || len(updated) != 1 || updated[0].SignalOutcome != "accepted" {
 		t.Fatalf("outcome update duplicated/lost original %+v %v", updated, err)
 	}
-	store.flushSecurityBatch([]secWriteEntry{{agentID: agent, e: TraceEventRow{PID: 4, EventTime: time.Now(), Category: "process"}}})
+	flushWithOutcomes(store, []secWriteEntry{{agentID: agent, e: TraceEventRow{PID: 4, EventTime: time.Now(), Category: "process"}}})
 	rows, err := store.QuerySecurityEvents(ctx, agent, 10)
 	if err != nil {
 		t.Fatal(err)
@@ -91,11 +91,11 @@ func TestStableTraceIdentitySeparatesSameMicrosecondOutcomes(t *testing.T) {
 	second.EventID = "boot:200:42:1"
 	second.EventTime = at.Add(200 * time.Nanosecond)
 	store := &HostEventStore{pool: pool}
-	store.flushSecurityBatch([]secWriteEntry{{agentID: agent, e: first}, {agentID: agent, e: second}})
+	flushWithOutcomes(store, []secWriteEntry{{agentID: agent, e: first}, {agentID: agent, e: second}})
 	update := second
 	update.OutcomeUpdate = true
 	update.SignalOutcome = "accepted"
-	store.flushSecurityBatch([]secWriteEntry{{agentID: agent, e: update}})
+	flushWithOutcomes(store, []secWriteEntry{{agentID: agent, e: update}})
 	rows, err := store.QuerySecurityEvents(ctx, agent, 10)
 	if err != nil {
 		t.Fatal(err)
@@ -113,7 +113,7 @@ func TestStableTraceIdentitySeparatesSameMicrosecondOutcomes(t *testing.T) {
 	// A modern update with an unknown ID must never fall back to the lossy timestamp key.
 	update.EventID = "boot:unknown:42:1"
 	update.SignalOutcome = "failed"
-	store.flushSecurityBatch([]secWriteEntry{{agentID: agent, e: update}})
+	flushWithOutcomes(store, []secWriteEntry{{agentID: agent, e: update}})
 	rows, err = store.QuerySecurityEvents(ctx, agent, 10)
 	if err != nil {
 		t.Fatal(err)
@@ -139,4 +139,13 @@ func TestStableTraceIdentitySeparatesSameMicrosecondOutcomes(t *testing.T) {
 			t.Fatalf("live identity mismatch %+v", row)
 		}
 	}
+}
+
+// flushWithOutcomes writes a batch and then its outcome updates, as the two writers do, on a store
+// that runs no outcome writer.
+func flushWithOutcomes(s *HostEventStore, batch []secWriteEntry) {
+	s.outCh = make(chan secWriteEntry, 3*len(batch))
+	s.flushSecurityBatch(batch)
+	close(s.outCh)
+	s.runOutcomeWriter()
 }

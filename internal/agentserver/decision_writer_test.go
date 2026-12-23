@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 )
 
@@ -159,6 +160,37 @@ func TestDecisionWriterIsolatesPoisonRow(t *testing.T) {
 	}
 	if got := w.Stats().Failed; got != 1 {
 		t.Errorf("expected exactly 1 row to be reported as rejected, got %d", got)
+	}
+}
+
+// One agent's refused rows cost a bounded number of inserts and none of another agent's.
+func TestDecisionWriterRefusedRowsStayWithTheirAgent(t *testing.T) {
+	ins := &fakeInserter{failOn: func(rows []repository.WAFDecision) error {
+		for _, r := range rows {
+			if r.URI == "/refused" {
+				return &pgconn.PgError{Code: "22008"}
+			}
+		}
+		return nil
+	}}
+	w := &decisionWriter{repo: ins}
+	var batch []repository.WAFDecision
+	for i := range 500 {
+		batch = append(batch, repository.WAFDecision{AgentID: "good"})
+		if i%2 == 0 {
+			batch = append(batch, repository.WAFDecision{AgentID: "bad", URI: "/refused"})
+		}
+	}
+	batch = append(batch, repository.WAFDecision{AgentID: "one"}, repository.WAFDecision{AgentID: "one", URI: "/refused"})
+	rest, transient := w.flush(batch)
+	if len(rest) != 0 || transient {
+		t.Fatalf("%d rows left, transient %v", len(rest), transient)
+	}
+	if written, failed := w.written.Load(), w.failed.Load(); written != 501 || failed != 251 {
+		t.Errorf("wrote %d and failed %d, want 501 and 251", written, failed)
+	}
+	if n := len(ins.snapshot()); n > 1+3+2*maxRefusedSplits {
+		t.Errorf("%d inserts for one batch", n)
 	}
 }
 

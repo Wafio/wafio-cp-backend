@@ -150,6 +150,9 @@ type Server struct {
 	// target in streams) so DisconnectCredential can end all of them.
 	liveMu sync.Mutex
 	live   map[string]map[*liveStream]struct{}
+	// connects counts the streams of each credential and agent (admit), under liveMu.
+	connects map[string]*connectWindow
+	sweepAt  int
 	// credentialRecheck is how often an open stream re-reads its credential;
 	// 0 means defaultCredentialRecheck.
 	credentialRecheck time.Duration
@@ -180,6 +183,8 @@ type Server struct {
 	listenCache  map[string]listenCacheEntry
 	agentIDMu    sync.RWMutex
 	agentIDCache map[string]string // key: project_id|agent_name
+	// agentIDMissed holds until when a key is known to have no agent row.
+	agentIDMissed map[string]time.Time
 
 	// recvBudget limits the decompressed bytes each owning account's agent
 	// streams hand the control plane, and shares a process-wide total among
