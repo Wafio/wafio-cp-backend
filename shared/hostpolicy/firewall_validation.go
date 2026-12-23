@@ -39,8 +39,9 @@ var (
 	// drop replies to inbound connections too (only 0.0.0.0/0 and ::/0 spare
 	// them); covering half a family or more that way cuts SSH replies
 	// to most of the world.
-	ErrEgressBlockTooBroad = errors.New("egress blocklist entries cover half of an address family or more; replies to inbound connections such as SSH would be dropped — use 0.0.0.0/0 or ::/0 (replies stay open) or egress Deny All")
-	ErrInvalidPortPolicy   = errors.New("invalid port rule")
+	ErrEgressBlockTooBroad   = errors.New("egress blocklist entries cover half of an address family or more; replies to inbound connections such as SSH would be dropped — use 0.0.0.0/0 or ::/0 (replies stay open) or egress Deny All")
+	ErrInvalidPortPolicy     = errors.New("invalid port rule")
+	ErrOtherProtocolsInvalid = errors.New("other_protocols_ingress and other_protocols_egress must be allow, essential or deny")
 	// ErrDataplaneLacksExemptions is agent-side only: the attached BPF objects
 	// predate the reply exemption, so egress Deny All or a wildcard blocklist
 	// would cut SSH replies and the control-plane stream.
@@ -89,6 +90,7 @@ var firewallErrorCodes = []struct {
 	{ErrWildcardBlockNeedsAllowlist, "WILDCARD_BLOCK_NEEDS_ALLOWLIST"},
 	{ErrEgressBlockTooBroad, "EGRESS_BLOCK_TOO_BROAD"},
 	{ErrInvalidPortPolicy, "PORT_POLICY_INVALID"},
+	{ErrOtherProtocolsInvalid, "OTHER_PROTOCOLS_INVALID"},
 	{ErrDataplaneLacksExemptions, "FIREWALL_DATAPLANE_OUTDATED"},
 	{ErrEgressDenyUnpinned, "CONTROL_PLANE_UNPINNED"},
 	{ErrInvalidIPEntry, "INVALID_IP"},
@@ -126,6 +128,11 @@ const (
 	WarnEgressControlPlaneRuleMissing = "EGRESS_CONTROL_PLANE_RULE_MISSING"
 	WarnEgressDNSRuleMissing          = "EGRESS_DNS_RULE_MISSING"
 	WarnEgressWildcardBlock           = "EGRESS_WILDCARD_BLOCK"
+	WarnOtherProtocolsTunnel          = "OTHER_PROTOCOLS_TUNNEL"
+	WarnOtherProtocolsPing            = "OTHER_PROTOCOLS_PING"
+	// WarnOtherProtocolsUnsupported is added by the control plane, which
+	// knows what the agent reported.
+	WarnOtherProtocolsUnsupported = "OTHER_PROTOCOLS_UNSUPPORTED"
 	// WarnSSHPortAssumed: ingress Deny All is guarded on 22/tcp because no
 	// sshd listener was detected (socket-activated sshd, dropbear, a
 	// separate PID namespace, or an agent that does not report ssh_ports).
@@ -209,12 +216,15 @@ func (in FirewallSafetyInput) egressDeny() bool {
 // (any protocol, ingress).
 func ValidatePortPolicyRule(p PortPolicyAPI) error {
 	label := fmt.Sprintf("port rule %d/%s/%s", p.Port, p.Proto, p.Direction)
+	_, withoutPorts := RuleProtocolNumber(p.Proto)
 	switch {
-	case p.Port == 0:
-		return fmt.Errorf("%w: %s: port must be 1-65535", ErrInvalidPortPolicy, label)
+	case p.Port == 0 && !withoutPorts:
+		return fmt.Errorf("%w: %s: port must be 1-65535, or 0 with a protocol other than tcp and udp (a name such as gre, or a number)", ErrInvalidPortPolicy, label)
+	case p.Port == 0 && p.Action != "allow":
+		return fmt.Errorf("%w: %s: a rule with port 0 can only allow", ErrInvalidPortPolicy, label)
 	case p.Action != "allow" && p.Action != "drop" && p.Action != "log":
 		return fmt.Errorf("%w: %s: action %q is not allow, drop or log", ErrInvalidPortPolicy, label, Clip(p.Action))
-	case p.Proto != "" && p.Proto != "any" && p.Proto != "tcp" && p.Proto != "udp":
+	case p.Port != 0 && p.Proto != "" && p.Proto != "any" && p.Proto != "tcp" && p.Proto != "udp":
 		return fmt.Errorf("%w: %s: protocol %q is not tcp, udp or any", ErrInvalidPortPolicy, label, Clip(p.Proto))
 	case p.Direction != "" && p.Direction != "ingress" && p.Direction != "egress" && p.Direction != "both":
 		return fmt.Errorf("%w: %s: direction %q is not ingress, egress or both", ErrInvalidPortPolicy, label, Clip(p.Direction))
@@ -281,6 +291,14 @@ func ValidateFirewallSafety(in FirewallSafetyInput) ([]FirewallWarning, error) {
 	// The IP lists must be representable as the XDP walk reads them.
 	if err := ValidateIPListNesting(in.Allowlist, in.Blocklist, now); err != nil {
 		return nil, err
+	}
+
+	if cfg := in.PortPolicyConfig; cfg != nil {
+		for _, v := range []string{cfg.OtherProtocolsIngress, cfg.OtherProtocolsEgress} {
+			if !ValidOtherProtocols(v) {
+				return nil, fmt.Errorf("%w (got %q)", ErrOtherProtocolsInvalid, Clip(v))
+			}
+		}
 	}
 
 	rules := effectivePortRules(in.PortPolicies, now)
@@ -431,7 +449,7 @@ func ValidateFirewallSafety(in FirewallSafetyInput) ([]FirewallWarning, error) {
 				"Replies to inbound connections, the control-plane connection, DHCP requests and IPv6 neighbour discovery stay open.",
 		})
 	}
-	return warnings, nil
+	return append(warnings, in.otherProtocolWarnings(rules)...), nil
 }
 
 // ValidateHostFirewall is the host-agent entry point (gRPC desired state and
@@ -494,6 +512,10 @@ func portRuleKeyOf(p PortPolicyAPI) portRuleKey {
 		k.proto = ProtoTCP
 	case "udp":
 		k.proto = ProtoUDP
+	default:
+		if n, ok := RuleProtocolNumber(p.Proto); ok {
+			k.proto = n
+		}
 	}
 	switch p.Direction {
 	case "egress":
@@ -505,8 +527,12 @@ func portRuleKeyOf(p PortPolicyAPI) portRuleKey {
 }
 
 // CanonicalPortPolicy spells out a rule's defaults ("" proto = any, ""
-// direction = ingress) so two spellings of one map slot compare equal.
+// direction = ingress) so two spellings of one map slot compare equal, and
+// spells the protocol of a port 0 rule by its name.
 func CanonicalPortPolicy(p PortPolicyAPI) PortPolicyAPI {
+	if n, ok := RuleProtocolNumber(p.Proto); ok && p.Port == 0 {
+		p.Proto = RuleProtocolName(n)
+	}
 	if p.Proto == "" {
 		p.Proto = "any"
 	}
