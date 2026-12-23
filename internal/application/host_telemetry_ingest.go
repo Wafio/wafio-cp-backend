@@ -640,6 +640,7 @@ type eventPayload struct {
 	Action    string `json:"action"`
 	Reason    string `json:"reason"`
 	TCPFlags  string `json:"tcp_flags"`
+	ICMPType  *uint8 `json:"icmp_type"`
 	PktLen    int    `json:"pkt_len"`
 	RuleID    int    `json:"rule_id"`
 }

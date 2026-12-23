@@ -93,6 +93,7 @@ type fwEventInMem struct {
 	Action   string
 	Reason   string
 	TCPFlags string
+	ICMPType *uint8
 	PktLen   int
 	RuleID   int
 	// seq is the arrival sequence in the agent's ring, set by add.

@@ -19034,6 +19034,11 @@ components:
         tcp_flags:
           type: string
           description: TCP flags.
+        icmp_type:
+          type: integer
+          description: ICMP or ICMPv6 type, on those events only (0 is echo reply). Absent from older agents.
+          minimum: 0
+          maximum: 255
         pkt_len:
           type: integer
           description: Packet length in bytes.
@@ -23566,6 +23571,11 @@ components:
         tcp_flags:
           type: string
           description: TCP flags; absent when none.
+        icmp_type:
+          type: integer
+          description: ICMP or ICMPv6 type, on those events only (0 is echo reply). Absent from older agents.
+          minimum: 0
+          maximum: 255
         pkt_len:
           type: integer
           description: Packet length in bytes.
@@ -25868,6 +25878,11 @@ components:
         tcp_flags:
           type: string
           description: TCP flags. Omitted when none.
+        icmp_type:
+          type: integer
+          description: ICMP or ICMPv6 type, on those events only (0 is echo reply). Absent from older agents.
+          minimum: 0
+          maximum: 255
         pkt_len:
           type: integer
           description: Packet length in bytes.
@@ -28436,6 +28451,11 @@ components:
         tcp_flags:
           type: string
           description: TCP flags. Omitted when none.
+        icmp_type:
+          type: integer
+          description: ICMP or ICMPv6 type, on those events only (0 is echo reply). Absent from older agents.
+          minimum: 0
+          maximum: 255
         pkt_len:
           type: integer
           description: Packet length.

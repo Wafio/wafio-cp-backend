@@ -48,6 +48,7 @@ func firewallEventRows(events []eventPayload) []domain.EBPFEventRow {
 			Action:    e.Action,
 			Reason:    e.Reason,
 			TCPFlags:  e.TCPFlags,
+			ICMPType:  e.ICMPType,
 			PktLen:    e.PktLen,
 			RuleID:    e.RuleID,
 			EventTime: ts,
