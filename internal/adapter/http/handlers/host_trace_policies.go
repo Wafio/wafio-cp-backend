@@ -60,10 +60,10 @@ func refuseCoverage(p hostpolicy.EnforcementPolicy) error {
 }
 
 // enforcementCoverageUnsupported is the coverage note for a full policy on a host whose agent
-// enforces it as standard.
+// applies it as standard.
 var enforcementCoverageUnsupported = hostpolicy.FirewallWarning{
 	Code: "ENFORCEMENT_COVERAGE_UNSUPPORTED",
-	Message: "This agent does not support full coverage: it enforces these policies with standard coverage " +
+	Message: "This agent does not support full coverage: it applies standard coverage to these policies " +
 		"until it is updated.",
 }
 

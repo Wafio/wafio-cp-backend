@@ -80,7 +80,7 @@ func (h *HostPolicyHandler) GetTraceStatus(c fiber.Ctx) error {
 }
 
 // addEnforcementCoverage says whether the connected agent applies full coverage, and notes a
-// stored full policy it enforces as standard.
+// stored full policy it applies as standard.
 func (h *HostPolicyHandler) addEnforcementCoverage(ctx context.Context, projectID, agentID string, status map[string]any) {
 	supported, connected := h.hostFeature(projectID, agentID, hostpolicy.EnforcementCoverageFeature)
 	if !connected {

@@ -22538,14 +22538,14 @@ components:
             - shadow
         enforcement_coverage:
           type: string
-          description: 'How far the action reaches. standard: what the agent enforced before the choice existed. full: also the other ways to do the same action, such as setresuid instead of setuid, a link instead of a rename, or a file moved onto a watched path. Alerts are the same with either. Present only when full; absent means standard.'
+          description: 'How far the policy reaches, for every action. standard: it matches what it matched before the choice existed. full: it also matches the same action done another way, such as setresuid instead of setuid, a link instead of a rename, or a file moved onto a watched path. Present only when full; absent means standard.'
           enum:
             - full
         warnings:
           type: array
           items:
             $ref: '#/components/schemas/FirewallWarning'
-          description: Only on create and update answers. ENFORCEMENT_COVERAGE_UNSUPPORTED when the policy is full and the connected agent enforces it as standard.
+          description: Only on create and update answers. ENFORCEMENT_COVERAGE_UNSUPPORTED when the policy is full and the connected agent applies it as standard.
         kill_acknowledged:
           type: boolean
           description: Operator confirmation that a kill policy without a narrowing match is intended. Required for such a kill policy (otherwise 400 BAD_REQUEST); persisted. UID 0, a "/" path, bare system directories (/usr/, /tmp/) and terms shorter than 3 characters do not narrow.
@@ -22739,7 +22739,7 @@ components:
             - shadow
         enforcement_coverage:
           type: string
-          description: 'How far the action reaches. standard: what the agent enforced before the choice existed. full: also the other ways to do the same action, such as setresuid instead of setuid, a link instead of a rename, or a file moved onto a watched path. Alerts are the same with either. Absent or empty: a new policy gets standard, an update keeps the stored value.'
+          description: 'How far the policy reaches, for every action. standard: it matches what it matched before the choice existed. full: it also matches the same action done another way, such as setresuid instead of setuid, a link instead of a rename, or a file moved onto a watched path. Absent or empty: a new policy gets standard, an update keeps the stored value.'
           enum:
             - ''
             - standard
@@ -31982,7 +31982,7 @@ components:
           type: array
           items:
             type: string
-          description: Notes such as a stored full policy that this agent enforces as standard.
+          description: Notes such as a stored full policy that this agent applies as standard.
         running:
           type: boolean
           description: The trace engine is loaded and reading events.

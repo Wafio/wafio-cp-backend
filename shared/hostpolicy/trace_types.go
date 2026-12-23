@@ -197,7 +197,7 @@ type TraceConfigAPI struct {
 // ────────────────────────────────────────────────────────────────────────────
 
 // EnforcementCoverageFeature is the Hello feature of a host agent that applies
-// EnforcementCoverage; an older agent ignores the field and enforces as standard.
+// EnforcementCoverage; an older agent ignores the field and behaves as standard.
 const EnforcementCoverageFeature = "enforcement_coverage"
 
 // Values of EnforcementPolicy.EnforcementCoverage.
@@ -237,8 +237,8 @@ type EnforcementPolicy struct {
 	// policy with no narrowing criterion (only event types / severity) is
 	// intended; ValidateEnforcementPolicy rejects such a policy without it.
 	KillAcknowledged bool `json:"kill_acknowledged,omitempty"`
-	// EnforcementCoverage says how far the action reaches: "standard" or "full". Absent, empty
-	// and unknown values mean standard.
+	// EnforcementCoverage says how far the policy matches, whatever its action: "standard" or
+	// "full". Absent, empty and unknown values mean standard.
 	EnforcementCoverage string `json:"enforcement_coverage,omitempty"`
 	// MITRE ATT&CK mapping for reporting / SIEM correlation.
 	// TechniqueID example: "T1059.004" (Unix Shell). Tactic example: "Execution".
