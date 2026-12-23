@@ -213,3 +213,17 @@ func TestSaveClassCostCoversTheRule(t *testing.T) {
 		t.Errorf("two: %v", err)
 	}
 }
+
+// An agent parses the first 64 KiB of a body, so the dry run does.
+func TestDryRunParseCut(t *testing.T) {
+	long := strings.Repeat("x", engine.MaxBodyParseBytes)
+	for field, sample := range map[string]map[string]any{
+		"form:a": {"content_type": "application/x-www-form-urlencoded", "body": "a=1&b=" + long},
+		"multipart:a": {"content_type": "multipart/form-data; boundary=b", "body": "--b\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n" +
+			"--b\r\nContent-Disposition: form-data; name=\"c\"\r\n\r\n" + long + "\r\n--b--\r\n"},
+	} {
+		if status, got := guiDryRun(t, sample, cond(field, "equals", "1")); status != fiber.StatusOK || got["matched"] != true {
+			t.Errorf("%s: %d %v", field, status, got)
+		}
+	}
+}

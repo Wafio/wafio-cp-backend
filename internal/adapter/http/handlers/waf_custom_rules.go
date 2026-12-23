@@ -587,7 +587,7 @@ func checkSampleSize(sample map[string]any) error {
 // buildSampleRuleContext turns a dry-run sample_request into the engine's
 // full request context, including the v2 fields: Host (from the sample
 // headers), Cookies, URI (path[?query]), PathExt, BodySize, the content-type-aware
-// Parsed body, the body window and regex budget an agent applies.
+// Parsed body, and the body window, parse cut and regex budget an agent applies.
 func buildSampleRuleContext(sample map[string]any) *engine.WAFRuleContext {
 	headers := strMapFromMap(sample, "headers")
 	path := strFromMap(sample, "path")
@@ -612,7 +612,7 @@ func buildSampleRuleContext(sample map[string]any) *engine.WAFRuleContext {
 		PathExt:       pathExtension(path),
 		BodySize:      int64(len(bodyStr)),
 		BodyTruncated: len(bodyStr) > ruleBodyWindow,
-		Parsed:        engine.ParseRequestBody(strFromMap(sample, "content_type"), []byte(bodyStr)),
+		Parsed:        engine.ParseRequestBody(strFromMap(sample, "content_type"), []byte(bodyStr[:min(len(bodyStr), engine.MaxBodyParseBytes)])),
 		RegexBudget:   engine.NewRegexBudget(),
 	}
 }
