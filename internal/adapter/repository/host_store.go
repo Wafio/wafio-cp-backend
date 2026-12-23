@@ -14,13 +14,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/valyala/fastjson"
 	"github.com/wafio/wafio-cp-backend/internal/domain"
@@ -280,6 +283,8 @@ type HostEventStore struct {
 	// writers tracks the two DB writer goroutines so Close can wait for
 	// them to drain.
 	writers sync.WaitGroup
+	// secKeepDays and enfKeepDays are how many days the event tables keep (0: not read yet).
+	secKeepDays, enfKeepDays atomic.Int32
 	// secFlush/enfFlush write one batch; nil = the PostgreSQL methods.
 	// Replaced in tests only.
 	secFlush func([]secWriteEntry)
@@ -304,6 +309,7 @@ type enfWriteEntry struct {
 // NewHostEventStore creates and starts the HostEventStore background workers.
 func NewHostEventStore(pool *pgxpool.Pool) *HostEventStore {
 	s := newHostEventStore(pool, nil, nil)
+	go s.runRetentionReader()
 	go s.runFirewallFeatureExtractor()
 	go s.runSecurityFeatureExtractor()
 	return s
@@ -458,12 +464,18 @@ func (s *HostEventStore) InsertSecurityEvents(agentID string, events []TraceEven
 		return ErrTelemetryStoreClosed
 	default:
 	}
+	oldest := oldestKept(&s.secKeepDays)
+	stale := 0
 	s.enqueueMu.Lock()
 	defer s.enqueueMu.Unlock()
 	ctrVal, _ := s.secWriteCounter.LoadOrStore(agentID, new(uint64))
 	ctr := ctrVal.(*uint64)
 	selected := make([]secWriteEntry, 0, len(events))
 	for _, e := range events {
+		if expired(e.EventTime, oldest) {
+			stale++
+			continue
+		}
 		// Outcome updates complete a stored event; agent loss/shed reports
 		// and repeat summaries are the only record of a gap. None is
 		// sampled.
@@ -476,6 +488,7 @@ func (s *HostEventStore) InsertSecurityEvents(agentID string, events []TraceEven
 			selected = append(selected, secWriteEntry{agentID: agentID, e: e})
 		}
 	}
+	s.ingestionCounter(agentID).rejected.Add(uint64(stale))
 	if len(selected) > cap(s.secCh)-len(s.secCh) {
 		s.ingestionCounter(agentID).rejected.Add(uint64(len(selected)))
 		return ErrTelemetryQueueFull
@@ -502,6 +515,10 @@ func (s *HostEventStore) InsertEnforcementEntries(agentID string, entries []Enfo
 		return ErrTelemetryStoreClosed
 	default:
 	}
+	oldest := oldestKept(&s.enfKeepDays)
+	kept := slices.DeleteFunc(slices.Clone(entries), func(e EnforcementLogRow) bool { return expired(e.EventTime, oldest) })
+	s.ingestionCounter(agentID).rejected.Add(uint64(len(entries) - len(kept)))
+	entries = kept
 	s.enqueueMu.Lock()
 	defer s.enqueueMu.Unlock()
 	if len(entries) > cap(s.enfCh)-len(s.enfCh) {
@@ -560,8 +577,10 @@ func (s *HostEventStore) runSecurityWriter() {
 }
 
 func (s *HostEventStore) flushSecurityBatch(batch []secWriteEntry) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	// One value the database refuses fails the COPY for every agent in the batch.
+	for i := range batch {
+		batch[i].e = sanitizeTraceEvent(batch[i].e)
+	}
 
 	rows := make([][]any, 0, len(batch))
 	for _, b := range batch {
@@ -591,8 +610,7 @@ func (s *HostEventStore) flushSecurityBatch(batch []secWriteEntry) {
 		})
 	}
 
-	_, err := s.pool.CopyFrom(ctx,
-		pgx.Identifier{"host_security_events"},
+	down := s.copyRows("host_security_events",
 		[]string{
 			"agent_id", "event_time",
 			"pid", "tid", "ppid", "uid", "gid",
@@ -609,29 +627,31 @@ func (s *HostEventStore) flushSecurityBatch(batch []secWriteEntry) {
 			"k8s_pod", "k8s_namespace",
 			"process_start_ns", "signal_outcome", "signal_error", "activity_outcome", "event_id",
 		},
-		pgx.CopyFromRows(rows),
+		rows,
 	)
-	if err != nil {
-		for _, entry := range batch {
-			s.writeFailed(entry.agentID)
-		}
-		log.Printf("[host_store] security batch write failed")
-		return
-	}
 
+	// A context of their own: the copy may have spent its time on a refused agent's rows.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
 	for _, entry := range batch {
 		e := entry.e
 		if !e.OutcomeUpdate {
 			continue
 		}
-		if e.EventTime.IsZero() || (e.EventID == "" && e.ProcessStartNS == "") {
+		// A database that did not answer the copy would only spend a second timeout here.
+		if down || e.EventTime.IsZero() || (e.EventID == "" && e.ProcessStartNS == "") {
 			s.writeFailed(entry.agentID)
 			continue
 		}
 		var updated int64
 		var updateErr error
 		if e.EventID != "" {
-			tag, err := s.pool.Exec(ctx, `UPDATE host_security_events SET signal_outcome=$1,signal_error=$2,activity_outcome=$3 WHERE agent_id=$4 AND event_id=$5 AND event_time=$6`, traceOutcome(e.SignalOutcome), e.SignalError, traceOutcome(e.ActivityOutcome), entry.agentID, e.EventID, e.EventTime)
+			// An event dated far ahead of this server was stored under its receive time.
+			from := e.EventTime
+			if now := time.Now(); from.After(now) {
+				from = now.Add(-time.Hour)
+			}
+			tag, err := s.pool.Exec(ctx, `UPDATE host_security_events SET signal_outcome=$1,signal_error=$2,activity_outcome=$3 WHERE agent_id=$4 AND event_id=$5 AND event_time BETWEEN $6 AND $7`, traceOutcome(e.SignalOutcome), e.SignalError, traceOutcome(e.ActivityOutcome), entry.agentID, e.EventID, from, e.EventTime)
 			updated, updateErr = tag.RowsAffected(), err
 		} else {
 			tag, err := s.pool.Exec(ctx, `UPDATE host_security_events SET signal_outcome=$1,signal_error=$2,activity_outcome=$3 WHERE agent_id=$4 AND event_time=$5 AND pid=$6 AND tid=$7 AND event_type=$8 AND process_start_ns=$9 AND event_id=''`, traceOutcome(e.SignalOutcome), e.SignalError, traceOutcome(e.ActivityOutcome), entry.agentID, e.EventTime, e.PID, e.TID, e.EventType, e.ProcessStartNS)
@@ -688,12 +708,9 @@ func (s *HostEventStore) runEnforcementWriter() {
 }
 
 func (s *HostEventStore) flushEnforcementBatch(batch []enfWriteEntry) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
 	rows := make([][]any, 0, len(batch))
 	for _, b := range batch {
-		e := b.e
+		e := sanitizeEnforcement(b.e)
 		mode := e.Mode
 		if mode == "" {
 			mode = "userspace"
@@ -721,8 +738,7 @@ func (s *HostEventStore) flushEnforcementBatch(batch []enfWriteEntry) {
 		})
 	}
 
-	_, err := s.pool.CopyFrom(ctx,
-		pgx.Identifier{"host_enforcement_events"},
+	s.copyRows("host_enforcement_events",
 		[]string{
 			"agent_id", "event_time",
 			"policy_id", "policy_name",
@@ -732,14 +748,82 @@ func (s *HostEventStore) flushEnforcementBatch(batch []enfWriteEntry) {
 			"mitre_technique_id", "mitre_technique_name", "mitre_tactic",
 			"severity", "tags",
 		},
-		pgx.CopyFromRows(rows),
+		rows,
 	)
-	if err != nil {
-		for _, entry := range batch {
-			s.writeFailed(entry.agentID)
-		}
-		log.Printf("[host_store] enforcement batch write failed")
+}
+
+// copyRows writes one batch of a shared writer and counts each row not stored against its agent. It
+// reports whether the database did not answer.
+func (s *HostEventStore) copyRows(table string, columns []string, rows [][]any) (down bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	failed, err := copyIsolated(rows, func(part [][]any) error {
+		_, err := s.pool.CopyFrom(ctx, pgx.Identifier{table}, columns, pgx.CopyFromRows(part))
+		return err
+	})
+	for _, agentID := range failed {
+		s.writeFailed(agentID)
 	}
+	if len(failed) > 0 {
+		log.Printf("[host_store] %s: %d of %d rows not written", table, len(failed), len(rows))
+	}
+	return databaseDown(err)
+}
+
+// copyIsolated copies rows (agent id first) in one COPY. When PostgreSQL refuses a value in it, each
+// agent's rows are copied on their own, so a refused row costs only its agent's rows of this batch, in
+// at most 1 + agents copies. It returns the agent id of each row not stored and the first error.
+func copyIsolated(rows [][]any, copyPart func([][]any) error) (failed []string, err error) {
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	if err = copyPart(rows); err == nil {
+		return nil, nil
+	}
+	if !valueRefused(err) {
+		for _, row := range rows {
+			failed = append(failed, row[0].(string))
+		}
+		return failed, err
+	}
+	var agents []string
+	parts := map[string][][]any{}
+	for _, row := range rows {
+		id := row[0].(string)
+		if parts[id] == nil {
+			agents = append(agents, id)
+		}
+		parts[id] = append(parts[id], row)
+	}
+	for _, id := range agents {
+		if copyPart(parts[id]) != nil {
+			for range parts[id] {
+				failed = append(failed, id)
+			}
+		}
+	}
+	return failed, err
+}
+
+// databaseDown reports whether err means the database did not answer: no connection, or no reply.
+func databaseDown(err error) bool {
+	var connErr *pgconn.ConnectError
+	var pgErr *pgconn.PgError
+	return err != nil && (errors.As(err, &connErr) || !errors.As(err, &pgErr))
+}
+
+// valueRefused reports whether PostgreSQL refused a value: a data exception (class 22), a constraint
+// (23) or a program limit (54). Any other failure, such as a full disk, would meet a smaller copy too.
+func valueRefused(err error) bool {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || len(pgErr.Code) != 5 {
+		return false
+	}
+	switch pgErr.Code[:2] {
+	case "22", "23", "54":
+		return true
+	}
+	return false
 }
 
 // runFirewallFeatureExtractor flushes the firewall feature accumulators to the hypertables every

@@ -153,6 +153,11 @@ type Server struct {
 	// credentialRecheck is how often an open stream re-reads its credential;
 	// 0 means defaultCredentialRecheck.
 	credentialRecheck time.Duration
+	// heartbeats holds what agents' heartbeats wait to write. heartbeatInterval
+	// is the shortest time between two writes of one agent; 0 means
+	// heartbeatMinInterval.
+	heartbeats        heartbeatWrites
+	heartbeatInterval time.Duration
 	// credLookup and helloValidator replace the database lookups (tests
 	// only); nil means Repo.AgentGRPC and validateHello.
 	credLookup     func(ctx context.Context, fp string) (*repository.MTLSCredential, error)
