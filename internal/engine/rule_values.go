@@ -142,23 +142,25 @@ func readsJSON(c *RuleCondition, ctx *WAFRuleContext) bool {
 }
 
 // conditionsHold reports whether the conditions hold under AND or OR, and whether finding out read the
-// body's JSON. The conditions that read it are asked last, so that a rule its other conditions settle
-// leaves the body alone.
+// body's JSON. They are asked in the order they are written, so that each regex is paid for at its turn.
+// Before the first one that reads the body, a later condition that costs nothing may settle the rule and
+// spare it.
 func conditionsHold(conds []RuleCondition, or bool, ctx *WAFRuleContext, holds func(*RuleCondition) bool) (held, read bool) {
-	for _, ofJSON := range []bool{false, true} {
-		for i := range conds {
-			if readsJSON(&conds[i], ctx) != ofJSON {
-				continue
+	settles := func(c RuleCondition) bool {
+		return !readsJSON(&c, ctx) && !isRegexOperator(c.Operator) && !c.EachValue && holds(&c) == or
+	}
+	for i := range conds {
+		if !read && readsJSON(&conds[i], ctx) {
+			if slices.ContainsFunc(conds[i+1:], settles) {
+				return or, false
 			}
-			if ofJSON {
-				read = true
-				if ctx.Work != nil && ctx.Parsed.Unread {
-					ctx.Work.bodyUnread = true
-				}
+			read = true
+			if ctx.Work != nil && ctx.Parsed.Unread {
+				ctx.Work.bodyUnread = true
 			}
-			if holds(&conds[i]) == or {
-				return or, read
-			}
+		}
+		if holds(&conds[i]) == or {
+			return or, read
 		}
 	}
 	return !or, read
