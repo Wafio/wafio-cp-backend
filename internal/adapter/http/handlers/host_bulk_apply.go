@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -827,6 +828,9 @@ func (h *HostPolicyHandler) tracePoliciesToCopy(ctx context.Context, projectID s
 		if err := refuseBlockAction(p); err != nil {
 			return nil, "", bulkBadRequest("BAD_REQUEST", err, "The request contains an invalid value.")
 		}
+		if err := refuseCoverage(p); err != nil {
+			return nil, "", bulkBadRequest("BAD_REQUEST", err, "The request contains an invalid value.")
+		}
 	}
 	return out, sourceHost, nil
 }
@@ -907,6 +911,11 @@ func (h *HostPolicyHandler) applyTracePoliciesToHost(ctx context.Context, projec
 			IP: actor.ip, UserAgent: actor.userAgent, MetadataJSON: meta,
 		})
 	}
+	if slices.ContainsFunc(policies, func(p hostpolicy.EnforcementPolicy) bool {
+		return p.EnforcementCoverage == hostpolicy.EnforcementCoverageFull
+	}) {
+		r.Warnings = append(r.Warnings, h.coverageWarnings(projectID, t.AgentID, hostpolicy.EnforcementCoverageFull)...)
+	}
 	finish := func() hostApplyResult {
 		r.Created, r.Replaced, r.Existing = intp(created), intp(replaced), intp(existing)
 		return r
@@ -926,7 +935,13 @@ func (h *HostPolicyHandler) applyTracePoliciesToHost(ctx context.Context, projec
 			}
 			pol.ID = clampUint32(*ex.PolicyID)
 			pol.UpdatedAt = stamp
-			if _, err := h.Repo.EBPF.UpsertTracePolicy(ctx, policyToRow(t.AgentID, &pol)); err != nil {
+			row := policyToRow(t.AgentID, &pol)
+			// A copy from a host replaces the choice too; an inline policy without the field
+			// keeps the target's.
+			if sourceHost != "" && row.EnforcementCoverage == "" {
+				row.EnforcementCoverage = hostpolicy.EnforcementCoverageStandard
+			}
+			if _, err := h.Repo.EBPF.UpsertTracePolicy(ctx, row); err != nil {
 				replaced--
 				slog.Error("bulk_trace_policy_replace_failed", "agent_id", t.AgentID, "err", err)
 				return finish().fail("INTERNAL_ERROR", "internal error")

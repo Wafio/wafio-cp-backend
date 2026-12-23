@@ -29,7 +29,8 @@ type TracePolicyRow struct {
 	MatchDestPort          string
 	MatchDestIP            string
 	Action                 string
-	KillAcknowledged       bool // operator confirmed a kill policy with no narrowing match
+	KillAcknowledged       bool   // operator confirmed a kill policy with no narrowing match
+	EnforcementCoverage    string // standard or full; "" keeps the stored value, standard in a new row
 	KernelEnforce          bool
 	KernelEnforceRequested bool
 	AutoDowngraded         bool
@@ -84,6 +85,7 @@ func (r *EBPFRepo) UpsertTracePolicy(ctx context.Context, row *TracePolicyRow) (
 			       mitre_tactic = $19, severity = $20, tags = $21::jsonb,
 			       match_dest_ip = $22, kill_acknowledged = $23,
 			       match_comm_mode = $24,
+			       enforcement_coverage = COALESCE(NULLIF($25, ''), enforcement_coverage),
 			       updated_at = NOW()
 			 WHERE agent_id = $1 AND policy_id = $2
 		 RETURNING id`,
@@ -97,7 +99,7 @@ func (r *EBPFRepo) UpsertTracePolicy(ctx context.Context, row *TracePolicyRow) (
 			row.MITRETechniqueID, row.MITRETechniqueName,
 			row.MITRETactic, row.Severity, string(tagsJSON),
 			row.MatchDestIP, row.KillAcknowledged,
-			commMode,
+			commMode, row.EnforcementCoverage,
 		).Scan(&id)
 		if err == nil {
 			return id, nil
@@ -115,14 +117,14 @@ func (r *EBPFRepo) UpsertTracePolicy(ctx context.Context, row *TracePolicyRow) (
 		    match_comm, match_filename, match_uid, match_dest_port, action,
 		    kernel_enforce, kernel_enforce_requested, auto_downgraded, enforcement_mode,
 		    mitre_technique_id, mitre_technique_name, mitre_tactic, severity, tags,
-		    match_dest_ip, kill_acknowledged, match_comm_mode
+		    match_dest_ip, kill_acknowledged, match_comm_mode, enforcement_coverage
 		) VALUES (
 		    $1, $2, $3, $4, $5,
 		    $6::jsonb, $7,
 		    $8, $9, $10, $11, $12,
 		    $13, $14, $15, $16,
 		    $17, $18, $19, $20, $21::jsonb,
-		    $22, $23, $24
+		    $22, $23, $24, COALESCE(NULLIF($25, ''), 'standard')
 		) RETURNING id`,
 		row.AgentID, row.PolicyID,
 		row.Name, row.Description, row.Enabled,
@@ -130,7 +132,7 @@ func (r *EBPFRepo) UpsertTracePolicy(ctx context.Context, row *TracePolicyRow) (
 		row.MatchComm, row.MatchFilename, matchUID, row.MatchDestPort, row.Action,
 		row.KernelEnforce, row.KernelEnforceRequested, row.AutoDowngraded, row.EnforcementMode,
 		row.MITRETechniqueID, row.MITRETechniqueName, row.MITRETactic, row.Severity, string(tagsJSON),
-		row.MatchDestIP, row.KillAcknowledged, commMode,
+		row.MatchDestIP, row.KillAcknowledged, commMode, row.EnforcementCoverage,
 	).Scan(&id)
 	return id, err
 }
@@ -144,7 +146,7 @@ func (r *EBPFRepo) ListTracePoliciesByAgent(ctx context.Context, agentID string)
 		       match_comm, match_filename, match_uid, match_dest_port, action,
 		       kernel_enforce, kernel_enforce_requested, auto_downgraded, enforcement_mode,
 		       mitre_technique_id, mitre_technique_name, mitre_tactic, severity, tags,
-		       match_dest_ip, kill_acknowledged, match_comm_mode,
+		       match_dest_ip, kill_acknowledged, match_comm_mode, enforcement_coverage,
 		       hit_count, created_at, updated_at
 		  FROM ebpf_trace_policies
 		 WHERE agent_id = $1
@@ -166,7 +168,7 @@ func (r *EBPFRepo) ListTracePoliciesByAgent(ctx context.Context, agentID string)
 			&row.MatchComm, &row.MatchFilename, &matchUID, &row.MatchDestPort, &row.Action,
 			&row.KernelEnforce, &row.KernelEnforceRequested, &row.AutoDowngraded, &row.EnforcementMode,
 			&row.MITRETechniqueID, &row.MITRETechniqueName, &row.MITRETactic, &row.Severity, &tagsRaw,
-			&row.MatchDestIP, &row.KillAcknowledged, &row.MatchCommMode,
+			&row.MatchDestIP, &row.KillAcknowledged, &row.MatchCommMode, &row.EnforcementCoverage,
 			&row.HitCount, &row.CreatedAt, &row.UpdatedAt,
 		); err != nil {
 			return nil, err
@@ -197,7 +199,7 @@ func (r *EBPFRepo) ListTracePoliciesByAgent(ctx context.Context, agentID string)
 type traceArgs struct {
 	name, description, minSeverity, matchComm, matchFilename, matchDestPort, action  string
 	enforcementMode, mitreTechniqueID, mitreTechniqueName, mitreTactic, severity     string
-	matchDestIP, commMode, eventTypes, tags                                          string
+	matchDestIP, commMode, eventTypes, tags, coverage                                string
 	enabled, kernelEnforce, kernelEnforceRequested, autoDowngraded, killAcknowledged bool
 	matchUID                                                                         *int64
 }
@@ -229,6 +231,7 @@ func traceRowArgs(row *TracePolicyRow) traceArgs {
 		eventTypes: string(eventTypesJSON), tags: string(tagsJSON),
 		enabled: row.Enabled, kernelEnforce: row.KernelEnforce, kernelEnforceRequested: row.KernelEnforceRequested,
 		autoDowngraded: row.AutoDowngraded, killAcknowledged: row.KillAcknowledged, matchUID: matchUID,
+		coverage: row.EnforcementCoverage,
 	}
 }
 
@@ -277,14 +280,14 @@ func (r *EBPFRepo) createTracePolicyOnce(ctx context.Context, agentID string, a 
 		    match_comm, match_filename, match_uid, match_dest_port, action,
 		    kernel_enforce, kernel_enforce_requested, auto_downgraded, enforcement_mode,
 		    mitre_technique_id, mitre_technique_name, mitre_tactic, severity, tags,
-		    match_dest_ip, kill_acknowledged, match_comm_mode
+		    match_dest_ip, kill_acknowledged, match_comm_mode, enforcement_coverage
 		)
 		SELECT $1, n.next, $2, $3, $4,
 		       $5::jsonb, $6,
 		       $7, $8, $9, $10, $11,
 		       $12, $13, $14, $15,
 		       $16, $17, $18, $19, $20::jsonb,
-		       $21, $22, $23
+		       $21, $22, $23, COALESCE(NULLIF($24, ''), 'standard')
 		  FROM (SELECT COALESCE(MAX(policy_id), 0) + 1 AS next
 		          FROM ebpf_trace_policies WHERE agent_id = $1) n
 		 WHERE n.next <= 2147483647
@@ -296,7 +299,7 @@ func (r *EBPFRepo) createTracePolicyOnce(ctx context.Context, agentID string, a 
 		a.matchComm, a.matchFilename, a.matchUID, a.matchDestPort, a.action,
 		a.kernelEnforce, a.kernelEnforceRequested, a.autoDowngraded, a.enforcementMode,
 		a.mitreTechniqueID, a.mitreTechniqueName, a.mitreTactic, a.severity, a.tags,
-		a.matchDestIP, a.killAcknowledged, a.commMode,
+		a.matchDestIP, a.killAcknowledged, a.commMode, a.coverage,
 	).Scan(&id, &policyID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// A clash (DO NOTHING) or an exhausted id space: tell them apart.

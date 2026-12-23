@@ -2,7 +2,9 @@ package handlers
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -68,10 +70,33 @@ func (h *HostPolicyHandler) GetTraceStatus(c fiber.Ctx) error {
 			if agentErr == nil && agent != nil && agent.LastSeen != nil {
 				traceMap["agent_last_seen"] = agent.LastSeen
 			}
+			if agentErr == nil && agent != nil {
+				h.addEnforcementCoverage(c.Context(), agent.ProjectID, agentID, traceMap)
+			}
 			return c.JSON(traceMap)
 		}
 	}
 	return c.JSON(fiber.Map{"running": false, "agent_online": agentOnline})
+}
+
+// addEnforcementCoverage says whether the connected agent applies full coverage, and notes a
+// stored full policy it enforces as standard.
+func (h *HostPolicyHandler) addEnforcementCoverage(ctx context.Context, projectID, agentID string, status map[string]any) {
+	supported, connected := h.hostFeature(projectID, agentID, hostpolicy.EnforcementCoverageFeature)
+	if !connected {
+		return
+	}
+	status["enforcement_coverage_supported"] = supported
+	if supported {
+		return
+	}
+	rows, err := h.Repo.EBPF.ListTracePoliciesByAgent(ctx, agentID)
+	if err == nil && slices.ContainsFunc(rows, func(r repository.TracePolicyRow) bool {
+		return r.Enabled && r.EnforcementCoverage == hostpolicy.EnforcementCoverageFull
+	}) {
+		notes, _ := status["coverage_warnings"].([]any)
+		status["coverage_warnings"] = append(notes, enforcementCoverageUnsupported.Message)
+	}
 }
 
 // GetTraceEvents returns recent trace events. ?limit= defaults to 500 and is

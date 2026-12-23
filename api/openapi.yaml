@@ -22531,6 +22531,16 @@ components:
             - dryrun
             - dry-run
             - shadow
+        enforcement_coverage:
+          type: string
+          description: 'How far the action reaches. standard: what the agent enforced before the choice existed. full: also the other ways to do the same action, such as setresuid instead of setuid, a link instead of a rename, or a file moved onto a watched path. Alerts are the same with either. Present only when full; absent means standard.'
+          enum:
+            - full
+        warnings:
+          type: array
+          items:
+            $ref: '#/components/schemas/FirewallWarning'
+          description: Only on create and update answers. ENFORCEMENT_COVERAGE_UNSUPPORTED when the policy is full and the connected agent enforces it as standard.
         kill_acknowledged:
           type: boolean
           description: Operator confirmation that a kill policy without a narrowing match is intended. Required for such a kill policy (otherwise 400 BAD_REQUEST); persisted. UID 0, a "/" path, bare system directories (/usr/, /tmp/) and terms shorter than 3 characters do not narrow.
@@ -22722,6 +22732,13 @@ components:
             - dryrun
             - dry-run
             - shadow
+        enforcement_coverage:
+          type: string
+          description: 'How far the action reaches. standard: what the agent enforced before the choice existed. full: also the other ways to do the same action, such as setresuid instead of setuid, a link instead of a rename, or a file moved onto a watched path. Alerts are the same with either. Absent or empty: a new policy gets standard, an update keeps the stored value.'
+          enum:
+            - ''
+            - standard
+            - full
         kill_acknowledged:
           type: boolean
           description: Operator confirmation that a kill policy without a narrowing match is intended. Required for such a kill policy (otherwise 400 BAD_REQUEST); persisted. UID 0, a "/" path, bare system directories (/usr/, /tmp/) and terms shorter than 3 characters do not narrow.
@@ -24140,7 +24157,7 @@ components:
       additionalProperties: false
     FirewallWarning:
       type: object
-      description: 'Non-blocking finding of the lockout check for an accepted state. Codes: SSH_PORT_ASSUMED, EGRESS_CONTROL_PLANE_RULE_MISSING, EGRESS_DNS_RULE_MISSING, EGRESS_WILDCARD_BLOCK, GEO_ALLOW_ACTIVE, GEO_ALLOW_NO_ESCAPE, GEO_ALLOW_REQUESTER_OUTSIDE, GEO_ALLOW_ALLOWLIST_REMOVED, OTHER_PROTOCOLS_TUNNEL, OTHER_PROTOCOLS_PING, OTHER_PROTOCOLS_UNSUPPORTED.'
+      description: 'Non-blocking finding of the lockout check for an accepted state. Codes: SSH_PORT_ASSUMED, EGRESS_CONTROL_PLANE_RULE_MISSING, EGRESS_DNS_RULE_MISSING, EGRESS_WILDCARD_BLOCK, GEO_ALLOW_ACTIVE, GEO_ALLOW_NO_ESCAPE, GEO_ALLOW_REQUESTER_OUTSIDE, GEO_ALLOW_ALLOWLIST_REMOVED, OTHER_PROTOCOLS_TUNNEL, OTHER_PROTOCOLS_PING, OTHER_PROTOCOLS_UNSUPPORTED; trace policy writes: ENFORCEMENT_COVERAGE_UNSUPPORTED.'
       properties:
         code:
           type: string
@@ -31938,6 +31955,14 @@ components:
       additionalProperties: true
       description: Latest trace status reported by the host agent (the trace section of its status snapshot) plus control-plane fields. The agent defines the content, so unknown keys are allowed; the keys below are the ones the dashboard reads. Fields added by newer agents are absent on older ones. When the agent never reported, the object is {running:false, agent_online, never_reported:true}.
       properties:
+        enforcement_coverage_supported:
+          type: boolean
+          description: The connected agent applies enforcement_coverage full. Absent when the agent is not connected.
+        coverage_warnings:
+          type: array
+          items:
+            type: string
+          description: Notes such as a stored full policy that this agent enforces as standard.
         running:
           type: boolean
           description: The trace engine is loaded and reading events.

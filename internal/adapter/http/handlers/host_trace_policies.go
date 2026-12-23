@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"log"
@@ -51,6 +52,43 @@ func refuseBlockAction(p hostpolicy.EnforcementPolicy) error {
 	return nil
 }
 
+func refuseCoverage(p hostpolicy.EnforcementPolicy) error {
+	if !hostpolicy.ValidEnforcementCoverage(p.EnforcementCoverage) {
+		return errors.New("enforcement_coverage must be standard or full")
+	}
+	return nil
+}
+
+// enforcementCoverageUnsupported is the coverage note for a full policy on a host whose agent
+// enforces it as standard.
+var enforcementCoverageUnsupported = hostpolicy.FirewallWarning{
+	Code: "ENFORCEMENT_COVERAGE_UNSUPPORTED",
+	Message: "This agent does not support full coverage: it enforces these policies with standard coverage " +
+		"until it is updated.",
+}
+
+// hostFeature reports whether a connected stream of the host agent listed feature in Hello;
+// connected is false when the agent has no stream, so nothing is known.
+func (h *HostPolicyHandler) hostFeature(projectID, agentID, feature string) (supported, connected bool) {
+	if reader, ok := h.GRPCSrv.(interface {
+		HostAgentFeature(string, string, string) (bool, bool)
+	}); ok {
+		return reader.HostAgentFeature(agentID, projectID, feature)
+	}
+	return false, false
+}
+
+// coverageWarnings is the note for a saved policy of the given coverage.
+func (h *HostPolicyHandler) coverageWarnings(projectID, agentID, coverage string) []hostpolicy.FirewallWarning {
+	if coverage != hostpolicy.EnforcementCoverageFull {
+		return nil
+	}
+	if supported, connected := h.hostFeature(projectID, agentID, hostpolicy.EnforcementCoverageFeature); supported || !connected {
+		return nil
+	}
+	return []hostpolicy.FirewallWarning{enforcementCoverageUnsupported}
+}
+
 // CreatePolicy stores a new policy (201 with the stored policy) and pushes
 // the agent's policies over gRPC.
 //
@@ -68,6 +106,9 @@ func (h *HostPolicyHandler) CreatePolicy(c fiber.Ctx) error {
 		return invalidInput(c, "BAD_REQUEST", err)
 	}
 	if err := refuseBlockAction(requestedPolicy); err != nil {
+		return invalidInput(c, "BAD_REQUEST", err)
+	}
+	if err := refuseCoverage(requestedPolicy); err != nil {
 		return invalidInput(c, "BAD_REQUEST", err)
 	}
 	createPolicyUserID, _ := c.Locals("user_id").(string)
@@ -97,10 +138,14 @@ func (h *HostPolicyHandler) CreatePolicy(c fiber.Ctx) error {
 		ProjectID: projectID, ActorUserID: createPolicyUserID,
 		Action: repository.AuditTracePolicyCreated, TargetType: "trace_policy", TargetID: agentID, TargetName: pol.Name,
 		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
-		MetadataJSON: map[string]any{"policy_id": pol.ID, "policy_name": pol.Name, "enabled": pol.Enabled, "kernel_enforce": pol.KernelEnforce},
+		MetadataJSON: map[string]any{"policy_id": pol.ID, "policy_name": pol.Name, "enabled": pol.Enabled, "kernel_enforce": pol.KernelEnforce,
+			"enforcement_coverage": cmp.Or(pol.EnforcementCoverage, hostpolicy.EnforcementCoverageStandard)},
 	})
 	h.pushPoliciesAfterChange(agentID)
-	return c.Status(http.StatusCreated).JSON(pol)
+	if pol.EnforcementCoverage == hostpolicy.EnforcementCoverageStandard {
+		pol.EnforcementCoverage = ""
+	}
+	return jsonWithWarnings(c.Status(http.StatusCreated), pol, h.coverageWarnings(projectID, agentID, pol.EnforcementCoverage))
 }
 
 // GetPolicy returns one stored policy.
@@ -152,6 +197,9 @@ func (h *HostPolicyHandler) UpdatePolicy(c fiber.Ctx) error {
 	if err := refuseBlockAction(requestedPolicy); err != nil {
 		return invalidInput(c, "BAD_REQUEST", err)
 	}
+	if err := refuseCoverage(requestedPolicy); err != nil {
+		return invalidInput(c, "BAD_REQUEST", err)
+	}
 	updatePolicyUserID, _ := c.Locals("user_id").(string)
 	pol := requestedPolicy
 	// The upsert below inserts when no row matches, so an update of a
@@ -175,21 +223,22 @@ func (h *HostPolicyHandler) UpdatePolicy(c fiber.Ctx) error {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to update policy"})
 	}
 	log.Printf("[trace policy] policy %d updated", pid)
-	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
-		ProjectID: projectID, ActorUserID: updatePolicyUserID,
-		Action: repository.AuditTracePolicyUpdated, TargetType: "trace_policy", TargetID: agentID, TargetName: pol.Name,
-		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
-		MetadataJSON: map[string]any{"policy_id": pol.ID, "policy_name": pol.Name, "enabled": pol.Enabled},
-	})
-	h.pushPoliciesAfterChange(agentID)
 	// Answer the stored row, as GetPolicy does: the request body has no
 	// created_at, hit count or the fields the upsert keeps.
 	if stored, serr := h.Repo.EBPF.ListTracePoliciesByAgent(c.Context(), agentID); serr == nil {
 		if row := findStoredPolicy(stored, pid); row != nil {
-			return c.JSON(rowToPolicy(row))
+			pol = *rowToPolicy(row)
 		}
 	}
-	return c.JSON(pol)
+	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
+		ProjectID: projectID, ActorUserID: updatePolicyUserID,
+		Action: repository.AuditTracePolicyUpdated, TargetType: "trace_policy", TargetID: agentID, TargetName: pol.Name,
+		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
+		MetadataJSON: map[string]any{"policy_id": pol.ID, "policy_name": pol.Name, "enabled": pol.Enabled,
+			"enforcement_coverage": cmp.Or(pol.EnforcementCoverage, hostpolicy.EnforcementCoverageStandard)},
+	})
+	h.pushPoliciesAfterChange(agentID)
+	return jsonWithWarnings(c, pol, h.coverageWarnings(projectID, agentID, pol.EnforcementCoverage))
 }
 
 // DeletePolicy removes a stored policy and pushes the agent's policies over
@@ -238,7 +287,7 @@ func policyToRow(agentID string, p *hostpolicy.EnforcementPolicy) *repository.Tr
 		EventTypes: p.EventTypes, MinSeverity: p.MinSeverity,
 		MatchComm: p.MatchComm, MatchCommMode: p.MatchCommMode, MatchFilename: p.MatchFilename,
 		MatchUID: p.MatchUID, MatchDestPort: p.MatchDestPort, MatchDestIP: p.MatchDestIP,
-		Action: p.Action, KillAcknowledged: p.KillAcknowledged,
+		Action: p.Action, KillAcknowledged: p.KillAcknowledged, EnforcementCoverage: p.EnforcementCoverage,
 		KernelEnforce: p.KernelEnforce, KernelEnforceRequested: p.KernelEnforceRequested,
 		AutoDowngraded: p.AutoDowngraded, EnforcementMode: p.EnforcementMode,
 		MITRETechniqueID: p.MITRETechniqueID, MITRETechniqueName: p.MITRETechniqueName,
@@ -307,6 +356,10 @@ func rowToPolicy(row *repository.TracePolicyRow) *hostpolicy.EnforcementPolicy {
 		HitCount:  clampUint64FromInt64(row.HitCount),
 		CreatedAt: row.CreatedAt.UTC().Format(time.RFC3339),
 		UpdatedAt: row.UpdatedAt.UTC().Format(time.RFC3339),
+	}
+	// Standard is left out, so a policy stored before the choice reads as it did.
+	if row.EnforcementCoverage == hostpolicy.EnforcementCoverageFull {
+		p.EnforcementCoverage = row.EnforcementCoverage
 	}
 	if row.PolicyID != nil {
 		p.ID = clampUint32(*row.PolicyID)
