@@ -110,6 +110,8 @@ const (
 	// meanwhile the queue absorbs new rows and then drops (counted).
 	defaultRetryMinBackoff = 500 * time.Millisecond
 	defaultRetryMaxBackoff = 30 * time.Second
+	// maxRefusedSplits bounds the halving that looks for the rows of one batch the database refuses.
+	maxRefusedSplits = 64
 )
 
 // shedReportEvery bounds how often the per-project drop summary is logged;
@@ -365,7 +367,7 @@ func (w *decisionWriter) flush(buf []repository.WAFDecision) (out []repository.W
 			}
 			if agentID == "" || len(kept) == len(buf) {
 				// Could not tell which rows; isolate them instead.
-				return w.retryIndividually(buf)
+				return w.retryByAgent(buf)
 			}
 			n := uint64(len(buf) - len(kept)) //nolint:gosec // kept is a subset of buf, so the difference is never negative
 			w.goneAgent.Add(n)
@@ -381,11 +383,9 @@ func (w *decisionWriter) flush(buf []repository.WAFDecision) (out []repository.W
 			// Try the remainder of the batch whole again.
 		default:
 			// InsertDecisions drives COPY inside a transaction, so a single
-			// row the database refuses takes the whole batch with it. The
-			// rows are retried individually to isolate it; this costs a round
-			// trip per row, but only for data errors.
-			log.Printf("[agentserver] decision batch of %d failed, retrying rows individually: %v", len(buf), err)
-			return w.retryIndividually(buf)
+			// row the database refuses takes the whole batch with it.
+			log.Printf("[agentserver] decision batch of %d failed, retrying each agent's rows: %v", len(buf), err)
+			return w.retryByAgent(buf)
 		}
 	}
 }
@@ -410,23 +410,46 @@ func (w *decisionWriter) insert(rows []repository.WAFDecision) error {
 	return w.repo.InsertDecisions(ctx, rows)
 }
 
-// retryIndividually isolates a bad row. A connection or timeout error on any
-// row stops it: the rows not yet tried are returned for a whole-batch retry.
-func (w *decisionWriter) retryIndividually(buf []repository.WAFDecision) ([]repository.WAFDecision, bool) {
-	for i := range buf {
-		err := w.insert(buf[i : i+1])
+// retryByAgent writes each agent's rows on their own, so that a refused row holds up no other agent's,
+// then halves what is still refused until the bad rows are alone. Past maxRefusedSplits a refused part
+// is given up whole. A connection or timeout error stops it: the rows not yet written are returned for a
+// whole-batch retry.
+func (w *decisionWriter) retryByAgent(buf []repository.WAFDecision) ([]repository.WAFDecision, bool) {
+	var parts [][]repository.WAFDecision
+	of := map[string]int{}
+	for _, row := range buf {
+		i, ok := of[row.AgentID]
+		if !ok {
+			i, parts = len(parts), append(parts, nil)
+			of[row.AgentID] = i
+		}
+		parts[i] = append(parts[i], row)
+	}
+	for splits := 0; len(parts) > 0; {
+		part := parts[0]
+		parts = parts[1:]
+		err := w.insert(part)
 		if err == nil {
-			w.written.Add(1)
-			w.notifyWritten(buf[i : i+1])
+			w.written.Add(uint64(len(part)))
+			w.notifyWritten(part)
 			continue
 		}
 		if kind, _ := classifyInsertError(err); kind == insertErrTransient {
 			w.retries.Add(1)
-			rest := append(buf[:0], buf[i:]...)
+			rest := append(buf[:0], part...)
+			for _, p := range parts {
+				rest = append(rest, p...)
+			}
 			return rest, true
 		}
-		w.failed.Add(1)
-		log.Printf("[agentserver] decision rejected app=%s uri=%q: %v", buf[i].AppID, buf[i].URI, err)
+		if len(part) > 1 && splits < maxRefusedSplits {
+			splits++
+			// At the end of the line: the other agents go first.
+			parts = append(parts, part[:len(part)/2], part[len(part)/2:])
+			continue
+		}
+		w.failed.Add(uint64(len(part)))
+		log.Printf("[agentserver] %d decisions rejected agent=%s app=%s uri=%q: %v", len(part), part[0].AgentID, part[0].AppID, part[0].URI, err)
 	}
 	return buf[:0], false
 }
@@ -456,6 +479,8 @@ func classifyInsertError(err error) (insertErrKind, string) {
 				return insertErrGoneAgent, m[1]
 			}
 			return insertErrGoneAgent, ""
+		case pgErr.Code == "53400": // a limit the same rows would meet again, such as decompression
+			return insertErrData, ""
 		case strings.HasPrefix(pgErr.Code, "08"), // connection exception
 			strings.HasPrefix(pgErr.Code, "53"),  // insufficient resources
 			strings.HasPrefix(pgErr.Code, "57P"), // admin/crash shutdown, cannot connect now
