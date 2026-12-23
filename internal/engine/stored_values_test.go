@@ -201,3 +201,24 @@ func TestRollbackIgnoresTheClassLimit(t *testing.T) {
 		t.Error("a broken component was accepted")
 	}
 }
+
+func TestStoredPathTargetSurvivesARename(t *testing.T) {
+	stored := tunedPath("exact", numbered("query:q", maxTuningComponents+1)...)
+	renamed := tunedPath("exact", numbered("query:q", maxTuningComponents+1)...)
+	renamed["path_exceptions"].([]any)[0].(map[string]any)["path"] = "/renamed"
+	if err := ValidateRulesJSONReplacing(rulesDoc(t, renamed), storedDoc(t, stored)); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestStoredUAEntryIsComparedTrimmed(t *testing.T) {
+	long := strings.Repeat("a", maxUAPatternLen+1)
+	for name, tc := range map[string]struct{ stored, saved string }{
+		"the save trims":    {" " + long + "\n", long},
+		"the client padded": {long, " " + long},
+	} {
+		if err := ValidateRulesJSONReplacing(rulesDoc(t, uaBlock(tc.saved)), storedDoc(t, uaBlock(tc.stored))); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

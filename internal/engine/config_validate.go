@@ -180,8 +180,8 @@ func checkPathExceptions(data []byte, save bool, stored *StoredValues) error {
 				return fmt.Errorf("path_exceptions[%d].path invalid regex: %w", i, err)
 			}
 		}
-		if save && e.Tuning != nil {
-			if err := checkTargetSize(e.Tuning.Target, e.targetList(), &cost, stored); err != nil {
+		if e.Tuning != nil {
+			if err := checkTargetSize(e.Tuning.Target, storedPathTarget, &cost, stored); err != nil {
 				return fmt.Errorf("path_exceptions[%d].tuning: target: %w", i, err)
 			}
 		}

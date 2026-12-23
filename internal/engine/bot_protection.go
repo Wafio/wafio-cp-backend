@@ -51,7 +51,7 @@ func checkUAList(name string, list []string, cost *int, stored *StoredValues) er
 		return fmt.Errorf("%s: max %d patterns allowed (got %d)", name, maxUAPatterns, len(list))
 	}
 	for i, p := range list {
-		if stored.holds(name, p) {
+		if stored.holds(name, strings.TrimSpace(p)) {
 			continue
 		}
 		if len(p) > maxUAPatternLen {

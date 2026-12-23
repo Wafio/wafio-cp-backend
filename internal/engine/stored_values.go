@@ -18,14 +18,16 @@ type StoredValues struct {
 
 type storedValue struct{ kind, value string }
 
-// Kinds of stored value, and the list name of a custom rule's target. A User-Agent list and its
-// entries go by the name of the list.
+// Kinds of stored value, and the list names of the tuning targets. A User-Agent list and its entries
+// go by the name of the list.
 const (
 	storedPath           = "path"
 	storedCondition      = "condition"
 	storedComponent      = "component"
 	storedRegexComponent = "regex component"
 	storedRuleTarget     = "target" // the component list of a custom rule
+	// One name for the component lists of all paths, so a renamed path rule keeps its list.
+	storedPathTarget = "path target"
 )
 
 // NewStoredConfig holds the values of the live rules_json that load returns. load runs only when a
@@ -90,7 +92,8 @@ func (s *StoredValues) read() {
 	for _, l := range uaListsOf(top) {
 		s.lists[l.name] = len(l.entries)
 		for _, e := range l.entries {
-			s.values[storedValue{l.name, e}] = true
+			// The dashboard trims entries on save, so both sides of the comparison are trimmed.
+			s.values[storedValue{l.name, strings.TrimSpace(e)}] = true
 		}
 	}
 	for _, e := range pathLimits(top) {
@@ -98,7 +101,7 @@ func (s *StoredValues) read() {
 			s.values[storedValue{storedPath, e.Path}] = true
 		}
 		if e.Tuning != nil {
-			s.addTarget(e.targetList(), e.Tuning.Target)
+			s.addTarget(storedPathTarget, e.Tuning.Target)
 		}
 	}
 }
@@ -151,12 +154,4 @@ func pathLimits(top map[string]json.RawMessage) []pathLimit {
 		return nil
 	}
 	return list
-}
-
-// targetList names the tuning components of the exception as a list of StoredValues.
-func (e pathLimit) targetList() string {
-	if e.Match == "" {
-		return "prefix " + e.Path
-	}
-	return e.Match + " " + e.Path
 }
