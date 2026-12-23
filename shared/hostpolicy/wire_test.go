@@ -90,6 +90,7 @@ func TestWireKeysUnchanged(t *testing.T) {
 			"created_at",
 			"description",
 			"enabled",
+			"enforcement_coverage,omitempty",
 			"enforcement_mode",
 			"event_types",
 			"hit_count",

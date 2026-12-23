@@ -438,7 +438,10 @@ func TestDBHostEnrollSameNameRace(t *testing.T) {
 		results := make(chan enrollReply, 2)
 		for _, k := range []string{keyA, keyB} {
 			go func(k string) {
-				results <- postEnroll(t, app, k, map[string]string{"csr_pem": csr, "agent_kind": "waf", "agent_name": name})
+				// Sent even when postEnroll fails the test here, so the receives below never block.
+				var r enrollReply
+				defer func() { results <- r }()
+				r = postEnroll(t, app, k, map[string]string{"csr_pem": csr, "agent_kind": "waf", "agent_name": name})
 			}(k)
 		}
 		won, taken := 0, 0

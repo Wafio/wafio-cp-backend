@@ -113,7 +113,7 @@ func (h *HostPolicyHandler) readState(ctx context.Context, agentID string) (*ebp
 func (h *HostPolicyHandler) writeState(ctx context.Context, agentID, projectID string, s *ebpfDesiredState) ([]hostpolicy.FirewallWarning, error) {
 	sshPorts := h.agentSSHPorts(ctx, projectID, agentID)
 	var features []string
-	if hostpolicy.HasScopedAllowlistEntry(s.Allowlist) {
+	if hostpolicy.HasScopedAllowlistEntry(s.Allowlist) || hostpolicy.NeedsOtherProtocols(s.PortPolicyConfig, s.PortPolicies) {
 		features = h.agentFirewallFeatures(ctx, projectID, agentID)
 	}
 	warnings, err := h.validateStateFor(s, sshPorts, features)
@@ -126,14 +126,41 @@ func (h *HostPolicyHandler) writeState(ctx context.Context, agentID, projectID s
 	return warnings, nil
 }
 
+// otherProtocolsUnsupported is the coverage note for a host whose agent gets the policy without
+// the other_protocols settings and the port 0 rules.
+var otherProtocolsUnsupported = hostpolicy.FirewallWarning{
+	Code: hostpolicy.WarnOtherProtocolsUnsupported,
+	Message: "This agent does not support the setting for protocols without ports: " +
+		"under a default deny it passes every protocol other than TCP and UDP.",
+}
+
+// leavesOutOtherProtocols reports whether the agent gets the policy without something that would
+// act. An expired rule never acts, and nothing is known of a host that never reported (nil).
+func leavesOutOtherProtocols(s *ebpfDesiredState, features []string) bool {
+	if features == nil || slices.Contains(features, hostpolicy.PortPolicyFeatureOtherProtocols) {
+		return false
+	}
+	now := time.Now()
+	live := slices.DeleteFunc(slices.Clone(s.PortPolicies), func(p hostpolicy.PortPolicyAPI) bool {
+		_, _, expired := hostpolicy.PortPolicyDeadline(p, now)
+		return expired
+	})
+	return hostpolicy.NeedsOtherProtocols(s.PortPolicyConfig, live)
+}
+
 // validateStateFor is the firewall lockout guard for one host:
 // its sshd ports (nil = 22 assumed) and its reported firewall features. It
 // reads nothing; a refusal is returned before anything is stored. The
 // single-host handlers and the multi-host apply share it.
 func (h *HostPolicyHandler) validateStateFor(s *ebpfDesiredState, sshPorts []uint16, features []string) ([]hostpolicy.FirewallWarning, error) {
 	normalizeGeoState(s)
-	return hostpolicy.ValidateFirewallSafety(hostpolicy.FirewallSafetyInput{
-		Config:               s.Config,
+	cfg := s.Config
+	if cfg == nil {
+		def := hostpolicy.DefaultFullConfigAPI() // the config a host gets for a state without one
+		cfg = &def
+	}
+	warnings, err := hostpolicy.ValidateFirewallSafety(hostpolicy.FirewallSafetyInput{
+		Config:               cfg,
 		PortPolicyConfig:     s.PortPolicyConfig,
 		PortPolicies:         s.PortPolicies,
 		Blocklist:            s.Blocklist,
@@ -149,6 +176,10 @@ func (h *HostPolicyHandler) validateStateFor(s *ebpfDesiredState, sshPorts []uin
 		AllowlistPortsUnsupported: hostpolicy.HasScopedAllowlistEntry(s.Allowlist) &&
 			!slices.Contains(features, hostpolicy.AllowlistFeaturePorts),
 	})
+	if err == nil && leavesOutOtherProtocols(s, features) {
+		warnings = append(warnings, otherProtocolsUnsupported)
+	}
+	return warnings, err
 }
 
 // storeState persists a guarded desired state with the revision CAS
@@ -318,9 +349,15 @@ func removeEgressBlocklist(s *ebpfDesiredState, ips []string) int {
 	return removed
 }
 
-// addPortPolicies upserts validated, canonical rules by map slot.
-func addPortPolicies(s *ebpfDesiredState, policies []hostpolicy.PortPolicyAPI) {
+// addPortPolicies upserts validated, canonical rules by map slot. Only an addition that grows the
+// list past the capacity is refused: a list stored above it can still be changed and shrunk.
+func addPortPolicies(s *ebpfDesiredState, policies []hostpolicy.PortPolicyAPI) error {
+	before := len(s.PortPolicies)
 	s.PortPolicies = upsertPortPolicies(s.PortPolicies, policies)
+	if n := len(s.PortPolicies); n > before && n > hostpolicy.PortPolicyCapacity {
+		return hostpolicy.ErrPortPolicyCapacity
+	}
+	return nil
 }
 
 // removePortPolicies drops every stored spelling of each key's map slot;

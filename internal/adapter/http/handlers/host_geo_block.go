@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
@@ -175,17 +176,17 @@ func applyGeoUpdate(s *ebpfDesiredState, req geoUpdateRequest) (geoChange, error
 		if ch.switchedToAllow || removedAllowed {
 			s.GeoAllowAcknowledged = req.AllowAcknowledged
 		}
+	} else {
+		ch.listChanged = prev != ch.mode || blockedChanged
+		s.GeoAllowAcknowledged = false
+	}
+	// A host filters by country only with geo on; the default config has it off.
+	if ch.mode == hostpolicy.GeoModeAllow || len(s.GeoBlocked) > 0 {
 		if s.Config == nil {
 			def := hostpolicy.DefaultFullConfigAPI()
 			s.Config = &def
 		}
 		s.Config.Global.EnableGeoblock = true
-	} else {
-		ch.listChanged = prev != ch.mode || blockedChanged
-		s.GeoAllowAcknowledged = false
-		if s.Config != nil && len(s.GeoBlocked) > 0 {
-			s.Config.Global.EnableGeoblock = true
-		}
 	}
 	return ch, nil
 }
@@ -334,19 +335,35 @@ func (h *HostPolicyHandler) UpdateGeoBlocked(c fiber.Ctx) error {
 // the dashboard client, which is not always the SSH client).
 const WarnGeoAllowRequesterOutside = "GEO_ALLOW_REQUESTER_OUTSIDE"
 
+// WarnGeoBlockRequesterInside: the address the change came from resolves to a blocked country.
+const WarnGeoBlockRequesterInside = "GEO_BLOCK_REQUESTER_INSIDE"
+
 // WarnGeoAllowAllowlistRemoved: allowlist entries were removed while geo
 // allow mode is active (no acknowledgement is asked for that).
 const WarnGeoAllowAllowlistRemoved = "GEO_ALLOW_ALLOWLIST_REMOVED"
 
-// geoRequesterOutside warns when allow mode is active and the requesting
-// address resolves to a country that is not allowed.
+// geoRequesterOutside warns when the country filter in force shuts out the requesting address:
+// outside the allow list, or on the block list. An allowlisted address stays open.
 func (h *HostPolicyHandler) geoRequesterOutside(ip string, s *ebpfDesiredState) (hostpolicy.FirewallWarning, bool) {
-	if h.GeoEnricher == nil || s.GeoMode != hostpolicy.GeoModeAllow || s.Config == nil || !s.Config.Global.EnableGeoblock {
+	if h.GeoEnricher == nil || s.Config == nil || !s.Config.Global.EnableGeoblock || allowlistedOnEveryPort(s.Allowlist, ip) {
 		return hostpolicy.FirewallWarning{}, false
 	}
 	_, iso, _, _, _ := h.GeoEnricher.Enrich(ip)
 	iso, ok := hostpolicy.NormalizeCountryCode(iso)
-	if !ok || slices.Contains(s.GeoAllowed, iso) {
+	if !ok {
+		return hostpolicy.FirewallWarning{}, false
+	}
+	if s.GeoMode != hostpolicy.GeoModeAllow {
+		if !slices.ContainsFunc(s.GeoBlocked, func(e hostpolicy.CountryEntry) bool { return e.Blocked && e.Code == iso }) {
+			return hostpolicy.FirewallWarning{}, false
+		}
+		return hostpolicy.FirewallWarning{
+			Code: WarnGeoBlockRequesterInside,
+			Message: fmt.Sprintf("This change came from %s, which the GeoIP data places in %s, a blocked country. "+
+				"If you administer the host from there, add the address to the allowlist.", ip, iso),
+		}, true
+	}
+	if slices.Contains(s.GeoAllowed, iso) {
 		return hostpolicy.FirewallWarning{}, false
 	}
 	return hostpolicy.FirewallWarning{
@@ -354,4 +371,20 @@ func (h *HostPolicyHandler) geoRequesterOutside(ip string, s *ebpfDesiredState) 
 		Message: fmt.Sprintf("This change came from %s, which the GeoIP data places in %s, outside the allowed countries. "+
 			"If you administer the host from there, add the address to the allowlist.", ip, iso),
 	}, true
+}
+
+// allowlistedOnEveryPort: a live allowlist entry without port scopes covers ip.
+func allowlistedOnEveryPort(entries []hostpolicy.AllowlistEntry, ip string) bool {
+	addr, err := netip.ParseAddr(ip)
+	if err != nil {
+		return false
+	}
+	addr, now := addr.Unmap(), time.Now()
+	return slices.ContainsFunc(entries, func(e hostpolicy.AllowlistEntry) bool {
+		if len(e.Ports) > 0 || e.ExpiresAt != nil && !e.ExpiresAt.After(now) {
+			return false
+		}
+		prefixes, _ := hostpolicy.IPListPrefixes(e.IP)
+		return slices.ContainsFunc(prefixes, func(p netip.Prefix) bool { return p.Contains(addr) })
+	})
 }

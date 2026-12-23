@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -13,6 +14,7 @@ import (
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 	"github.com/wafio/wafio-cp-backend/internal/agentserver"
 	"github.com/wafio/wafio-cp-backend/internal/validate"
+	"github.com/wafio/wafio-cp-backend/shared/hostpolicy"
 )
 
 // RegisterAgent creates a new agent and returns the API key (shown only once).
@@ -122,6 +124,43 @@ func (h *HostPolicyHandler) DeleteAgent(c fiber.Ctx) error {
 	return deleteAgentChecked(c, h.Repo, c.Params("id"), c.Params("agentId"), h.GRPCSrv)
 }
 
+// addCoverageNotes adds to the agent's coverage_warnings what only the control plane knows: the
+// parts of the stored policy this agent is not sent.
+func (h *HostPolicyHandler) addCoverageNotes(ctx context.Context, projectID, agentID string, status map[string]json.RawMessage) {
+	var notes []string
+	var s ebpfDesiredState
+	raw, err := h.Repo.EBPF.GetDesiredPortPolicies(ctx, agentID)
+	if err == nil && json.Unmarshal(raw, &s) == nil && hostpolicy.NeedsOtherProtocols(s.PortPolicyConfig, s.PortPolicies) &&
+		leavesOutOtherProtocols(&s, h.agentFirewallFeatures(ctx, projectID, agentID)) {
+		notes = append(notes, otherProtocolsUnsupported.Message)
+	}
+	addCoverageWarnings(status, notes...)
+}
+
+// statusFields is a status object built by the control plane, in the form the notes are added to.
+func statusFields(m fiber.Map) map[string]json.RawMessage {
+	out := make(map[string]json.RawMessage, len(m))
+	for k, v := range m {
+		setStatusField(out, k, v)
+	}
+	return out
+}
+
+// setStatusField puts v into a status object whose other values stay as the agent sent them.
+func setStatusField(status map[string]json.RawMessage, key string, v any) {
+	if encoded, err := json.Marshal(v); err == nil {
+		status[key] = encoded
+	}
+}
+
+// addCoverageWarnings appends notes to coverage_warnings and sends the list even when it is empty:
+// the dashboard merges status frames, so a note goes away only when a list replaces it.
+func addCoverageWarnings(status map[string]json.RawMessage, notes ...string) {
+	var reported []string
+	_ = json.Unmarshal(status["coverage_warnings"], &reported)
+	setStatusField(status, "coverage_warnings", append(append([]string{}, reported...), notes...))
+}
+
 // GetStatus returns the latest eBPF + trace status for an agent.
 //
 //	GET /api/ebpf/status?agent_id=<uuid>
@@ -176,7 +215,11 @@ func (h *HostPolicyHandler) GetStatus(c fiber.Ctx) error {
 					resp["agent_last_seen"] = agent.LastSeen
 				}
 			}
-			return c.JSON(resp)
+			status := statusFields(resp)
+			if agentErr == nil && agent != nil {
+				h.addCoverageNotes(c.Context(), agent.ProjectID, agentID, status)
+			}
+			return c.JSON(status)
 		}
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
 	}
@@ -191,17 +234,25 @@ func (h *HostPolicyHandler) GetStatus(c fiber.Ctx) error {
 			_ = json.Unmarshal(inner, &innerObj)
 		}
 	}
-	if innerObj == nil {
+	// Never a firewall status: no report yet, or reports with the trace section only.
+	neverReported := len(payload) == 0 || wrapper["ebpf"] == nil && wrapper["trace"] != nil
+	if innerObj == nil && !neverReported {
 		_ = json.Unmarshal(payload, &innerObj)
 	}
 	if innerObj == nil {
 		innerObj = map[string]json.RawMessage{}
+	}
+	if neverReported {
+		setStatusField(innerObj, "running", false)
+		setStatusField(innerObj, "never_reported", true)
+		setStatusField(innerObj, "agent_id", agentID)
 	}
 	ingestionJSON, _ := json.Marshal(h.Repo.EBPF.IngestionStatus(agentID))
 	innerObj["ingestion"] = ingestionJSON
 	agentOnlineJSON, _ := json.Marshal(agentOnline)
 	innerObj["agent_online"] = agentOnlineJSON
 	if agentErr == nil && agent != nil {
+		h.addCoverageNotes(c.Context(), agent.ProjectID, agentID, innerObj)
 		if agent.LastSeen != nil {
 			lsJSON, _ := json.Marshal(agent.LastSeen)
 			innerObj["agent_last_seen"] = lsJSON

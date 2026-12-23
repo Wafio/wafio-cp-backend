@@ -70,6 +70,7 @@ type EBPFEventRow struct {
 	Action    string    `json:"action"`
 	Reason    string    `json:"reason"`
 	TCPFlags  string    `json:"tcp_flags,omitempty"`
+	ICMPType  *uint8    `json:"icmp_type,omitempty"` // ICMP and ICMPv6 only; a pointer, as type 0 is echo reply
 	PktLen    int       `json:"pkt_len"`
 	RuleID    int       `json:"rule_id,omitempty"`
 	EventTime time.Time `json:"timestamp"`

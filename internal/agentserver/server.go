@@ -236,6 +236,9 @@ type streamHandle struct {
 	// features is Hello.features: capabilities the agent binary reports
 	// (script_rules, no_script_rules; see engine.AgentScriptRules).
 	features []string
+	// otherProtocols is what the stream's last host info said about the firewall feature
+	// other_protocols; nil before the first one (other_protocols.go).
+	otherProtocols atomic.Pointer[bool]
 	// correlationMu orders the correlation enforcement sends of the stream.
 	correlationMu sync.Mutex
 	// legacyLogged holds the legacy-setting rewrites already logged on this

@@ -230,13 +230,17 @@ func (r *EBPFRepo) GetAgentSSHPorts(ctx context.Context, projectID, agentID stri
 	return ports, nil
 }
 
+// firewallFeaturesColumn tells an agent that lists no feature from one that never reported.
+const firewallFeaturesColumn = `COALESCE(a.host_info->'firewall_features', CASE WHEN a.host_info IS NOT NULL THEN '[]'::jsonb END)`
+
 // GetAgentFirewallFeatures returns the optional firewall capabilities the
 // host agent last reported (host_info.firewall_features, e.g. "geo_allow").
-// Nil when the agent never reported them (agents older than geo allow mode).
+// Nil when the agent reported no host info yet; empty when its host info lists none (agents older
+// than geo allow mode).
 func (r *EBPFRepo) GetAgentFirewallFeatures(ctx context.Context, projectID, agentID string) ([]string, error) {
 	var raw []byte
 	err := r.pool.QueryRow(ctx,
-		`SELECT host_info->'firewall_features' FROM agents WHERE deleted_at IS NULL AND id = $1 AND project_id = $2`,
+		`SELECT `+firewallFeaturesColumn+` FROM agents a WHERE deleted_at IS NULL AND id = $1 AND project_id = $2`,
 		agentID, projectID,
 	).Scan(&raw)
 	if err != nil {

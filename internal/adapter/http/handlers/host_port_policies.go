@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"cmp"
 	"encoding/json"
 	"math"
 	"strconv"
@@ -29,10 +30,12 @@ func (h *HostPolicyHandler) ListPortPolicies(c fiber.Ctx) error {
 	if cfg == nil {
 		cfg = &hostpolicy.PortPolicyConfigAPI{Enabled: false, DefaultIngress: "allow", DefaultEgress: "allow"}
 	}
+	projectID := c.Params("id")
 	return c.JSON(fiber.Map{
-		"policies": s.PortPolicies,
-		"config":   cfg,
-		"count":    len(s.PortPolicies),
+		"policies":                  s.PortPolicies,
+		"config":                    cfg,
+		"count":                     len(s.PortPolicies),
+		"other_protocols_supported": h.agentHasFirewallFeature(c.Context(), projectID, agentID, hostpolicy.PortPolicyFeatureOtherProtocols),
 	})
 }
 
@@ -76,7 +79,9 @@ func (h *HostPolicyHandler) AddPortPolicy(c fiber.Ctx) error {
 	if stateErr != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "desired state unavailable", "code": "STATE_UNAVAILABLE"})
 	}
-	addPortPolicies(s, policies)
+	if err := addPortPolicies(s, policies); err != nil {
+		return desiredStateWriteError(c, err)
+	}
 	warnings, err := h.writeState(c.Context(), agentID, projectID, s)
 	if err != nil {
 		return desiredStateWriteError(c, err)
@@ -166,14 +171,25 @@ func (h *HostPolicyHandler) UpdatePortPolicyConfig(c fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	var cfg hostpolicy.PortPolicyConfigAPI
-	if err := json.Unmarshal(c.Body(), &cfg); err != nil {
+	var req struct {
+		hostpolicy.PortPolicyConfigAPI
+		OtherProtocolsIngress *string `json:"other_protocols_ingress"`
+		OtherProtocolsEgress  *string `json:"other_protocols_egress"`
+	}
+	if err := json.Unmarshal(c.Body(), &req); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid config body", "code": "BAD_REQUEST"})
 	}
 	s, stateErr := h.readState(c.Context(), agentID)
 	if stateErr != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "desired state unavailable", "code": "STATE_UNAVAILABLE"})
 	}
+	cfg := req.PortPolicyConfigAPI
+	var stored hostpolicy.PortPolicyConfigAPI
+	if s.PortPolicyConfig != nil {
+		stored = *s.PortPolicyConfig
+	}
+	cfg.OtherProtocolsIngress = otherProtocolsUpdate(req.OtherProtocolsIngress, stored.OtherProtocolsIngress)
+	cfg.OtherProtocolsEgress = otherProtocolsUpdate(req.OtherProtocolsEgress, stored.OtherProtocolsEgress)
 	s.PortPolicyConfig = &cfg
 	warnings, err := h.writeState(c.Context(), agentID, projectID, s)
 	if err != nil {
@@ -184,7 +200,21 @@ func (h *HostPolicyHandler) UpdatePortPolicyConfig(c fiber.Ctx) error {
 		ProjectID: projectID, ActorUserID: ppCfgUserID,
 		Action: repository.AuditFirewallPortCfgUpdated, TargetType: "agent", TargetID: agentID,
 		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
-		MetadataJSON: map[string]any{"enabled": cfg.Enabled, "default_ingress": cfg.DefaultIngress, "default_egress": cfg.DefaultEgress},
+		MetadataJSON: map[string]any{"enabled": cfg.Enabled, "default_ingress": cfg.DefaultIngress, "default_egress": cfg.DefaultEgress,
+			"other_protocols_ingress": cmp.Or(cfg.OtherProtocolsIngress, hostpolicy.OtherProtocolsAllow),
+			"other_protocols_egress":  cmp.Or(cfg.OtherProtocolsEgress, hostpolicy.OtherProtocolsAllow)},
 	})
 	return jsonWithWarnings(c, cfg, warnings)
+}
+
+// otherProtocolsUpdate is the value to store: an update without the field keeps the stored one,
+// and allow is stored as absent.
+func otherProtocolsUpdate(sent *string, stored string) string {
+	switch {
+	case sent == nil:
+		return stored
+	case *sent == hostpolicy.OtherProtocolsAllow:
+		return ""
+	}
+	return *sent
 }

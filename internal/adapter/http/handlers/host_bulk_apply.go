@@ -9,6 +9,7 @@ package handlers
 // a 200; re-sending the request, or only the failed hosts, is safe.
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -461,8 +462,8 @@ func parseFirewallApplyOp(body firewallApplyBody) (*firewallApplyOp, error) {
 		}
 		for i, p := range policies {
 			if body.Op == opPortPolicyRemove {
-				if p.Port == 0 {
-					return nil, bulkBadRequest("PORT_POLICY_INVALID", errors.New("a port rule to remove names its port"), "")
+				if _, withoutPorts := hostpolicy.RuleProtocolNumber(p.Proto); p.Port == 0 && !withoutPorts {
+					return nil, bulkBadRequest("PORT_POLICY_INVALID", errors.New("a port rule to remove names its port, or port 0 and its protocol"), "")
 				}
 				policies[i] = hostpolicy.PortPolicyAPI{Port: p.Port, Proto: p.Proto, Direction: p.Direction}
 				continue
@@ -595,7 +596,9 @@ func (op *firewallApplyOp) mutate(s *ebpfDesiredState, t domain.ApplyTarget, now
 		m.count, m.action = removeEgressBlocklist(s, op.ips), repository.AuditFirewallEgressRemoved
 		m.meta = map[string]any{"count": m.count}
 	case opPortPolicyAdd:
-		addPortPolicies(s, op.policies)
+		if err := addPortPolicies(s, op.policies); err != nil {
+			return m, err
+		}
 		m.count, m.action = len(op.policies), repository.AuditFirewallPortPolicyAdded
 		m.meta = map[string]any{"policies": portPolicyKeys(op.policies)}
 	case opPortPolicyRemove:
@@ -632,6 +635,8 @@ func mutationFailure(r hostApplyResult, err error) hostApplyResult {
 		return r.fail("EGRESS_IPV6_UNSUPPORTED", err.Error())
 	case errors.Is(err, hostpolicy.ErrIPListCapacity):
 		return r.fail("IP_LIST_FULL", clientText(err, "The list is full; remove entries or merge addresses into prefixes."))
+	case errors.Is(err, hostpolicy.ErrPortPolicyCapacity):
+		return r.fail("PORT_POLICIES_FULL", err.Error())
 	default:
 		return r.fail("INVALID_IP", clientText(err, "The request contains an invalid value."))
 	}
@@ -827,6 +832,9 @@ func (h *HostPolicyHandler) tracePoliciesToCopy(ctx context.Context, projectID s
 		if err := refuseBlockAction(p); err != nil {
 			return nil, "", bulkBadRequest("BAD_REQUEST", err, "The request contains an invalid value.")
 		}
+		if err := refuseCoverage(p); err != nil {
+			return nil, "", bulkBadRequest("BAD_REQUEST", err, "The request contains an invalid value.")
+		}
 	}
 	return out, sourceHost, nil
 }
@@ -907,7 +915,11 @@ func (h *HostPolicyHandler) applyTracePoliciesToHost(ctx context.Context, projec
 			IP: actor.ip, UserAgent: actor.userAgent, MetadataJSON: meta,
 		})
 	}
+	full := false // a policy this apply writes is left with full coverage
 	finish := func() hostApplyResult {
+		if full {
+			r.Warnings = append(r.Warnings, h.coverageWarnings(projectID, t.AgentID, hostpolicy.EnforcementCoverageFull)...)
+		}
 		r.Created, r.Replaced, r.Existing = intp(created), intp(replaced), intp(existing)
 		return r
 	}
@@ -921,21 +933,30 @@ func (h *HostPolicyHandler) applyTracePoliciesToHost(ctx context.Context, projec
 				continue
 			}
 			replaced++
+			pol.ID = clampUint32(*ex.PolicyID)
+			pol.UpdatedAt = stamp
+			row := policyToRow(t.AgentID, &pol)
+			// A copy from a host replaces the choice too; an inline policy without the field
+			// keeps the target's.
+			if sourceHost != "" && row.EnforcementCoverage == "" {
+				row.EnforcementCoverage = hostpolicy.EnforcementCoverageStandard
+			}
+			full = full || cmp.Or(row.EnforcementCoverage, ex.EnforcementCoverage) == hostpolicy.EnforcementCoverageFull
 			if dryRun {
 				continue
 			}
-			pol.ID = clampUint32(*ex.PolicyID)
-			pol.UpdatedAt = stamp
-			if _, err := h.Repo.EBPF.UpsertTracePolicy(ctx, policyToRow(t.AgentID, &pol)); err != nil {
+			if _, err := h.Repo.EBPF.UpsertTracePolicy(ctx, row); err != nil {
 				replaced--
 				slog.Error("bulk_trace_policy_replace_failed", "agent_id", t.AgentID, "err", err)
 				return finish().fail("INTERNAL_ERROR", "internal error")
 			}
 			written++
-			audit(repository.AuditTracePolicyUpdated, &pol, map[string]any{})
+			audit(repository.AuditTracePolicyUpdated, &pol, map[string]any{
+				"enforcement_coverage": cmp.Or(row.EnforcementCoverage, ex.EnforcementCoverage)})
 			continue
 		}
 		created++
+		full = full || pol.EnforcementCoverage == hostpolicy.EnforcementCoverageFull
 		if dryRun {
 			continue
 		}
@@ -952,7 +973,8 @@ func (h *HostPolicyHandler) applyTracePoliciesToHost(ctx context.Context, projec
 			return finish().fail("INTERNAL_ERROR", "internal error")
 		}
 		written++
-		audit(repository.AuditTracePolicyCreated, &pol, map[string]any{"kernel_enforce": pol.KernelEnforce})
+		audit(repository.AuditTracePolicyCreated, &pol, map[string]any{"kernel_enforce": pol.KernelEnforce,
+			"enforcement_coverage": cmp.Or(pol.EnforcementCoverage, hostpolicy.EnforcementCoverageStandard)})
 	}
 	switch {
 	case created+replaced == 0:
