@@ -32,7 +32,14 @@ func (q *queueShare) take(owner, agentID string, n, free int) bool {
 	return true
 }
 
-// release returns a row the agent held once its writer has taken it from the queue.
+// total is the rows held of the queue.
+func (q *queueShare) total() int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.held.Total()
+}
+
+// release returns a row the agent held once its writer is done with it.
 func (q *queueShare) release(agentID string) {
 	q.mu.Lock()
 	defer q.mu.Unlock()

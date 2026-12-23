@@ -398,7 +398,7 @@ func (s *HostEventStore) closeWithin(wait time.Duration) {
 	case <-done:
 	case <-time.After(wait):
 		log.Printf("[host-store] close timed out after %v: %d security rows, %d enforcement rows and %d outcome updates not written",
-			wait, len(s.secCh), len(s.enfCh), len(s.outCh))
+			wait, len(s.secCh), len(s.enfCh), s.outShare.total())
 	}
 }
 

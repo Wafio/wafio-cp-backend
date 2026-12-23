@@ -94,6 +94,55 @@ func TestDBOutcomeUpdatesFollowTheirEvent(t *testing.T) {
 	}
 }
 
+// Accounts take turns at the outcome writer, and what a turn has no time for is written in a later one.
+func TestDBOutcomeUpdatesTakeTurns(t *testing.T) {
+	pool, noisy, other := hostRowsDB(t)
+	ctx := context.Background()
+	drop := `DROP TRIGGER IF EXISTS test_slow_update ON host_security_events`
+	for _, sql := range []string{drop,
+		`CREATE OR REPLACE FUNCTION test_slow_update() RETURNS trigger LANGUAGE plpgsql AS
+			$f$ BEGIN IF NEW.comm = 'slow' THEN PERFORM pg_sleep(0.05); END IF; RETURN NEW; END $f$`,
+		`CREATE TRIGGER test_slow_update BEFORE UPDATE ON host_security_events FOR EACH ROW EXECUTE FUNCTION test_slow_update()`,
+	} {
+		if _, err := pool.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { _, _ = pool.Exec(ctx, drop) })
+	store := &HostEventStore{pool: pool, outCh: make(chan secWriteEntry, hostQueueRows)}
+	store.owners.Store(noisy, "noisy")
+	store.owners.Store(other, "other")
+	var events, updates []secWriteEntry
+	add := func(agent, comm string, i int) {
+		// Over a minute apart, so that each update is a statement of its own.
+		e := TraceEventRow{EventID: fmt.Sprint(i), EventTime: time.Now().Add(-time.Duration(i) * 61 * time.Second), SeverityName: "critical", Comm: comm}
+		events = append(events, secWriteEntry{agent, e})
+		e.OutcomeUpdate, e.SignalOutcome = true, "accepted"
+		updates = append(updates, secWriteEntry{agent, e})
+	}
+	for i := range 50 {
+		add(noisy, "slow", i) // 2.5 s of updates, over one turn's share
+	}
+	add(other, "quick", 0)
+	store.flushSecurityBatch(events)
+	store.queueOutcomes(updates, false)
+	close(store.outCh)
+	store.runOutcomeWriter()
+
+	var stored, after int
+	if err := pool.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE xmin::text::bigint >
+			(SELECT xmin::text::bigint FROM host_security_events WHERE agent_id = $2))
+		FROM host_security_events WHERE agent_id = $1 AND signal_outcome = 'accepted'`, noisy, other).Scan(&stored, &after); err != nil {
+		t.Fatal(err)
+	}
+	if stored != 50 || after == 0 {
+		t.Errorf("%d of 50 updates of the busy account stored, %d of them after the other account's", stored, after)
+	}
+	if n, held := store.ingestionCounter(noisy).failed.Load(), store.outShare.total(); n != 0 || held != 0 {
+		t.Errorf("%d updates failed, %d still held", n, held)
+	}
+}
+
 // The outcome updates of a batch: the last one of an event wins, and one that finds no event or that
 // the database refuses costs its own agent.
 func TestDBOutcomeUpdatesOfABatch(t *testing.T) {

@@ -12,8 +12,14 @@ import (
 )
 
 const (
-	// outcomeBudget is the time the outcome updates of one agent and day may take, retries included.
-	outcomeBudget = 10 * time.Second
+	// The outcome writer serves the accounts in turns: a slice of one account's updates, looked for
+	// outcomeStep at a time, none looked for after outcomeShare, and the turn cut after outcomeBudget,
+	// sooner when others wait.
+	outcomeSlice           = 50
+	outcomeStep            = 10
+	outcomeShare           = time.Second
+	outcomeBudget          = 10 * time.Second
+	outcomeContendedBudget = 4 * time.Second
 	// outcomeSpan bounds the event times one statement changes: a compressed chunk decompresses all of
 	// the agent's rows between them.
 	outcomeSpan = time.Minute
@@ -80,8 +86,8 @@ func (s *HostEventStore) queueOutcomes(batch []secWriteEntry, down bool) {
 		if !down {
 			owner, _ := s.owners.Load(entry.agentID)
 			account, _ := owner.(string)
-			// The only sender, so a row the queue has room for does not wait.
-			if s.outShare.take(account, entry.agentID, 1, cap(s.outCh)-len(s.outCh)) {
+			// Held until written, and this is the only sender, so an admitted row does not wait.
+			if s.outShare.take(account, entry.agentID, 1, cap(s.outCh)-s.outShare.total()) {
 				s.outCh <- entry
 				continue
 			}
@@ -94,30 +100,79 @@ func (s *HostEventStore) queueOutcomes(batch []secWriteEntry, down bool) {
 	}
 }
 
-// runOutcomeWriter writes queued outcome updates, in order, until the security writer closes the queue.
+// runOutcomeWriter writes queued outcome updates, those of one account in order, until the security
+// writer closes the queue and none wait. Accounts take turns, so a flood of one delays the others by
+// a turn and not by all it queued.
 func (s *HostEventStore) runOutcomeWriter() {
-	batch := make([]secWriteEntry, 0, 200)
-	for entry := range s.outCh {
-		batch = append(batch[:0], entry)
-		for len(batch) < cap(batch) && len(s.outCh) > 0 {
-			batch = append(batch, <-s.outCh)
+	var turns []string // accounts with updates waiting, the next one first
+	waiting := map[string][]secWriteEntry{}
+	add := func(entry secWriteEntry) {
+		owner, _ := s.owners.Load(entry.agentID)
+		account, _ := owner.(string)
+		if len(waiting[account]) == 0 {
+			turns = append(turns, account)
 		}
-		for _, entry := range batch {
-			s.outShare.release(entry.agentID)
+		waiting[account] = append(waiting[account], entry)
+	}
+	for {
+		if len(turns) == 0 {
+			entry, ok := <-s.outCh
+			if !ok {
+				return
+			}
+			add(entry)
 		}
-		s.writeOutcomes(batch)
+		for len(s.outCh) > 0 {
+			add(<-s.outCh)
+		}
+		account := turns[0]
+		turns = turns[1:]
+		queue := waiting[account]
+		n := min(len(queue), outcomeSlice)
+		budget := outcomeBudget
+		if len(turns) > 0 {
+			budget = outcomeContendedBudget
+		}
+		left := s.writeOutcomes(queue[:n], budget)
+		queue = queue[n:]
+		if len(left) > 0 {
+			queue = append(left, queue...)
+		}
+		if len(queue) == 0 {
+			delete(waiting, account)
+			continue
+		}
+		waiting[account] = queue
+		turns = append(turns, account)
 	}
 }
 
+// outcomeTurn is one account's turn at the outcome writer.
+type outcomeTurn struct {
+	ctx            context.Context
+	until          time.Time // no search starts after this
+	found, missed  []bool    // by row number: the row was updated, or no event matches it
+	settled, ended bool      // a row was updated or missed, the share of time ran out
+}
+
+// over says whether to leave the rest for the next turn: only once a row is settled, so that every
+// turn that leaves rows also shortens the queue.
+func (t *outcomeTurn) over() bool {
+	t.ended = t.ended || t.settled && time.Now().After(t.until)
+	return t.ended
+}
+
 // writeOutcomes stores outcome updates, the last one of each event winning, and counts each update
-// that reached no event against its agent.
-func (s *HostEventStore) writeOutcomes(batch []secWriteEntry) {
+// that reached no event against its agent. It returns the updates the turn had no time for.
+func (s *HostEventStore) writeOutcomes(batch []secWriteEntry, budget time.Duration) (left []secWriteEntry) {
 	var keys []eventKey
-	latest := map[eventKey]TraceEventRow{}
-	updates := map[eventKey]int{}
-	for _, entry := range batch {
+	var latest []TraceEventRow
+	numbers := map[eventKey]int{}
+	of := make([]int, len(batch)) // each entry's row number, -1 without an identity
+	for i, entry := range batch {
 		e := entry.e
 		if e.EventTime.IsZero() || (e.EventID == "" && e.ProcessStartNS == "") {
+			of[i] = -1
 			s.writeFailed(entry.agentID)
 			continue
 		}
@@ -125,17 +180,19 @@ func (s *HostEventStore) writeOutcomes(batch []secWriteEntry) {
 		if e.EventID == "" {
 			k.pid, k.tid, k.eventType, k.processStartNS = e.PID, e.TID, e.EventType, e.ProcessStartNS
 		}
-		if updates[k] == 0 {
-			keys = append(keys, k)
+		n, seen := numbers[k]
+		if !seen {
+			n = len(keys)
+			numbers[k], keys, latest = n, append(keys, k), append(latest, e)
 		}
-		latest[k], updates[k] = e, updates[k]+1
+		of[i], latest[n] = n, e
 	}
 
 	now := time.Now()
 	var order []outcomeGroup
 	groups := map[outcomeGroup][]outcomeRow{}
 	for n, k := range keys {
-		e := latest[k]
+		e := latest[n]
 		row := outcomeRow{n: n, from: e.EventTime, to: e.EventTime,
 			set: []any{traceOutcome(e.SignalOutcome), e.SignalError, traceOutcome(e.ActivityOutcome)}}
 		if k.eventID != "" {
@@ -154,41 +211,51 @@ func (s *HostEventStore) writeOutcomes(batch []secWriteEntry) {
 		groups[g] = append(groups[g], row)
 	}
 
-	found := make([]bool, len(keys))
-	lost := 0
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
+	defer cancel()
+	t := &outcomeTurn{ctx: ctx, until: now.Add(outcomeShare), found: make([]bool, len(keys)), missed: make([]bool, len(keys))}
 	var lastErr error
 	for _, g := range order {
 		rows := groups[g]
 		slices.SortFunc(rows, func(a, b outcomeRow) int { return a.from.Compare(b.from) })
-		ctx, cancel := context.WithTimeout(context.Background(), outcomeBudget)
-		err := s.updateOutcomes(ctx, g, rows, found)
-		cancel()
-		for _, row := range rows {
-			if found[row.n] {
-				continue
-			}
-			for range updates[keys[row.n]] {
-				s.writeFailed(g.agentID)
-			}
-			if err != nil {
-				lost, lastErr = lost+updates[keys[row.n]], err
+		for step := range slices.Chunk(rows, outcomeStep) {
+			if err := s.updateOutcomes(t, g, step); err != nil {
+				lastErr = err
 			}
 		}
 	}
-	if lost > 0 {
+
+	again := t.settled && (t.ended || ctx.Err() != nil)
+	lost := 0
+	for i, entry := range batch {
+		switch n := of[i]; {
+		case n < 0 || t.found[n]:
+		case again && !t.missed[n]:
+			left = append(left, entry)
+			continue
+		default:
+			s.writeFailed(entry.agentID)
+			if !t.missed[n] {
+				lost++
+			}
+		}
+		s.outShare.release(entry.agentID)
+	}
+	if lost > 0 && lastErr != nil {
 		log.Printf("[host_store] %d outcome updates not written: %v", lost, lastErr)
 	}
+	return left
 }
 
-// updateOutcomes writes the rows of a group, ordered by time, and marks in found the events it
-// updated. Updates far apart in a compressed chunk can pass the server's decompression limit, and one
+// updateOutcomes writes the rows of a group, ordered by time, and marks in t the events it updated
+// or found no row for. Updates far apart in a compressed chunk can pass the server's decompression limit, and one
 // refused value fails a whole statement, so both are retried on each half.
-func (s *HostEventStore) updateOutcomes(ctx context.Context, g outcomeGroup, rows []outcomeRow, found []bool) error {
-	err := s.tryOutcomes(ctx, g, rows, found)
+func (s *HostEventStore) updateOutcomes(t *outcomeTurn, g outcomeGroup, rows []outcomeRow) error {
+	err := s.tryOutcomes(t, g, rows)
 	var pgErr *pgconn.PgError
 	if len(rows) > 1 && errors.As(err, &pgErr) && (pgErr.Code == "53400" || valueRefused(err)) {
 		half := len(rows) / 2
-		return errors.Join(s.updateOutcomes(ctx, g, rows[:half], found), s.updateOutcomes(ctx, g, rows[half:], found))
+		return errors.Join(s.updateOutcomes(t, g, rows[:half]), s.updateOutcomes(t, g, rows[half:]))
 	}
 	return err
 }
@@ -200,7 +267,10 @@ type storedOutcome struct {
 	at time.Time
 }
 
-func (s *HostEventStore) tryOutcomes(ctx context.Context, g outcomeGroup, rows []outcomeRow, found []bool) error {
+func (s *HostEventStore) tryOutcomes(t *outcomeTurn, g outcomeGroup, rows []outcomeRow) error {
+	if t.over() {
+		return nil
+	}
 	find := findOutcomeByProcess
 	if g.byID {
 		find = findOutcomeByID
@@ -219,19 +289,28 @@ func (s *HostEventStore) tryOutcomes(ctx context.Context, g outcomeGroup, rows [
 	}
 	var match storedOutcome
 	var matches []storedOutcome
-	if err := s.eachOutcomeRow(ctx, find, g.agentID, lo, hi, columns, []any{&match.n, &match.id, &match.at},
+	if err := s.eachOutcomeRow(t.ctx, find, g.agentID, lo, hi, columns, []any{&match.n, &match.id, &match.at},
 		func() { matches = append(matches, match) }); err != nil {
 		return err
 	}
+	for _, row := range rows {
+		t.missed[row.n] = true
+	}
+	for _, m := range matches {
+		t.missed[m.n] = false
+	}
+	t.settled = t.settled || slices.ContainsFunc(rows, func(row outcomeRow) bool { return t.missed[row.n] })
 	slices.SortFunc(matches, func(a, b storedOutcome) int { return a.at.Compare(b.at) })
+	// What a search found is written whatever the time: dropping it would search for it again.
 	for len(matches) > 0 {
 		end := 1
 		for end < len(matches) && matches[end].at.Sub(matches[0].at) <= outcomeSpan {
 			end++
 		}
-		if err := s.setOutcomes(ctx, g.agentID, matches[:end], set, found); err != nil {
+		if err := s.setOutcomes(t.ctx, g.agentID, matches[:end], set, t.found); err != nil {
 			return err
 		}
+		t.settled = true
 		matches = matches[end:]
 	}
 	return nil
