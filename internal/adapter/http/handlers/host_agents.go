@@ -14,7 +14,6 @@ import (
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 	"github.com/wafio/wafio-cp-backend/internal/agentserver"
 	"github.com/wafio/wafio-cp-backend/internal/validate"
-	"github.com/wafio/wafio-cp-backend/shared/hostpolicy"
 )
 
 // RegisterAgent creates a new agent and returns the API key (shown only once).
@@ -125,14 +124,15 @@ func (h *HostPolicyHandler) DeleteAgent(c fiber.Ctx) error {
 }
 
 // addCoverageNotes adds to the agent's coverage_warnings what only the control plane knows: the
-// parts of the stored policy this agent is not sent.
+// parts of the stored policy this agent does not apply.
 func (h *HostPolicyHandler) addCoverageNotes(ctx context.Context, projectID, agentID string, status map[string]json.RawMessage) {
 	var notes []string
 	var s ebpfDesiredState
 	raw, err := h.Repo.EBPF.GetDesiredPortPolicies(ctx, agentID)
-	if err == nil && json.Unmarshal(raw, &s) == nil && hostpolicy.NeedsOtherProtocols(s.PortPolicyConfig, s.PortPolicies) &&
-		leavesOutOtherProtocols(&s, h.agentFirewallFeatures(ctx, projectID, agentID)) {
-		notes = append(notes, otherProtocolsUnsupported.Message)
+	if err == nil && json.Unmarshal(raw, &s) == nil && needsPolicyFeature(&s) {
+		for _, note := range leftOutNotes(&s, h.agentFirewallFeatures(ctx, projectID, agentID)) {
+			notes = append(notes, note.Message)
+		}
 	}
 	addCoverageWarnings(status, notes...)
 }

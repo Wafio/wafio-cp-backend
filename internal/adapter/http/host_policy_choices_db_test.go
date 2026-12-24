@@ -199,3 +199,150 @@ func TestDBHostStatusReadsCarryTheNotes(t *testing.T) {
 		}
 	}
 }
+
+// control_plane_egress: a stored policy without it reads back as it was, an update without the
+// field keeps the stored value, and an agent without the feature is reported.
+func TestDBHostFirewallControlPlaneEgress(t *testing.T) {
+	f := newDBFixture(t)
+	tok := f.tokens["owner"]
+	agentID := f.registerAgent(t, "owner", "fw-cp-egress", "host")
+	ctx := context.Background()
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := f.repo.DB.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report := func(features string) {
+		exec(`UPDATE agents SET host_info = $2::jsonb WHERE id = $1`, agentID, `{"ssh_ports":[22],"firewall_features":`+features+`}`)
+	}
+	report(`[]`)
+	exec(`UPDATE agents SET last_status_json = '{"ebpf":{"running":true,"coverage_warnings":[]}}',
+		desired_state = '{"config":{"global":{"enabled":true,"enable_conntrack":true}},
+		"port_policy_config":{"enabled":true,"default_ingress":"allow","default_egress":"deny"}}' WHERE id = $1`, agentID)
+	stored := func() string {
+		t.Helper()
+		var raw string
+		if err := f.repo.DB.QueryRow(ctx, `SELECT (desired_state->'port_policy_config')::text FROM agents WHERE id = $1`, agentID).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	do := func(method, path string, body any) testResponse {
+		t.Helper()
+		return call(t, f.app, method, "/api/projects/"+f.project+"/host/"+path+"?agent_id="+agentID, tok, body)
+	}
+	body := func(value ...string) map[string]any {
+		m := map[string]any{"enabled": true, "default_ingress": "allow", "default_egress": "deny"}
+		if len(value) > 0 {
+			m["control_plane_egress"] = value[0]
+		}
+		return m
+	}
+	put := func(value ...string) testResponse {
+		t.Helper()
+		r := do(http.MethodPut, "port-policies/config", body(value...))
+		wantStatus(t, "put", r, fiber.StatusOK, "")
+		return r
+	}
+	noted := func(r testResponse) bool { return strings.Contains(r.raw, "CONTROL_PLANE_EGRESS_UNSUPPORTED") }
+	note := func() bool {
+		t.Helper()
+		r := do(http.MethodGet, "status", nil)
+		wantStatus(t, "status", r, fiber.StatusOK, "")
+		return strings.Contains(r.raw, "who may reach the control plane")
+	}
+
+	before := stored()
+	r := do(http.MethodGet, "port-policies/config", nil)
+	if r.raw != `{"enabled":true,"default_ingress":"allow","default_egress":"deny"}` {
+		t.Fatalf("stored policy reads: %s", r.raw)
+	}
+	if r = put(); noted(r) || stored() != before || note() {
+		t.Fatalf("an update without the field changed something: %s %s", r.raw, stored())
+	}
+
+	wantStatus(t, "bad value", do(http.MethodPut, "port-policies/config", body("agents")), fiber.StatusBadRequest, "CONTROL_PLANE_EGRESS_INVALID")
+	if stored() != before {
+		t.Fatalf("a refused value was stored: %s", stored())
+	}
+
+	if r = put("agents_only"); !noted(r) || !note() {
+		t.Fatalf("agents_only on an older agent: %s", r.raw)
+	}
+	if r = put(); r.body["control_plane_egress"] != "agents_only" {
+		t.Fatalf("stored value lost: %s", r.raw)
+	}
+	r = do(http.MethodGet, "port-policies", nil)
+	if r.body["control_plane_egress_supported"] != false {
+		t.Fatalf("list, older agent: %s", r.raw)
+	}
+
+	report(`["control_plane_egress"]`)
+	r = do(http.MethodGet, "port-policies", nil)
+	if r.body["control_plane_egress_supported"] != true {
+		t.Fatalf("list: %s", r.raw)
+	}
+	if r = put(); noted(r) || note() {
+		t.Fatalf("note for an agent that applies it: %s", r.raw)
+	}
+
+	report(`[]`)
+	if r = put("any_process"); noted(r) || note() || !strings.Contains(stored(), `"any_process"`) {
+		t.Fatalf("any_process: %s %s", r.raw, stored())
+	}
+	if r = put(); r.body["control_plane_egress"] != "any_process" {
+		t.Fatalf("explicit any_process lost: %s", r.raw)
+	}
+}
+
+// Under agents_only a rule for the control-plane port is reported in place of the missing rule, on
+// single-host writes and in a dry run over many hosts, unless the agent ignores the choice.
+func TestDBHostControlPlaneRuleWarnings(t *testing.T) {
+	f := newDBFixture(t)
+	hostID, agentID := f.fleetHost(t, "fw-cp-rule")
+	set := func(hostInfo any) {
+		t.Helper()
+		if _, err := f.repo.DB.Exec(context.Background(), `UPDATE agents SET host_info = $2::jsonb,
+			desired_state = '{"config":{"global":{"enabled":true,"enable_conntrack":true}}}' WHERE id = $1`, agentID, hostInfo); err != nil {
+			t.Fatal(err)
+		}
+	}
+	host := "/api/projects/" + f.project + "/host/"
+	send := func(method, path string, body any) string {
+		t.Helper()
+		r := call(t, f.app, method, path, f.tokens["memberA"], body)
+		wantStatus(t, path, r, fiber.StatusOK, "")
+		var got string
+		for _, code := range []string{"EGRESS_CONTROL_PLANE_RULE_MISSING", "EGRESS_CONTROL_PLANE_RULE_OPEN"} {
+			if strings.Contains(r.raw, code) {
+				got += strings.TrimPrefix(code, "EGRESS_CONTROL_PLANE_RULE_")
+			}
+		}
+		return got
+	}
+	config := map[string]any{"enabled": true, "default_ingress": "allow", "default_egress": "deny", "control_plane_egress": "agents_only"}
+	rule := map[string]any{"port": 9090, "proto": "tcp", "direction": "egress", "action": "allow"}
+	for _, tc := range []struct {
+		name          string
+		hostInfo      any
+		without, with string
+	}{
+		{"never reported", nil, "", "OPEN"},
+		{"older agent", `{"ssh_ports":[22]}`, "MISSING", ""},
+		{"current agent", `{"ssh_ports":[22],"firewall_features":["control_plane_egress"]}`, "", "OPEN"},
+	} {
+		set(tc.hostInfo)
+		if got := send(http.MethodPut, host+"port-policies/config?agent_id="+agentID, config); got != tc.without {
+			t.Errorf("%s, no rule: %q", tc.name, got)
+		}
+		if got := send(http.MethodPost, "/api/projects/"+f.project+"/hosts/apply/firewall", map[string]any{
+			"targets": map[string]any{"host_ids": []string{hostID}}, "op": "port_policies.add",
+			"policies": []map[string]any{rule}, "dry_run": true}); got != tc.with {
+			t.Errorf("%s, dry run of the rule: %q", tc.name, got)
+		}
+		if got := send(http.MethodPost, host+"port-policies?agent_id="+agentID, rule); got != tc.with {
+			t.Errorf("%s, rule added: %q", tc.name, got)
+		}
+	}
+}
