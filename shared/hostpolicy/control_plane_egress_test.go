@@ -2,6 +2,7 @@ package hostpolicy
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -86,6 +87,9 @@ func TestControlPlanePortWarnings(t *testing.T) {
 		for _, w := range warnings {
 			if w.Code == missing || w.Code == open {
 				got += w.Code
+				if !strings.Contains(w.Message, "9090/tcp") {
+					t.Errorf("%s: no port in %q", tc.name, w.Message)
+				}
 			}
 		}
 		if err != nil || got != tc.want {

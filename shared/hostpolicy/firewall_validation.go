@@ -463,7 +463,7 @@ func ValidateFirewallSafety(in FirewallSafetyInput) ([]FirewallWarning, error) {
 			if everAllowed(rules, cpPort, ProtoTCP, dirEgress) {
 				warnings = append(warnings, FirewallWarning{
 					Code:    WarnEgressControlPlaneRuleOpen,
-					Message: "This rule lets every program reach the control plane, so 'WAFio agents only' has no effect.",
+					Message: fmt.Sprintf("An outbound rule on %d/tcp lets every program reach the control plane, so 'WAFio agents only' has no effect.", cpPort),
 				})
 			}
 		case !alwaysAllowed(rules, cpPort, ProtoTCP, dirEgress):
