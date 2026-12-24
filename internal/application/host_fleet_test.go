@@ -193,7 +193,12 @@ func TestIsOutdated(t *testing.T) {
 	}{
 		{"v1.7.2", "v1.7.3", bp(true)},
 		{"1.10.0", "1.9.9", bp(false)},
-		{"v1.7.3-rc1", "v1.7.3", bp(false)},
+		{"v1.7.3-rc1", "v1.7.3", bp(true)},
+		{"v2.4.0-rc.1", "v2.4.0", bp(true)},
+		{"v2.4.0-rc.1", "v2.4.0-rc.2", bp(true)},
+		{"v2.4.0", "v2.4.0-rc.1", bp(false)},
+		{"2.4.0-rc.1", "v2.4.0-rc.1", bp(false)},
+		{"v2.3.0", "v2.4.0-rc.1", bp(true)},
 		{"v1.7.3", "v1.7.3", bp(false)},
 		{"dev", "v1.7.3", nil},
 		{"", "v1.7.3", nil},
