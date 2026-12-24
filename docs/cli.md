@@ -25,14 +25,15 @@ Security: authn=not-applicable-local-process; privilege=no-root-needed; secrets=
 
 ## command: wafio migrate
 
-Subcommands: `up`, `down`, `down --steps N` and `fresh`. The version in force is in `SELECT version, dirty FROM schema_migrations`.
+Subcommands: `up`, `down`, `down --steps N`, `down --to V` and `fresh`. The version in force is in `SELECT version, dirty FROM schema_migrations`.
 
 | Flag | Type | Rules |
 |---|---|---|
 | `--migrations` | string | Default empty, which means auto-detect from the project root. Applies to every subcommand |
 | `--steps` | int | Only for `down`. Default 1. The number of migrations to roll back |
+| `--to` | int | Only for `down`, not with `--steps`. The version the schema is rolled back to |
 
-`up` applies every pending migration. `down` rolls back one migration, or N with `--steps`. `fresh` drops every object and applies everything again; it destroys data and is for development only.
+`up` applies every pending migration. `down` rolls back one migration, or N with `--steps`. With `--to V` it rolls back until the schema is at version V, the number of a migration file. It does nothing when the schema is at V already, never migrates up, and refuses a database that is below V or dirty, so the same command is safe to run again. `fresh` drops every object and applies everything again; it destroys data and is for development only.
 
 Security: authn=shell-access-to-the-host; authz=database-credentials-from-config; destructive=fresh-deletes-all-data-development-only; audit=golang-migrate-version-history
 

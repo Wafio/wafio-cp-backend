@@ -7,7 +7,9 @@ package application
 
 import (
 	"context"
+	"math"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"time"
@@ -374,7 +376,7 @@ func deriveWAFAgents(agents []domain.FleetAgentRow, cpVersion string, now time.T
 	}
 	sort.SliceStable(waf, func(i, j int) bool { return newerSeen(waf[i].LastSeen, waf[j].LastSeen) })
 	anyUnknown := false
-	var oldest *[3]int
+	var oldest *[4]int
 	for _, a := range waf {
 		out.Count++
 		online := domain.AgentOnlineAt(a.LastSeen, now)
@@ -403,37 +405,30 @@ func deriveWAFAgents(agents []domain.FleetAgentRow, cpVersion string, now time.T
 	return out
 }
 
-var versionRe = regexp.MustCompile(`^v?(\d+)\.(\d+)\.(\d+)`)
+var versionRe = regexp.MustCompile(`^v?(\d+)\.(\d+)\.(\d+)(-rc\.?(\d*))?`)
 
-// parseVersion reads major.minor.patch of "v1.7.3", "1.10.0", "v1.7.3-rc1"
-// (suffix ignored); ok is false for "dev", "" and anything else.
-func parseVersion(s string) ([3]int, bool) {
+// parseVersion reads "v1.7.3", "1.10.0" or "v1.7.3-rc.1"; ok is false for "dev", "" and anything else. The
+// fourth number is that of a release candidate, so it is older than its release. Other suffixes are ignored.
+func parseVersion(s string) ([4]int, bool) {
 	m := versionRe.FindStringSubmatch(s)
 	if m == nil {
-		return [3]int{}, false
+		return [4]int{}, false
 	}
-	var v [3]int
-	for i := 0; i < 3; i++ {
-		n, err := strconv.Atoi(m[i+1])
+	v := [4]int{3: math.MaxInt}
+	for i, part := range []string{m[1], m[2], m[3]} {
+		n, err := strconv.Atoi(part)
 		if err != nil {
-			return [3]int{}, false
+			return [4]int{}, false
 		}
 		v[i] = n
+	}
+	if m[4] != "" {
+		v[3], _ = strconv.Atoi(m[5]) // "-rc" without a number is candidate 0
 	}
 	return v, true
 }
 
-func compareVersion(a, b [3]int) int {
-	for i := 0; i < 3; i++ {
-		if a[i] != b[i] {
-			if a[i] < b[i] {
-				return -1
-			}
-			return 1
-		}
-	}
-	return 0
-}
+func compareVersion(a, b [4]int) int { return slices.Compare(a[:], b[:]) }
 
 // isOutdated: the agent's version is lower than the control plane's; nil when
 // either is unparseable.
