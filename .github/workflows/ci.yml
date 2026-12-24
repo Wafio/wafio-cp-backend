@@ -24,6 +24,8 @@ jobs:
       # A throwaway database: it exists for this job only and is reachable from the runner alone.
       db:
         image: timescale/timescaledb:2.17.2-pg17
+        # Gone with the job, so it does not wait for the disk.
+        command: -c fsync=off -c synchronous_commit=off -c full_page_writes=off
         env:
           POSTGRES_DB: wafio_test
           POSTGRES_USER: wafio_test

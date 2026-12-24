@@ -44,7 +44,7 @@ func newRevokeFixture(t *testing.T) *revokeFixture {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 
-	srv := agentserver.NewServer(f.repo, nil, agentserver.NewDecisionBroker())
+	srv := agentserver.NewServer(f.repo, agentserver.NewProjectBundleLoaderWithGoodBot(f.repo, nil), agentserver.NewDecisionBroker())
 	t.Cleanup(srv.StopDecisionWriter)
 	cfg := &config.Config{}
 	cfg.JWT.Secret = secret
@@ -102,7 +102,7 @@ func (f *revokeFixture) provision(t *testing.T, as, project string) provisioned 
 }
 
 // open dials the agent gRPC server with cred and sends Hello for agentName.
-// It returns the stream after the Welcome, or the error that ended it.
+// It returns the stream once the server has registered it, or the error that ended it.
 func (f *revokeFixture) open(t *testing.T, cred provisioned, agentName string) (agentv1.AgentControl_StreamClient, error) {
 	t.Helper()
 	conn, err := grpc.NewClient(f.addr, grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{
@@ -136,6 +136,13 @@ func (f *revokeFixture) open(t *testing.T, cred provisioned, agentName string) (
 	}
 	if msg.GetWelcome() == nil {
 		t.Fatalf("first server message is not Welcome: %v", msg)
+	}
+	// The Welcome goes out before the stream is registered; the first bundle goes out after.
+	if msg, err = stream.Recv(); err != nil {
+		return nil, err
+	}
+	if msg.GetBundle() == nil {
+		t.Fatalf("second server message is not the bundle: %v", msg)
 	}
 	return stream, nil
 }
@@ -186,7 +193,7 @@ func TestDBRevokeClosesOpenStream(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open stream: %v", err)
 	}
-	if n := f.connections(t, f.project, 1); n != 1 {
+	if n := len(f.srv.Connections(f.project)); n != 1 {
 		t.Fatalf("connections = %d, want 1", n)
 	}
 
@@ -242,7 +249,7 @@ func TestRevokeOtherProjectCredential404(t *testing.T) {
 	if _, err := f.repo.AgentGRPC.LookupAgentCredentialByFingerprint(context.Background(), fingerprintOf(t, victim.cert)); err != nil {
 		t.Fatalf("victim credential was deleted: %v", err)
 	}
-	if n := f.connections(t, f.project, 1); n != 1 {
+	if n := len(f.srv.Connections(f.project)); n != 1 {
 		t.Fatalf("victim stream closed by a cross-project revoke (connections=%d)", n)
 	}
 	// The stream still carries traffic.
@@ -261,7 +268,7 @@ func TestRevokeOtherProjectCredential404(t *testing.T) {
 	if r.status != fiber.StatusForbidden {
 		t.Fatalf("viewer revoke: %d %s, want 403", r.status, r.raw)
 	}
-	if n := f.connections(t, f.project, 1); n != 1 {
+	if n := len(f.srv.Connections(f.project)); n != 1 {
 		t.Fatalf("victim stream closed (connections=%d)", n)
 	}
 }
@@ -274,18 +281,4 @@ func fingerprintOf(t *testing.T, cert tls.Certificate) string {
 	}
 	sum := sha256.Sum256(leaf.Raw)
 	return hex.EncodeToString(sum[:])
-}
-
-// connections waits briefly for project to have want open agent streams
-// (a stream registers just after its Welcome) and returns the final count.
-func (f *revokeFixture) connections(t *testing.T, project string, want int) int {
-	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		n := len(f.srv.Connections(project))
-		if n == want || time.Now().After(deadline) {
-			return n
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
 }

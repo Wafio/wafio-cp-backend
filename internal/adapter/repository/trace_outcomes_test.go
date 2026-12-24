@@ -10,8 +10,7 @@ import (
 func TestTraceOutcomesSurviveColdQueriesExactly(t *testing.T) {
 	_, pool, project := incidentTestSetup(t)
 	defer pool.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+	ctx := t.Context()
 	var user string
 	if err := pool.QueryRow(ctx, `SELECT user_id FROM projects WHERE id=$1`, project).Scan(&user); err != nil {
 		t.Fatal(err)
@@ -71,8 +70,7 @@ func TestTraceOutcomesSurviveColdQueriesExactly(t *testing.T) {
 func TestStableTraceIdentitySeparatesSameMicrosecondOutcomes(t *testing.T) {
 	_, pool, project := incidentTestSetup(t)
 	defer pool.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+	ctx := t.Context()
 	var user string
 	if err := pool.QueryRow(ctx, `SELECT user_id FROM projects WHERE id=$1`, project).Scan(&user); err != nil {
 		t.Fatal(err)
