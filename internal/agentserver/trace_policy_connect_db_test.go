@@ -242,7 +242,7 @@ func TestDBTracePoliciesSentOnEveryConnect(t *testing.T) {
 	create("f")
 	env.s.PushTracePoliciesViaGRPC(agentID, project)
 	waitHolds(t, newer, "e:alert f:alert")
-	// Also when the rows cannot be read for longer than one push retries.
+	// Also when the rows cannot be read many times in a row.
 	unreadable.Store(20)
 	closeNewer()
 	waitHolds(t, agent, "e:alert f:alert")
@@ -259,7 +259,7 @@ func TestDBTracePoliciesSentOnEveryConnect(t *testing.T) {
 	unreadable.Store(1 << 20)
 	reads.Store(0)
 	cancel = agent.connect(t, client)
-	waitUntil(t, "a second round of reads", func() bool { return reads.Load() > int32(1+tracePushRetries) })
+	waitUntil(t, "reads tried again", func() bool { return reads.Load() > 8 })
 	offline(cancel)
 	time.Sleep(200 * time.Millisecond)
 	before := reads.Load()

@@ -125,6 +125,7 @@ const (
 
 	// Runtime security (trace) policies + config
 	AuditTraceConfigUpdated = "trace.config_updated"
+	AuditTraceKillBlocking  = "trace.kill_blocking_updated"
 	AuditTracePolicyCreated = "trace.policy_created"
 	AuditTracePolicyUpdated = "trace.policy_updated"
 	AuditTracePolicyDeleted = "trace.policy_deleted"

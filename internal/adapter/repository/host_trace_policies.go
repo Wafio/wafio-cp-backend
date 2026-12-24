@@ -194,6 +194,26 @@ func (r *EBPFRepo) ListTracePoliciesByAgent(ctx context.Context, agentID string)
 	return out, rows.Err()
 }
 
+// KillBlocking is whether the Kill policies of a host also block in the kernel, as chosen in the
+// dashboard: nil while nobody chose.
+func (r *EBPFRepo) KillBlocking(ctx context.Context, agentID string) (on *bool, err error) {
+	err = r.pool.QueryRow(ctx, `SELECT kill_blocking FROM agents WHERE deleted_at IS NULL AND id = $1`, agentID).Scan(&on)
+	return on, err
+}
+
+// SetKillBlocking stores the choice and returns the one it replaced. pgx.ErrNoRows when the
+// project has no such agent.
+func (r *EBPFRepo) SetKillBlocking(ctx context.Context, projectID, agentID string, on bool) (old *bool, err error) {
+	// The row lock makes a second writer read what the first one stored.
+	err = r.pool.QueryRow(ctx, `
+		UPDATE agents a SET kill_blocking = $3
+		  FROM (SELECT id, kill_blocking FROM agents
+		         WHERE deleted_at IS NULL AND id = $1 AND project_id = $2 FOR UPDATE) before
+		 WHERE a.id = before.id
+		RETURNING before.kill_blocking`, agentID, projectID, on).Scan(&old)
+	return old, err
+}
+
 // traceArgs are a TracePolicyRow's column values as stored (JSON lists,
 // signed uid, "" comm mode stored as substring), shared by the writes.
 type traceArgs struct {

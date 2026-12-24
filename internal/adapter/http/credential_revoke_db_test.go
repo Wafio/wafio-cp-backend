@@ -103,7 +103,7 @@ func (f *revokeFixture) provision(t *testing.T, as, project string) provisioned 
 
 // open dials the agent gRPC server with cred and sends Hello for agentName.
 // It returns the stream once the server has registered it, or the error that ended it.
-func (f *revokeFixture) open(t *testing.T, cred provisioned, agentName string) (agentv1.AgentControl_StreamClient, error) {
+func (f *revokeFixture) open(t *testing.T, cred provisioned, agentName string, features ...string) (agentv1.AgentControl_StreamClient, error) {
 	t.Helper()
 	conn, err := grpc.NewClient(f.addr, grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{
 		Certificates: []tls.Certificate{cred.cert},
@@ -121,7 +121,7 @@ func (f *revokeFixture) open(t *testing.T, cred provisioned, agentName string) (
 	if err != nil {
 		return nil, err
 	}
-	if err := stream.Send(&agentv1.AgentMessage{Kind: &agentv1.AgentMessage_Hello{Hello: &agentv1.Hello{AgentName: agentName}}}); err != nil {
+	if err := stream.Send(&agentv1.AgentMessage{Kind: &agentv1.AgentMessage_Hello{Hello: &agentv1.Hello{AgentName: agentName, Features: features}}}); err != nil {
 		// grpc-go: Send returns io.EOF once the server has ended the stream
 		// (a revoked certificate can be refused before the hello is sent);
 		// the stream's status comes from Recv.

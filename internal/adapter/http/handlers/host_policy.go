@@ -109,7 +109,7 @@ func (h *HostPolicyHandler) resolveTargetAgent(c fiber.Ctx, write bool) (string,
 	}
 	if agentID := c.Query("agent_id"); agentID != "" {
 		agent, err := h.Repo.EBPF.GetAgentByID(c.Context(), agentID)
-		if err != nil || agent == nil || agent.ProjectID != projectID {
+		if err != nil || agent == nil || agent.ProjectID != projectID || write && agent.Kind == "waf" {
 			return "", errAgentNotFound
 		}
 		return agentID, nil
