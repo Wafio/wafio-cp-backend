@@ -28,18 +28,21 @@ var migrateCmd = &cobra.Command{
 var migrateUpCmd = &cobra.Command{
 	Use:   "up",
 	Short: "Apply all migrations",
+	Args:  cobra.NoArgs,
 	RunE:  runMigrateUp,
 }
 
 var migrateDownCmd = &cobra.Command{
 	Use:   "down",
 	Short: "Rollback one migration",
+	Args:  cobra.NoArgs,
 	RunE:  runMigrateDown,
 }
 
 var migrateFreshCmd = &cobra.Command{
 	Use:   "fresh",
 	Short: "Rollback all migrations then apply all (fresh database)",
+	Args:  cobra.NoArgs,
 	RunE:  runMigrateFresh,
 }
 
