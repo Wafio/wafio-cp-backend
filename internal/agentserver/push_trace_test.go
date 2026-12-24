@@ -88,15 +88,69 @@ func TestTracePushBoundedPerProject(t *testing.T) {
 	}
 }
 
-// A push that could not read the rows is tried again, a bounded number of times.
-func TestTracePushRetriesAFailedRead(t *testing.T) {
-	for failures, want := range map[int]int{2: 3, 100: 1 + tracePushRetries} {
-		s := &Server{tracePushRetryDelay: time.Millisecond}
-		calls := 0
-		s.tracePush.pushFn = func(string, string) bool { calls++; return calls > failures }
-		s.PushTracePoliciesViaGRPC("a1", "p1")
-		if calls != want {
-			t.Errorf("%d failed reads: %d pushes, want %d", failures, calls, want)
+// connectedHost registers a host agent's stream: a push that failed is tried again only while one
+// is there.
+func connectedHost(s *Server) *streamHandle {
+	s.streams = map[string]*streamHandle{}
+	h := &streamHandle{agentKind: "host", projectID: "p1", ebpfAgentID: "a1"}
+	s.registerStream(h)
+	return h
+}
+
+// A push that could not read the rows is tried again for as long as the agent is connected.
+func TestTracePushRetriesWhileTheAgentIsConnected(t *testing.T) {
+	s := &Server{tracePushRetryDelay: time.Microsecond}
+	connectedHost(s)
+	calls := 0
+	s.tracePush.pushFn = func(string, string) bool { calls++; return calls > 100 }
+	s.PushTracePoliciesViaGRPC("a1", "p1")
+	if calls != 101 {
+		t.Errorf("%d pushes, want 101: 100 failed reads and the one that loads", calls)
+	}
+}
+
+// A newer push and the end of the agent's stream both end the pause before a retry.
+func TestTracePushPauseEndsEarly(t *testing.T) {
+	for name, tc := range map[string]struct {
+		act   func(*Server, *streamHandle)
+		calls int32
+	}{
+		// The failed push, the retry, and the one more the newer request asks for.
+		"newer push":   {func(s *Server, _ *streamHandle) { s.PushTracePoliciesViaGRPC("a1", "p1") }, 3},
+		"stream ended": {func(s *Server, h *streamHandle) { s.unregisterStream(h) }, 1},
+	} {
+		s := &Server{tracePushRetryDelay: time.Hour}
+		h := connectedHost(s)
+		var calls atomic.Int32
+		s.tracePush.pushFn = func(string, string) bool { return calls.Add(1) > 1 }
+		done := make(chan struct{})
+		go func() { s.PushTracePoliciesViaGRPC("a1", "p1"); close(done) }()
+		waitUntil(t, "a failed push", func() bool { return calls.Load() == 1 })
+		tc.act(s, h)
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("%s: the pause went on", name)
+		}
+		if got := calls.Load(); got != tc.calls {
+			t.Errorf("%s: %d pushes, want %d", name, got, tc.calls)
+		}
+	}
+}
+
+// The pause doubles up to a minute, and agents that failed together do not wait alike.
+func TestTracePushRetryPause(t *testing.T) {
+	for failed, full := range map[int]time.Duration{1: 2 * time.Second, 2: 4 * time.Second, 5: 32 * time.Second, 6: time.Minute, 1000: time.Minute} {
+		seen := map[time.Duration]bool{}
+		for range 100 {
+			got := tracePushRetryPause(2*time.Second, failed)
+			if got < full/2 || got > full {
+				t.Fatalf("after %d failures: %s, want between %s and %s", failed, got, full/2, full)
+			}
+			seen[got] = true
+		}
+		if len(seen) == 1 {
+			t.Errorf("after %d failures: every agent waits the same", failed)
 		}
 	}
 }

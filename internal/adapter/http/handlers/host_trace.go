@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
+	"github.com/jackc/pgx/v5"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 	"github.com/wafio/wafio-cp-backend/internal/agentserver"
 	"github.com/wafio/wafio-cp-backend/shared/hostpolicy"
@@ -41,10 +43,14 @@ func (h *HostPolicyHandler) GetTraceStatus(c fiber.Ctx) error {
 	}
 
 	// Every answer, with or without a status from the agent, carries what the control plane knows
-	// about full coverage.
+	// about full coverage and Kill blocking.
 	answer := func(status map[string]json.RawMessage) error {
 		if agentErr == nil && agent != nil {
+			if agent.LastSeen != nil {
+				setStatusField(status, "agent_last_seen", agent.LastSeen)
+			}
 			h.addEnforcementCoverage(c.Context(), agent.ProjectID, agentID, status)
+			h.addKillBlocking(c.Context(), agent.ProjectID, agentID, status)
 		}
 		return c.JSON(status)
 	}
@@ -55,9 +61,6 @@ func (h *HostPolicyHandler) GetTraceStatus(c fiber.Ctx) error {
 		if agentErr == nil && agent != nil {
 			resp["agent_id"] = agent.ID
 			resp["agent_name"] = agent.Name
-			if agent.LastSeen != nil {
-				resp["agent_last_seen"] = agent.LastSeen
-			}
 		}
 		return answer(statusFields(resp))
 	}
@@ -75,9 +78,6 @@ func (h *HostPolicyHandler) GetTraceStatus(c fiber.Ctx) error {
 			}); ok && agent != nil {
 				setStatusField(traceMap, "bundle_status", reader.HostBundleStatus(agentID, agent.ProjectID))
 				setStatusField(traceMap, "ingestion", h.Repo.EBPF.IngestionStatus(agentID))
-			}
-			if agentErr == nil && agent != nil && agent.LastSeen != nil {
-				setStatusField(traceMap, "agent_last_seen", agent.LastSeen)
 			}
 			return answer(traceMap)
 		}
@@ -104,6 +104,67 @@ func (h *HostPolicyHandler) addEnforcementCoverage(ctx context.Context, projectI
 	}
 	setStatusField(status, "enforcement_coverage_supported", supported)
 	addCoverageWarnings(status, notes...)
+}
+
+// addKillBlocking sets kill_blocking, null while nobody chose, and why it cannot be turned on.
+// status is the trace section of a status answer.
+func (h *HostPolicyHandler) addKillBlocking(ctx context.Context, projectID, agentID string, status map[string]json.RawMessage) {
+	on, err := h.Repo.EBPF.KillBlocking(ctx, agentID)
+	if err != nil {
+		return // no answer is not "nobody chose"
+	}
+	setStatusField(status, "kill_blocking", on)
+	setStatusField(status, "kill_blocking_unavailable", h.killBlockingUnavailable(projectID, agentID, status))
+}
+
+// killBlockingUnavailable is why Kill blocking cannot be turned on for a host, "" when it can:
+// the first reason that holds. status is the trace section of the host's latest status, nil or
+// without "running" when tracing is stopped.
+func (h *HostPolicyHandler) killBlockingUnavailable(projectID, agentID string, status map[string]json.RawMessage) string {
+	supported, connected := h.hostFeature(projectID, agentID, hostpolicy.KillBlockingFeature)
+	var running, hostOff bool
+	var lsmState string
+	_ = json.Unmarshal(status["running"], &running)
+	_ = json.Unmarshal(status["lsm_state"], &lsmState)
+	_ = json.Unmarshal(status["lsm_host_off"], &hostOff)
+	switch {
+	case !connected:
+		return "not_connected"
+	case !supported:
+		return "agent_too_old"
+	case !running:
+		return "tracing_stopped"
+	case lsmState == "kernel_unsupported", lsmState == "kernel_lacks_bpf":
+		return lsmState
+	case hostOff:
+		return "host_off"
+	}
+	return ""
+}
+
+// killBlockingRefusals is the sentence for each reason, as the dashboard shows it.
+var killBlockingRefusals = map[string]string{
+	"not_connected":      "Not connected.",
+	"agent_too_old":      "This host's agent is too old to be switched from here.",
+	"tracing_stopped":    "Not available while runtime tracing is stopped.",
+	"kernel_unsupported": "Not available: this server's kernel has no BPF-LSM.",
+	"kernel_lacks_bpf":   "Not available yet: this server did not start with BPF-LSM.",
+	"host_off":           "Turned off on the server: it cannot be turned on from here.",
+}
+
+// killBlockingRefusal is why Kill blocking cannot be turned on now, with the sentence the dashboard
+// shows for it; both "" when it can.
+func (h *HostPolicyHandler) killBlockingRefusal(ctx context.Context, projectID, agentID string) (reason, message string, err error) {
+	payload, _, err := h.Repo.EBPF.LatestStatus(ctx, agentID)
+	if err != nil {
+		return "", "", err
+	}
+	var latest struct {
+		Trace map[string]json.RawMessage `json:"trace"`
+	}
+	_ = json.Unmarshal(payload, &latest) // a status that does not parse reports no tracing
+	reason = h.killBlockingUnavailable(projectID, agentID, latest.Trace)
+	return reason, killBlockingRefusals[reason], nil
 }
 
 // GetTraceEvents returns recent trace events. ?limit= defaults to 500 and is
@@ -234,6 +295,56 @@ func (h *HostPolicyHandler) GetTraceConfig(c fiber.Ctx) error {
 		"min_severity": "info",
 		"event_types":  []string{},
 	})
+}
+
+// PutKillBlocking stores whether the Kill policies and kill chains of a host also block in the
+// kernel, and sends the choice with the trace policies. "Off" is always stored, also for a host
+// that is away. "On" needs the owner role and a host that can do it.
+//
+//	PUT /api/projects/:id/host/trace/kill-blocking?agent_id=<uuid>
+func (h *HostPolicyHandler) PutKillBlocking(c fiber.Ctx) error {
+	agentID, projectID, err := h.resolveAgentAndProject(c)
+	if err != nil {
+		return err
+	}
+	var body struct {
+		KillBlocking *bool `json:"kill_blocking"`
+	}
+	if err := json.Unmarshal(c.Body(), &body); err != nil || body.KillBlocking == nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "kill_blocking must be true or false", "code": "BAD_REQUEST"})
+	}
+	on := *body.KillBlocking
+	if on {
+		if !isProjectOwner(c) {
+			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "Only a project owner can turn this on. A member can turn it off.", "code": "FORBIDDEN"})
+		}
+		reason, message, err := h.killBlockingRefusal(c.Context(), projectID, agentID)
+		if err != nil {
+			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
+		}
+		if reason != "" {
+			return c.Status(fiber.StatusConflict).JSON(fiber.Map{"error": message, "code": "KILL_BLOCKING_UNAVAILABLE", "reason": reason})
+		}
+	}
+	old, err := h.Repo.EBPF.SetKillBlocking(c.Context(), projectID, agentID, on)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errAgentNotFound // deleted since it was resolved
+	}
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
+	}
+	// Pushed also when nothing changed: saving again is how an operator retries.
+	h.pushPoliciesAfterChange(agentID, projectID)
+	if old == nil || *old != on {
+		userID, _ := c.Locals("user_id").(string)
+		_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
+			ProjectID: projectID, ActorUserID: userID,
+			Action: repository.AuditTraceKillBlocking, TargetType: "agent", TargetID: agentID,
+			IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
+			MetadataJSON: map[string]any{"old": old, "new": on},
+		})
+	}
+	return c.JSON(fiber.Map{"kill_blocking": on})
 }
 
 // PutTraceConfig updates the trace config in the desired state and pushes to agent.

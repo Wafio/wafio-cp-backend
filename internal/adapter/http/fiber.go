@@ -445,6 +445,8 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	hostAPI.Get("/trace/status", rateReadByUser, hostH.GetTraceStatus)
 	hostAPI.Get("/trace/config", rateReadByUser, hostH.GetTraceConfig)
 	hostAPI.Put("/trace/config", RequireProjectAccess(repo, "member"), rateWriteByUser, hostH.PutTraceConfig)
+	// Turning it on needs the owner role, which only the handler can tell from turning it off.
+	hostAPI.Put("/trace/kill-blocking", RequireProjectAccess(repo, "member"), rateWriteByUser, hostH.PutKillBlocking)
 	hostAPI.Get("/trace/events", rateReadByUser, hostH.GetTraceEvents)
 	hostAPI.Get("/trace/events/:category", rateReadByUser, hostH.GetTraceEventsByCategory)
 	hostAPI.Get("/trace/stats", rateReadByUser, hostH.GetTraceStats)

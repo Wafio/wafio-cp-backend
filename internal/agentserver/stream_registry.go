@@ -86,6 +86,9 @@ func (s *Server) pushTarget(h *streamHandle) bool {
 func (s *Server) unregisterStream(h *streamHandle) {
 	// An ack can no longer come from this stream, so its installs need not wait out their timeout.
 	s.dropCertInstallsOf(h)
+	if h.ebpfAgentID != "" {
+		defer s.wakeTracePush(h.ebpfAgentID) // runs after the unlock: the push finds h gone
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if h.older != nil {

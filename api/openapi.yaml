@@ -6435,7 +6435,7 @@ paths:
     get:
       operationId: HostPolicyHandler_GetTraceStatus
       summary: Trace engine status of a host agent
-      description: Returns the trace section of the host agent's latest status snapshot with the control plane's liveness and ingestion data added. Asks a connected agent for a fresh status as a side effect (at most once per 30 seconds per agent). Answers {running:false, agent_online, never_reported:true} when the agent has never reported. Every answer carries enforcement_coverage_supported (null while the agent is not connected) and coverage_warnings ([] when there are none).
+      description: Returns the trace section of the host agent's latest status snapshot with the control plane's liveness and ingestion data added. Asks a connected agent for a fresh status as a side effect (at most once per 30 seconds per agent). Answers {running:false, agent_online, never_reported:true} when the agent has never reported. Every answer carries enforcement_coverage_supported (null while the agent is not connected), coverage_warnings ([] when there are none), kill_blocking (null while nobody chose) and kill_blocking_unavailable.
       tags:
         - Runtime security
       x-rate-limiter: rateReadByUser
@@ -6629,6 +6629,82 @@ paths:
                 $ref: '#/components/schemas/Error'
         '403':
           description: 'The caller holds the project role viewer; the route needs member. Code: FORBIDDEN.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/projects/{id}/host/trace/kill-blocking:
+    put:
+      operationId: HostPolicyHandler_PutKillBlocking
+      summary: Turn Kill blocking of a host on or off
+      description: 'Stores whether Kill policies and kill chains of a host also block in the kernel (BPF-LSM), and sends the choice to the agent with its trace policies. false is stored for any host, also one that is away. true needs the project role owner and a host that can do it now, see kill_blocking_unavailable in GET /host/trace/status. Writes an audit entry (trace.kill_blocking_updated) with the old and the new value when the value changed. The same value again is sent to the agent again.'
+      tags:
+        - Runtime security
+      x-rate-limiter: rateWriteByUser
+      x-required-project-role: member
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - $ref: '#/components/parameters/RuntimeAgentId'
+        - $ref: '#/components/parameters/RuntimeHostId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/KillBlocking'
+            example:
+              kill_blocking: true
+      responses:
+        '200':
+          description: The stored choice.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KillBlocking'
+              example:
+                kill_blocking: true
+        '400':
+          description: 'kill_blocking is missing or not a boolean, or the project has several host agents and none was named. Codes: BAD_REQUEST, HOST_TARGET_REQUIRED.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: 'Missing, invalid or revoked token. Codes: UNAUTHORIZED, TOKEN_REVOKED.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: 'The caller holds the project role viewer (no code), or a member sent true, which needs owner (code FORBIDDEN).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: 'Project not found or another tenant''s project (PROJECT_NOT_FOUND), the named agent_id or host_id is not a host agent of this project (AGENT_NOT_FOUND), or the project has no host agent (NO_AGENTS).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: 'Only for true: the host cannot turn Kill blocking on now. Nothing is stored. Code: KILL_BLOCKING_UNAVAILABLE. reason says why and error is the sentence for it.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: "Not available yet: this server did not start with BPF-LSM."
+                code: KILL_BLOCKING_UNAVAILABLE
+                reason: kernel_lacks_bpf
+        '429':
+          description: 'Rate limit exceeded. Codes: RATE_LIMITED, RATE_LIMIT_EXCEEDED.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: 'Internal error. Code: INTERNAL_ERROR.'
           content:
             application/json:
               schema:
@@ -22856,6 +22932,16 @@ components:
           type: string
           maxLength: 64
           description: The rejected request field (VALIDATION_FAILED, SMTP_SETTINGS_MANAGED).
+        reason:
+          type: string
+          enum:
+            - not_connected
+            - agent_too_old
+            - tracing_stopped
+            - kernel_unsupported
+            - kernel_lacks_bpf
+            - host_off
+          description: Why Kill blocking cannot be turned on (KILL_BLOCKING_UNAVAILABLE).
         stage:
           type: string
           enum:
@@ -27824,7 +27910,7 @@ components:
         severity_window_range: 1h
     HostStreamStatus:
       type: object
-      description: 'Status frame: the agent''s last status payload, an object with ebpf and trace sections, each carrying agent_online. Before any status is stored it is just {agent_online}. Other keys of the stored payload pass through.'
+      description: 'Status frame: the agent''s last status payload, an object with ebpf and trace sections, each carrying agent_online and agent_last_seen. A section the payload lacks, because the agent runs without that part, is sent with running false. Before any status is stored it is just {agent_online}. Other keys of the stored payload pass through.'
       properties:
         ebpf:
           type: object
@@ -27832,7 +27918,7 @@ components:
           additionalProperties: true
         trace:
           type: object
-          description: Runtime tracing status (agent-reported JSON) with agent_online added and, as in GET /host/trace/status, enforcement_coverage_supported and the coverage notes.
+          description: Runtime tracing status (agent-reported JSON) with agent_online added and, as in GET /host/trace/status, enforcement_coverage_supported, the coverage notes, kill_blocking and kill_blocking_unavailable.
           additionalProperties: true
         agent_online:
           type: boolean
@@ -32044,11 +32130,47 @@ components:
             - 7
         on_conflict: skip
         dry_run: true
+    KillBlocking:
+      type: object
+      additionalProperties: false
+      required:
+        - kill_blocking
+      properties:
+        kill_blocking:
+          type: boolean
+          description: Whether Kill policies and kill chains also block in the kernel (BPF-LSM).
     TraceStatus:
       type: object
       additionalProperties: true
-      description: Latest trace status reported by the host agent (the trace section of its status snapshot) plus control-plane fields. The agent defines the content, so unknown keys are allowed; the keys below are the ones the dashboard reads. Fields added by newer agents are absent on older ones. When the agent never reported, the object is {running:false, agent_online, never_reported:true} with enforcement_coverage_supported and coverage_warnings.
+      description: Latest trace status reported by the host agent (the trace section of its status snapshot) plus control-plane fields. The agent defines the content, so unknown keys are allowed; the keys below are the ones the dashboard reads. Fields added by newer agents are absent on older ones. When the agent never reported, the object is {running:false, agent_online, never_reported:true} with enforcement_coverage_supported, coverage_warnings, kill_blocking and kill_blocking_unavailable.
       properties:
+        kill_blocking:
+          type:
+            - boolean
+            - 'null'
+          description: Whether Kill policies and kill chains also block in the kernel, as chosen in the dashboard; null while nobody chose, and the setting of the host holds. Added by the control plane.
+        kill_blocking_unavailable:
+          type: string
+          enum:
+            - ''
+            - not_connected
+            - agent_too_old
+            - tracing_stopped
+            - kernel_unsupported
+            - kernel_lacks_bpf
+            - host_off
+          description: Why Kill blocking cannot be turned on now, the first that holds in this order; empty when it can. Added by the control plane.
+        lsm_state:
+          type: string
+          description: 'What the kernel part does on the host: active, unverified, off, kernel_lacks_bpf, kernel_unsupported (no BPF-LSM in this kernel), missing_object, failed, or empty while tracing is stopped. Absent on older agents.'
+        lsm_host_off:
+          type: boolean
+          description: The host forbids Kill blocking (WAFIO_LSM_DENY=0). Left out when false.
+        lsm_candidate_ids:
+          type: array
+          items:
+            type: integer
+          description: IDs of the enabled Kill policies the kernel tables can hold, also while blocking is off. Left out when empty.
         enforcement_coverage_supported:
           type:
             - boolean

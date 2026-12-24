@@ -635,22 +635,32 @@ func (h *HostStreamHandler) buildStatus(agentID string) (any, bool) {
 	// Inject agent_online into both inner objects so the frontend's
 	// `status = d.ebpf` and `status = d.trace` pick it up automatically.
 	var m map[string]json.RawMessage
-	if err := json.Unmarshal(payload, &m); err != nil {
+	if err := json.Unmarshal(payload, &m); err != nil || m == nil {
 		return nil, false
 	}
 	for _, key := range []string{"ebpf", "trace"} {
 		var inner map[string]json.RawMessage
-		if json.Unmarshal(m[key], &inner) != nil || inner == nil {
+		absent := json.Unmarshal(m[key], &inner) != nil || inner == nil
+		// The dashboard merges frames and keeps what one leaves out, so a part the agent no longer
+		// reports is sent as the GET answers it. A status with neither part is an old flat one.
+		if absent && key == "ebpf" && m["trace"] == nil {
 			continue
 		}
+		if absent {
+			inner = statusFields(fiber.Map{"running": false})
+		}
 		setStatusField(inner, "agent_online", agentOnline)
-		// The dashboard merges frames: this clears the never_reported of an earlier read.
-		setStatusField(inner, "never_reported", false)
+		// This also clears the never_reported of an earlier read.
+		setStatusField(inner, "never_reported", absent && key == "ebpf")
+		if agentErr == nil && agent != nil && agent.LastSeen != nil {
+			setStatusField(inner, "agent_last_seen", agent.LastSeen)
+		}
 		if h.Policy != nil && agentErr == nil && agent != nil {
 			if key == "ebpf" {
 				h.Policy.addCoverageNotes(ctx, agent.ProjectID, agentID, inner)
 			} else {
 				h.Policy.addEnforcementCoverage(ctx, agent.ProjectID, agentID, inner)
+				h.Policy.addKillBlocking(ctx, agent.ProjectID, agentID, inner)
 			}
 		}
 		if updated, err := json.Marshal(inner); err == nil {
