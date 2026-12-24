@@ -96,7 +96,8 @@ step "govulncheck" go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 database_integration() {
   local rc=0
   # Longer than the default 10 minutes: the repository tests alone take 4 to 6 of them, and up to half
-  # of that is waiting for the database to sync to disk, so a busy disk goes past 10.
+  # of that is waiting for the database to sync to disk, so a busy disk goes past 10. A
+  # throwaway database started with -c fsync=off -c synchronous_commit=off -c full_page_writes=off does not wait.
   go test -count=1 -race -p 1 -timeout 30m ./internal/adapter/... ./internal/domain/... || rc=1
   go test -count=1 -race -p 1 -run '^TestDB' ./internal/agentserver/... || rc=1
   go test -count=1 -race -p 1 -run '^TestDB' ./internal/application/... || rc=1
