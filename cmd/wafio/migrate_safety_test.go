@@ -3,6 +3,8 @@ package main
 import (
 	"errors"
 	"testing"
+
+	"github.com/spf13/cobra"
 )
 
 type stepRecorder struct {
@@ -28,5 +30,14 @@ func TestRollbackUsesOnlyRequestedSteps(t *testing.T) {
 	want := errors.New("migration failed")
 	if err := rollbackSteps(&stepRecorder{err: want}, 1); !errors.Is(err, want) {
 		t.Fatalf("rollback error lost: %v", err)
+	}
+}
+
+// A version written without --to would be ignored, and `down` would roll back one migration.
+func TestMigrateCommandsTakeNoArguments(t *testing.T) {
+	for _, cmd := range []*cobra.Command{migrateUpCmd, migrateDownCmd, migrateFreshCmd} {
+		if err := cmd.ValidateArgs([]string{"129"}); err == nil {
+			t.Errorf("migrate %s takes an argument and ignores it", cmd.Name())
+		}
 	}
 }

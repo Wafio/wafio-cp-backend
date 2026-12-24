@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/golang-migrate/migrate/v4"
@@ -17,6 +18,7 @@ import (
 
 var migrationsDir string
 var migrateDownSteps int
+var migrateDownTo string
 
 var migrateCmd = &cobra.Command{
 	Use:   "migrate",
@@ -26,18 +28,21 @@ var migrateCmd = &cobra.Command{
 var migrateUpCmd = &cobra.Command{
 	Use:   "up",
 	Short: "Apply all migrations",
+	Args:  cobra.NoArgs,
 	RunE:  runMigrateUp,
 }
 
 var migrateDownCmd = &cobra.Command{
 	Use:   "down",
 	Short: "Rollback one migration",
+	Args:  cobra.NoArgs,
 	RunE:  runMigrateDown,
 }
 
 var migrateFreshCmd = &cobra.Command{
 	Use:   "fresh",
 	Short: "Rollback all migrations then apply all (fresh database)",
+	Args:  cobra.NoArgs,
 	RunE:  runMigrateFresh,
 }
 
@@ -46,6 +51,8 @@ func init() {
 	migrateCmd.AddCommand(migrateUpCmd)
 	migrateCmd.AddCommand(migrateDownCmd)
 	migrateDownCmd.Flags().IntVar(&migrateDownSteps, "steps", 1, "number of migrations to roll back (default: one)")
+	migrateDownCmd.Flags().StringVar(&migrateDownTo, "to", "", "roll back until the schema is at this version; does nothing when it is there already")
+	migrateDownCmd.MarkFlagsMutuallyExclusive("steps", "to")
 	migrateCmd.AddCommand(migrateFreshCmd)
 }
 
@@ -152,8 +159,16 @@ func runMigrateUp(*cobra.Command, []string) error {
 	return nil
 }
 
-func runMigrateDown(*cobra.Command, []string) error {
-	if migrateDownSteps < 1 {
+func runMigrateDown(cmd *cobra.Command, _ []string) error {
+	byVersion := cmd.Flags().Changed("to")
+	var target uint64
+	if byVersion {
+		var err error
+		// Base 10 by hand: file names carry leading zeros, which a numeric flag reads as octal.
+		if target, err = strconv.ParseUint(migrateDownTo, 10, 32); err != nil {
+			return fmt.Errorf("--to takes the number of a migration, got %q", migrateDownTo)
+		}
+	} else if migrateDownSteps < 1 {
 		return errors.New("steps must be at least 1")
 	}
 	cfg, err := config.Load()
@@ -172,6 +187,13 @@ func runMigrateDown(*cobra.Command, []string) error {
 		return wrapMigrateErr(err, projectRoot, sourceURL)
 	}
 	defer func() { _, _ = m.Close() }() // shutdown path; nothing left to report
+	if byVersion {
+		if err := rollbackTo(m, uint(target)); err != nil && err != migrate.ErrNoChange {
+			return err
+		}
+		log.Printf("migrate down: the schema is at version %d", target)
+		return nil
+	}
 	if err := rollbackSteps(m, migrateDownSteps); err != nil && err != migrate.ErrNoChange {
 		return err
 	}
@@ -184,6 +206,23 @@ func rollbackSteps(m interface{ Steps(int) error }, steps int) error {
 		return errors.New("steps must be at least 1")
 	}
 	return m.Steps(-steps)
+}
+
+// rollbackTo runs down migrations until the schema is at target and never migrates up, so that running it again does no
+// harm. golang-migrate refuses a target or a current version that has no file.
+func rollbackTo(m *migrate.Migrate, target uint) error {
+	current, dirty, err := m.Version()
+	switch {
+	case errors.Is(err, migrate.ErrNilVersion):
+		return fmt.Errorf("the database has no migrations, so it is below version %d", target)
+	case err != nil:
+		return err
+	case dirty:
+		return migrate.ErrDirty{Version: int(current)}
+	case current < target:
+		return fmt.Errorf("the database is at version %d, below %d: --to only rolls back", current, target)
+	}
+	return m.Migrate(target)
 }
 
 func runMigrateFresh(*cobra.Command, []string) error {
