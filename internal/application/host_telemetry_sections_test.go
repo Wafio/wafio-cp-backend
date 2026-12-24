@@ -282,4 +282,24 @@ func TestIngestSkipsSectionsAlreadyStored(t *testing.T) {
 	}
 }
 
+// An agent that runs neither part sends its host info alone, which still replaces the status.
+func TestIngestStoresAFirewallLeftOutAsStopped(t *testing.T) {
+	for name, tc := range map[string]struct{ batch, status string }{
+		"neither part": {`{"host_info":{"hostname":"web1"}}`, `{"ebpf":{"running":false}}`},
+		"tracing only": {`{"host_info":{"hostname":"web1"},"trace_status":{"running":true}}`,
+			`{"ebpf":{"running":false},"trace":{"running":true}}`},
+		"firewall only":     {`{"host_info":{"hostname":"web1"},"ebpf_status":{"running":true}}`, `{"ebpf":{"running":true}}`},
+		"events, no status": {`{"metrics":{"pps":1}}`, ``},
+	} {
+		store := newSectionStore()
+		svc, _, _ := newSectionIngest(store)
+		if err := svc.IngestJSON(context.Background(), "p1", "a1", "h1", []byte(tc.batch)); err != nil {
+			t.Fatal(name, err)
+		}
+		if string(store.status) != tc.status {
+			t.Errorf("%s: stored %q, want %q", name, store.status, tc.status)
+		}
+	}
+}
+
 func containsCall(calls []string, want string) bool { return slices.Contains(calls, want) }

@@ -11,6 +11,7 @@ import (
 	"github.com/gofiber/fiber/v3"
 
 	"github.com/wafio/wafio-cp-backend/internal/apicontract"
+	"github.com/wafio/wafio-cp-backend/internal/application"
 )
 
 // The status frame of the live stream carries the Kill blocking fields of GET /host/trace/status.
@@ -114,6 +115,58 @@ func TestDBKillBlockingSavedAgainIsPushedAgain(t *testing.T) {
 			}
 		case <-time.After(5 * time.Second):
 			t.Fatalf("%s: nothing pushed", save)
+		}
+	}
+}
+
+// switchableAgent is a connected agent that takes the Kill blocking switch.
+type switchableAgent struct{ plainPusher }
+
+func (switchableAgent) HostAgentFeature(string, string, string) (bool, bool) { return true, true }
+
+// An agent restarted with neither part sends its host info alone. The GETs and the frame then say
+// that both are stopped, not what was reported before, nor that the host never reported.
+func TestDBStatusOfAHostThatRunsNeitherPartAnyMore(t *testing.T) {
+	h, project, _, agentID := olderAgentFixture(t)
+	h.GRPCSrv = switchableAgent{}
+	ctx := context.Background()
+	// A project is read with its description, which the fixture leaves NULL.
+	if _, err := h.Repo.DB.Exec(ctx, `UPDATE projects SET description = '' WHERE id = $1`, project); err != nil {
+		t.Fatal(err)
+	}
+	batch := &application.HostTelemetryPayload{HostInfo: &application.AgentHostInfo{Hostname: "web1"}}
+	if err := NewHostTelemetryIngest(h.Repo).IngestDecoded(ctx, project, agentID, "", batch); err != nil {
+		t.Fatal(err)
+	}
+	app := fiber.New()
+	app.Get("/api/projects/:id/host/status", h.GetStatus)
+	app.Get("/api/projects/:id/host/trace/status", h.GetTraceStatus)
+	get := func(path string) (status map[string]any) {
+		t.Helper()
+		resp, err := apicontract.FiberTest(t, app, httptest.NewRequest("GET", "/api/projects/"+project+path+"?agent_id="+agentID, nil), -1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if err := json.NewDecoder(resp.Body).Decode(&status); err != nil || resp.StatusCode != fiber.StatusOK {
+			t.Fatal(path, resp.StatusCode, err)
+		}
+		return status
+	}
+	out, ok := (&HostStreamHandler{Repo: h.Repo, Policy: h}).buildStatus(agentID)
+	raw, err := json.Marshal(out)
+	var frame map[string]map[string]any
+	if !ok || err != nil || json.Unmarshal(raw, &frame) != nil {
+		t.Fatal(ok, err, string(raw))
+	}
+	for name, firewall := range map[string]map[string]any{"GET": get("/host/status"), "frame": frame["ebpf"]} {
+		if firewall["running"] != false || firewall["never_reported"] == true {
+			t.Errorf("%s of the firewall: %v", name, firewall)
+		}
+	}
+	for name, trace := range map[string]map[string]any{"GET": get("/host/trace/status"), "frame": frame["trace"]} {
+		if trace["running"] != false || trace["kill_blocking_unavailable"] != "tracing_stopped" {
+			t.Errorf("%s of the trace: %v", name, trace)
 		}
 	}
 }

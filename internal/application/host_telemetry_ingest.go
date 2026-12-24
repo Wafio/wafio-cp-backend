@@ -405,12 +405,18 @@ func boundDownReason(status json.RawMessage) json.RawMessage {
 }
 
 func (s *HostTelemetryIngest) storeStatus(ctx context.Context, projectID, agentID string, p *HostTelemetryPayload) error {
-	if len(p.EBPFStatus) == 0 && len(p.TraceStatus) == 0 {
+	ebpf := p.EBPFStatus
+	// An agent sends the status of what runs together with its host info. A firewall left out of
+	// such a batch is stored as stopped, so that it replaces the status of before.
+	if len(ebpf) == 0 && p.HostInfo != nil {
+		ebpf = json.RawMessage(`{"running":false}`)
+	}
+	if len(ebpf) == 0 && len(p.TraceStatus) == 0 {
 		return nil
 	}
 	combined := make(map[string]json.RawMessage)
-	if len(p.EBPFStatus) > 0 {
-		combined["ebpf"] = withTelemetryDelivery(boundDownReason(p.EBPFStatus), p.TelemetryDelivery, p.TelemetrySendFailures)
+	if len(ebpf) > 0 {
+		combined["ebpf"] = withTelemetryDelivery(boundDownReason(ebpf), p.TelemetryDelivery, p.TelemetrySendFailures)
 	}
 	if len(p.TraceStatus) > 0 {
 		combined["trace"] = withTelemetryDelivery(p.TraceStatus, p.TelemetryDelivery, p.TelemetrySendFailures)
