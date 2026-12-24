@@ -27910,7 +27910,7 @@ components:
         severity_window_range: 1h
     HostStreamStatus:
       type: object
-      description: 'Status frame: the agent''s last status payload, an object with ebpf and trace sections, each carrying agent_online. Before any status is stored it is just {agent_online}. Other keys of the stored payload pass through.'
+      description: 'Status frame: the agent''s last status payload, an object with ebpf and trace sections, each carrying agent_online and agent_last_seen. A section the payload lacks, because the agent runs without that part, is sent with running false. Before any status is stored it is just {agent_online}. Other keys of the stored payload pass through.'
       properties:
         ebpf:
           type: object

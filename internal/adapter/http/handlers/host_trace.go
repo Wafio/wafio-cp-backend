@@ -46,6 +46,9 @@ func (h *HostPolicyHandler) GetTraceStatus(c fiber.Ctx) error {
 	// about full coverage and Kill blocking.
 	answer := func(status map[string]json.RawMessage) error {
 		if agentErr == nil && agent != nil {
+			if agent.LastSeen != nil {
+				setStatusField(status, "agent_last_seen", agent.LastSeen)
+			}
 			h.addEnforcementCoverage(c.Context(), agent.ProjectID, agentID, status)
 			h.addKillBlocking(c.Context(), agent.ProjectID, agentID, status)
 		}
@@ -58,9 +61,6 @@ func (h *HostPolicyHandler) GetTraceStatus(c fiber.Ctx) error {
 		if agentErr == nil && agent != nil {
 			resp["agent_id"] = agent.ID
 			resp["agent_name"] = agent.Name
-			if agent.LastSeen != nil {
-				resp["agent_last_seen"] = agent.LastSeen
-			}
 		}
 		return answer(statusFields(resp))
 	}
@@ -78,9 +78,6 @@ func (h *HostPolicyHandler) GetTraceStatus(c fiber.Ctx) error {
 			}); ok && agent != nil {
 				setStatusField(traceMap, "bundle_status", reader.HostBundleStatus(agentID, agent.ProjectID))
 				setStatusField(traceMap, "ingestion", h.Repo.EBPF.IngestionStatus(agentID))
-			}
-			if agentErr == nil && agent != nil && agent.LastSeen != nil {
-				setStatusField(traceMap, "agent_last_seen", agent.LastSeen)
 			}
 			return answer(traceMap)
 		}
@@ -147,6 +144,7 @@ func (h *HostPolicyHandler) killBlockingUnavailable(projectID, agentID string, s
 
 // killBlockingRefusals is the sentence for each reason, as the dashboard shows it.
 var killBlockingRefusals = map[string]string{
+	"not_connected":      "Not connected.",
 	"agent_too_old":      "This host's agent is too old to be switched from here.",
 	"tracing_stopped":    "Not available while runtime tracing is stopped.",
 	"kernel_unsupported": "Not available: this server's kernel has no BPF-LSM.",
@@ -166,45 +164,7 @@ func (h *HostPolicyHandler) killBlockingRefusal(ctx context.Context, projectID, 
 	}
 	_ = json.Unmarshal(payload, &latest) // a status that does not parse reports no tracing
 	reason = h.killBlockingUnavailable(projectID, agentID, latest.Trace)
-	if reason != "not_connected" {
-		return reason, killBlockingRefusals[reason], nil
-	}
-	agent, err := h.Repo.EBPF.GetAgentByID(ctx, agentID)
-	if err != nil {
-		return "", "", err
-	}
-	if len(payload) == 0 || agent.LastSeen == nil {
-		return reason, "Not connected. The agent has not reported yet.", nil
-	}
-	chosen, err := h.Repo.EBPF.KillBlocking(ctx, agentID)
-	if err != nil {
-		return "", "", err
-	}
-	var lsmState string
-	_ = json.Unmarshal(latest.Trace["lsm_state"], &lsmState)
-	state := "off"
-	// Chosen, or what the host said last while nobody chose.
-	if chosen != nil && *chosen || chosen == nil && slices.Contains([]string{"active", "unverified", "failed", "missing_object"}, lsmState) {
-		state = "on"
-	}
-	return reason, "Not connected. Last known state: " + state + ", seen " + ago(*agent.LastSeen) + ".", nil
-}
-
-// ago words the time since t: "5 minutes ago".
-func ago(t time.Time) string {
-	n, unit := int(time.Since(t).Minutes()), "minute"
-	switch {
-	case n < 1:
-		return "less than a minute ago"
-	case n >= 48*60:
-		n, unit = n/(24*60), "day"
-	case n >= 60:
-		n, unit = n/60, "hour"
-	}
-	if n != 1 {
-		unit += "s"
-	}
-	return strconv.Itoa(n) + " " + unit + " ago"
+	return reason, killBlockingRefusals[reason], nil
 }
 
 // GetTraceEvents returns recent trace events. ?limit= defaults to 500 and is

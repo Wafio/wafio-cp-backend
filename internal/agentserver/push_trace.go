@@ -2,6 +2,7 @@ package agentserver
 
 import (
 	"cmp"
+	"math/rand/v2"
 	"sync"
 	"time"
 )
@@ -10,9 +11,10 @@ import (
 // load rows and send at the same time.
 const defaultTracePushPerProject = 4
 
-// A push whose rows could not be read is tried again, this many times this far
-// apart: nothing else sends the change to an agent that stays connected.
-const tracePushRetries, defaultTracePushRetryDelay = 5, 2 * time.Second
+// A push that could not read what to send is tried again for as long as the agent is connected:
+// nothing else sends the change to an agent that stays. The pause doubles from the default up to
+// the maximum.
+const defaultTracePushRetryDelay, maxTracePushRetryDelay = 2 * time.Second, time.Minute
 
 // tracePushScheduler serialises and coalesces trace-policy pushes per agent
 // and bounds them per project. There is no process-wide lock: one project's
@@ -26,7 +28,31 @@ type tracePushScheduler struct {
 }
 
 type tracePushAgent struct {
-	pending bool // another push was requested while this one ran
+	pending bool          // another push was requested while this one ran
+	wake    chan struct{} // ends the pause before a retry
+}
+
+func (a *tracePushAgent) wakeUp() {
+	select {
+	case a.wake <- struct{}{}:
+	default:
+	}
+}
+
+// wakeTracePush has a push of the agent that pauses before a retry look again now.
+func (s *Server) wakeTracePush(agentID string) {
+	s.tracePush.mu.Lock()
+	defer s.tracePush.mu.Unlock()
+	if a := s.tracePush.agents[agentID]; a != nil {
+		a.wakeUp()
+	}
+}
+
+// tracePushRetryPause is the pause after that many failures in a row. Its second half is random,
+// so that agents that failed together do not all read again together.
+func tracePushRetryPause(first time.Duration, failed int) time.Duration {
+	pause := min(first<<min(failed-1, 5), maxTracePushRetryDelay)
+	return pause/2 + rand.N(pause/2+1)
 }
 
 type tracePushProject struct {
@@ -63,10 +89,11 @@ func (s *Server) scheduleTracePush(agentID, projectID string) {
 	}
 	if a, ok := t.agents[agentID]; ok {
 		a.pending = true
+		a.wakeUp()
 		t.mu.Unlock()
 		return
 	}
-	a := &tracePushAgent{}
+	a := &tracePushAgent{wake: make(chan struct{}, 1)}
 	t.agents[agentID] = a
 	p := t.projects[projectID]
 	if p == nil {
@@ -84,10 +111,16 @@ func (s *Server) scheduleTracePush(agentID, projectID string) {
 		p.slots <- struct{}{}
 		loaded := push(agentID, projectID)
 		<-p.slots
-		if !loaded && failed < tracePushRetries {
+		if !loaded {
 			failed++
-			time.Sleep(cmp.Or(s.tracePushRetryDelay, defaultTracePushRetryDelay))
-			continue
+			select {
+			case <-a.wake: // a newer push, or a stream of the agent ended
+			case <-time.After(tracePushRetryPause(cmp.Or(s.tracePushRetryDelay, defaultTracePushRetryDelay), failed)):
+			}
+			// An agent that left is sent the set when it connects again.
+			if len(s.hostStreams(agentID, projectID)) > 0 {
+				continue
+			}
 		}
 		failed = 0
 		t.mu.Lock()

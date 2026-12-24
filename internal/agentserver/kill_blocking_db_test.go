@@ -59,7 +59,7 @@ func TestDBTraceBundleKillBlocking(t *testing.T) {
 	}
 
 	// A choice that cannot be read sends nothing: a bundle without the key would say nobody chose.
-	// false has the push tried again (tracePushRetries).
+	// false has the push tried again.
 	s.Repo = brokenAgentReads(t, repo)
 	if s.pushTracePoliciesOnce(id, project) {
 		t.Error("an unreadable choice counts as loaded")

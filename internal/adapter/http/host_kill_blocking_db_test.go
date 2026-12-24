@@ -77,18 +77,16 @@ func TestDBKillBlocking(t *testing.T) {
 	for _, bad := range []any{"yes", nil, 1} {
 		wantStatus(t, fmt.Sprintf("value %v", bad), put("owner", bad), fiber.StatusBadRequest, "BAD_REQUEST")
 	}
+	wafID := f.registerAgent(t, "owner", "kill-blocking-waf", "waf")
+	waf := call(t, f.app, http.MethodPut, base+"kill-blocking?agent_id="+wafID, f.tokens["owner"], map[string]any{"kill_blocking": false})
+	wantStatus(t, "a WAF agent", waf, fiber.StatusNotFound, "AGENT_NOT_FOUND")
 	stored("null")
 
-	refused("not_connected", "Not connected. The agent has not reported yet.")
+	refused("not_connected", "Not connected.")
 	status(false, "not_connected")
 	wantStatus(t, "off again", put("memberA", false), fiber.StatusOK, "")
 	report(`{"trace":{"running":true,"lsm_state":"active"}}`)
-	refused("not_connected", "Not connected. Last known state: off, seen less than a minute ago.")
-	exec(`UPDATE agents SET kill_blocking = NULL WHERE id = $1`, agentID)
-	if r := put("owner", true); r.body["error"] != "Not connected. Last known state: on, seen less than a minute ago." {
-		t.Fatalf("seen blocking while nobody chose: %s", r.raw)
-	}
-	exec(`UPDATE agents SET kill_blocking = false WHERE id = $1`, agentID)
+	refused("not_connected", "Not connected.") // the same after a report: the answer words no state
 
 	// "Off" does not wait for a firewall policy the SSH check refuses to be saved.
 	exec(`UPDATE agents SET host_info = '{"ssh_ports":[22]}', desired_state = '{"port_policy_config":{"enabled":true,
