@@ -295,3 +295,54 @@ func TestDBHostFirewallControlPlaneEgress(t *testing.T) {
 		t.Fatalf("explicit any_process lost: %s", r.raw)
 	}
 }
+
+// Under agents_only a rule for the control-plane port is reported in place of the missing rule, on
+// single-host writes and in a dry run over many hosts, unless the agent ignores the choice.
+func TestDBHostControlPlaneRuleWarnings(t *testing.T) {
+	f := newDBFixture(t)
+	hostID, agentID := f.fleetHost(t, "fw-cp-rule")
+	set := func(hostInfo any) {
+		t.Helper()
+		if _, err := f.repo.DB.Exec(context.Background(), `UPDATE agents SET host_info = $2::jsonb,
+			desired_state = '{"config":{"global":{"enabled":true,"enable_conntrack":true}}}' WHERE id = $1`, agentID, hostInfo); err != nil {
+			t.Fatal(err)
+		}
+	}
+	host := "/api/projects/" + f.project + "/host/"
+	send := func(method, path string, body any) string {
+		t.Helper()
+		r := call(t, f.app, method, path, f.tokens["memberA"], body)
+		wantStatus(t, path, r, fiber.StatusOK, "")
+		var got string
+		for _, code := range []string{"EGRESS_CONTROL_PLANE_RULE_MISSING", "EGRESS_CONTROL_PLANE_RULE_OPEN"} {
+			if strings.Contains(r.raw, code) {
+				got += strings.TrimPrefix(code, "EGRESS_CONTROL_PLANE_RULE_")
+			}
+		}
+		return got
+	}
+	config := map[string]any{"enabled": true, "default_ingress": "allow", "default_egress": "deny", "control_plane_egress": "agents_only"}
+	rule := map[string]any{"port": 9090, "proto": "tcp", "direction": "egress", "action": "allow"}
+	for _, tc := range []struct {
+		name          string
+		hostInfo      any
+		without, with string
+	}{
+		{"never reported", nil, "", "OPEN"},
+		{"older agent", `{"ssh_ports":[22]}`, "MISSING", ""},
+		{"current agent", `{"ssh_ports":[22],"firewall_features":["control_plane_egress"]}`, "", "OPEN"},
+	} {
+		set(tc.hostInfo)
+		if got := send(http.MethodPut, host+"port-policies/config?agent_id="+agentID, config); got != tc.without {
+			t.Errorf("%s, no rule: %q", tc.name, got)
+		}
+		if got := send(http.MethodPost, "/api/projects/"+f.project+"/hosts/apply/firewall", map[string]any{
+			"targets": map[string]any{"host_ids": []string{hostID}}, "op": "port_policies.add",
+			"policies": []map[string]any{rule}, "dry_run": true}); got != tc.with {
+			t.Errorf("%s, dry run of the rule: %q", tc.name, got)
+		}
+		if got := send(http.MethodPost, host+"port-policies?agent_id="+agentID, rule); got != tc.with {
+			t.Errorf("%s, rule added: %q", tc.name, got)
+		}
+	}
+}

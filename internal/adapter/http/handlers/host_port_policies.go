@@ -38,6 +38,7 @@ func (h *HostPolicyHandler) ListPortPolicies(c fiber.Ctx) error {
 		"count":                          len(s.PortPolicies),
 		"other_protocols_supported":      slices.Contains(features, hostpolicy.PortPolicyFeatureOtherProtocols),
 		"control_plane_egress_supported": slices.Contains(features, hostpolicy.PortPolicyFeatureControlPlaneEgress),
+		"control_plane_port":             cmp.Or(h.ControlPlanePort, hostpolicy.DefaultControlPlanePort),
 	})
 }
 

@@ -201,6 +201,8 @@ func (h *HostPolicyHandler) validateStateFor(s *ebpfDesiredState, sshPorts []uin
 		// before its own check; judge the state the way it will.
 		AllowlistPortsUnsupported: hostpolicy.HasScopedAllowlistEntry(s.Allowlist) &&
 			!slices.Contains(features, hostpolicy.AllowlistFeaturePorts),
+		// Nothing is known of a host that never reported.
+		ControlPlaneEgressUnsupported: features != nil && !slices.Contains(features, hostpolicy.PortPolicyFeatureControlPlaneEgress),
 	})
 	if err == nil {
 		warnings = append(warnings, leftOutNotes(s, features)...)
