@@ -137,10 +137,13 @@ func FirewallErrorCode(err error) (string, bool) {
 // Warning codes: accepted configurations that still deserve a second look.
 const (
 	WarnEgressControlPlaneRuleMissing = "EGRESS_CONTROL_PLANE_RULE_MISSING"
-	WarnEgressDNSRuleMissing          = "EGRESS_DNS_RULE_MISSING"
-	WarnEgressWildcardBlock           = "EGRESS_WILDCARD_BLOCK"
-	WarnOtherProtocolsTunnel          = "OTHER_PROTOCOLS_TUNNEL"
-	WarnOtherProtocolsPing            = "OTHER_PROTOCOLS_PING"
+	// WarnEgressControlPlaneRuleOpen: a port rule opens the control-plane port to
+	// every process although the policy says agents_only.
+	WarnEgressControlPlaneRuleOpen = "EGRESS_CONTROL_PLANE_RULE_OPEN"
+	WarnEgressDNSRuleMissing       = "EGRESS_DNS_RULE_MISSING"
+	WarnEgressWildcardBlock        = "EGRESS_WILDCARD_BLOCK"
+	WarnOtherProtocolsTunnel       = "OTHER_PROTOCOLS_TUNNEL"
+	WarnOtherProtocolsPing         = "OTHER_PROTOCOLS_PING"
 	// WarnOtherProtocolsUnsupported is added by the control plane, which
 	// knows what the agent reported.
 	WarnOtherProtocolsUnsupported = "OTHER_PROTOCOLS_UNSUPPORTED"
@@ -191,6 +194,9 @@ type FirewallSafetyInput struct {
 	// "allowlist_ports", so its agent drops port-scoped entries before its
 	// own check; they are no escape hatch here either.
 	AllowlistPortsUnsupported bool
+	// ControlPlaneEgressUnsupported (control plane): the host reported its
+	// features without "control_plane_egress", so its agent ignores agents_only.
+	ControlPlaneEgressUnsupported bool
 	// Now bounds entry expiry; zero means time.Now().
 	Now time.Time
 }
@@ -221,6 +227,13 @@ func (in FirewallSafetyInput) ingressDeny() bool {
 func (in FirewallSafetyInput) egressDeny() bool {
 	p := in.PortPolicyConfig
 	return p != nil && p.Enabled && p.DefaultEgress == "deny"
+}
+
+// agentsOnly: only the agents may use the pass to the control plane, on an
+// agent that applies the choice.
+func (in FirewallSafetyInput) agentsOnly() bool {
+	p := in.PortPolicyConfig
+	return p != nil && p.ControlPlaneEgress == ControlPlaneEgressAgentsOnly && !in.ControlPlaneEgressUnsupported
 }
 
 // ValidatePortPolicyRule rejects rule fields the dataplane cannot represent
@@ -444,7 +457,16 @@ func ValidateFirewallSafety(in FirewallSafetyInput) ([]FirewallWarning, error) {
 		if cpPort == 0 {
 			cpPort = DefaultControlPlanePort
 		}
-		if !alwaysAllowed(rules, cpPort, ProtoTCP, dirEgress) {
+		switch {
+		case in.agentsOnly():
+			// The agents have their pass; a rule for the port would hand it to every process.
+			if everAllowed(rules, cpPort, ProtoTCP, dirEgress) {
+				warnings = append(warnings, FirewallWarning{
+					Code:    WarnEgressControlPlaneRuleOpen,
+					Message: "This rule lets every program reach the control plane, so 'WAFio agents only' has no effect.",
+				})
+			}
+		case !alwaysAllowed(rules, cpPort, ProtoTCP, dirEgress):
 			warnings = append(warnings, FirewallWarning{
 				Code: WarnEgressControlPlaneRuleMissing,
 				Message: fmt.Sprintf("Egress Deny All has no permanent egress ALLOW rule for the control-plane port %d/tcp. "+
@@ -591,7 +613,7 @@ func effectivePortRules(rules []PortPolicyAPI, now time.Time) map[portRuleKey]Po
 // then hands over; an expiring rule with nothing permanent behind it leaves
 // the port to the default policy once it lapses.
 func alwaysAllowed(rules map[portRuleKey]PortPolicyAPI, port uint16, proto, dir uint8) bool {
-	for _, k := range []portRuleKey{{port, proto, dir}, {port, proto, dirBoth}, {port, ProtoAny, dir}, {port, ProtoAny, dirBoth}} {
+	for _, k := range lookupOrder(port, proto, dir) {
 		r, ok := rules[k]
 		if !ok {
 			continue
@@ -605,6 +627,29 @@ func alwaysAllowed(rules map[portRuleKey]PortPolicyAPI, port uint16, proto, dir 
 		return r.Action == "allow"
 	}
 	return false
+}
+
+// everAllowed: a rule passes the port (allow or log), now or once the expiring
+// drops ahead of it lapse.
+func everAllowed(rules map[portRuleKey]PortPolicyAPI, port uint16, proto, dir uint8) bool {
+	for _, k := range lookupOrder(port, proto, dir) {
+		r, ok := rules[k]
+		if !ok {
+			continue
+		}
+		if r.Action != "drop" {
+			return true
+		}
+		if !portRuleExpires(r) {
+			return false
+		}
+	}
+	return false
+}
+
+// lookupOrder is the order in which the dataplane tries the slots of a port.
+func lookupOrder(port uint16, proto, dir uint8) []portRuleKey {
+	return []portRuleKey{{port, proto, dir}, {port, proto, dirBoth}, {port, ProtoAny, dir}, {port, ProtoAny, dirBoth}}
 }
 
 func liveBlockIPs(entries []BlocklistEntry, now time.Time) []string {
