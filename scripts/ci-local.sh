@@ -95,7 +95,9 @@ step "govulncheck" go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 # Each run does not wait for the one before: a failure of one is no reason to hide the others.
 database_integration() {
   local rc=0
-  go test -count=1 -race -p 1 ./internal/adapter/... ./internal/domain/... || rc=1
+  # Longer than the default 10 minutes: the repository tests alone take 4 to 6 of them, and up to half
+  # of that is waiting for the database to sync to disk, so a busy disk goes past 10.
+  go test -count=1 -race -p 1 -timeout 30m ./internal/adapter/... ./internal/domain/... || rc=1
   go test -count=1 -race -p 1 -run '^TestDB' ./internal/agentserver/... || rc=1
   go test -count=1 -race -p 1 -run '^TestDB' ./internal/application/... || rc=1
   return $rc
