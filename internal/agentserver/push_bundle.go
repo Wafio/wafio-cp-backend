@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"log"
 	"slices"
+	"strconv"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 	"github.com/wafio/wafio-cp-backend/internal/engine"
 	agentv1 "github.com/wafio/wafio-cp-backend/shared/agentpb"
@@ -17,8 +19,9 @@ import (
 
 // PushTracePoliciesViaGRPC pushes all persisted trace policies for the given
 // agent to the connected host agent stream as a BundleUpdate whose bundle_json
-// contains {"trace_policies": [...]}. This is the gRPC replacement for the
-// old HTTP-callback resync mechanism (which broke after callback_url removal).
+// contains {"trace_policies": [...]} and, for an agent that takes it, the choice kill_blocking
+// once somebody chose. This is the gRPC replacement for the old HTTP-callback resync mechanism
+// (which broke after callback_url removal).
 //
 // Pushes are serialised per agent and coalesced (a request arriving while a
 // push for the agent is in progress causes one more push, which reads the
@@ -57,6 +60,12 @@ func (s *Server) pushTracePoliciesOnce(agentID, projectID string) (loaded bool) 
 		log.Printf("[agentserver] trace policy read failed agent=%s: %v", agentID, err)
 		return false
 	}
+	// A bundle without the key says nobody chose, so nothing is sent until the choice is read.
+	killBlocking, err := s.Repo.EBPF.KillBlocking(ctx, agentID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) { // no agent row: nothing was chosen
+		log.Printf("[agentserver] kill blocking read failed agent=%s: %v", agentID, err)
+		return false
+	}
 
 	bundleJSON, standardJSON, err := tracePolicyBundles(rows)
 	if err != nil {
@@ -71,18 +80,17 @@ func (s *Server) pushTracePoliciesOnce(agentID, projectID string) (loaded bool) 
 			CommandId: commandID, Generation: nextGeneration, BundleJson: body,
 		}}}
 	}
-	msg, standard := message(bundleJSON), (*agentv1.ServerMessage)(nil)
-	if standardJSON != nil {
-		standard = message(standardJSON)
-	}
-
 	handles := s.hostStreams(agentID, projectID)
 	pushed := s.fanOut(handles, "push-trace-policies", func(h *streamHandle) error {
-		m := msg
-		if standard != nil && !slices.Contains(h.features, hostpolicy.EnforcementCoverageFeature) {
-			m = standard
+		body := bundleJSON
+		if standardJSON != nil && !slices.Contains(h.features, hostpolicy.EnforcementCoverageFeature) {
+			body = standardJSON
 		}
-		if err := h.sendHostBundle("trace_policies", m); err != nil {
+		// An agent without the feature refuses a bundle that holds a key it does not know.
+		if killBlocking != nil && slices.Contains(h.features, hostpolicy.KillBlockingFeature) {
+			body = withKillBlocking(body, *killBlocking)
+		}
+		if err := h.sendHostBundle("trace_policies", message(body)); err != nil {
 			return err
 		}
 		log.Printf("[agentserver] pushed %d trace policies to agent=%s", len(rows), h.agentName)
@@ -92,6 +100,11 @@ func (s *Server) pushTracePoliciesOnce(agentID, projectID string) (loaded bool) 
 		log.Printf("[agentserver] no connected host agent found for agentID=%s to push policies", agentID)
 	}
 	return true
+}
+
+// withKillBlocking adds the choice to an encoded trace policy bundle, a JSON object with a member.
+func withKillBlocking(bundle []byte, on bool) []byte {
+	return append([]byte(`{"kill_blocking":`+strconv.FormatBool(on)+`,`), bundle[1:]...)
 }
 
 // HostAgentFeature reports whether a connected stream of the host agent listed feature in Hello;

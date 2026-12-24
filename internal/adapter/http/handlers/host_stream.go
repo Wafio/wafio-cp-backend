@@ -651,6 +651,7 @@ func (h *HostStreamHandler) buildStatus(agentID string) (any, bool) {
 				h.Policy.addCoverageNotes(ctx, agent.ProjectID, agentID, inner)
 			} else {
 				h.Policy.addEnforcementCoverage(ctx, agent.ProjectID, agentID, inner)
+				h.Policy.addKillBlocking(ctx, agent.ProjectID, agentID, inner)
 			}
 		}
 		if updated, err := json.Marshal(inner); err == nil {
