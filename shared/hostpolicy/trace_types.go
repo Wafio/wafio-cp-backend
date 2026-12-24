@@ -200,6 +200,10 @@ type TraceConfigAPI struct {
 // EnforcementCoverage; an older agent ignores the field and behaves as standard.
 const EnforcementCoverageFeature = "enforcement_coverage"
 
+// KillBlockingFeature is the Hello feature of a host agent that takes kill_blocking, the
+// choice whether Kill policies and kill chains also block in the kernel (BPF-LSM).
+const KillBlockingFeature = "kill_blocking"
+
 // Values of EnforcementPolicy.EnforcementCoverage.
 const (
 	EnforcementCoverageStandard = "standard"
