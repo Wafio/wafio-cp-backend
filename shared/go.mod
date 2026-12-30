@@ -6,7 +6,7 @@ toolchain go1.27.5
 
 require (
 	github.com/goccy/go-json v0.12.0
-	github.com/jackc/pgx/v5 v5.13.0
+	github.com/jackc/pgx/v5 v5.14.1
 	github.com/oschwald/geoip2-golang v1.13.0
 	github.com/oschwald/maxminddb-golang v1.13.1
 	google.golang.org/grpc v1.86.0
