@@ -84,7 +84,7 @@ func TestTOTPEnableDisableEnable(t *testing.T) {
 			t.Fatalf("round %d confirm while enabled: %v", round, err)
 		}
 		// Disabling works. It revokes the user's tokens.
-		version, err := r.DisableTOTP(ctx, uid)
+		version, err := r.DisableTOTP(ctx, uid, "")
 		if err != nil {
 			t.Fatalf("round %d disable: %v", round, err)
 		}

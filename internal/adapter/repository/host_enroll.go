@@ -58,7 +58,7 @@ const enrollAgentKindSQL = `CASE WHEN COALESCE(kind, 'waf') = 'waf' THEN 'waf' E
 //  2. the verified key must still be the current key, and the enrollment
 //     window must be open;
 //  3. the agent name must be used by nothing in the project but this
-//     identity (kind + name) on this host;
+//     identity (kind + name) on this host (claimAgentName);
 //  4. an identity enrolled since the window opened accepts only the same
 //     public key (ErrEnrollUsed otherwise); when that credential is not
 //     expired and its certificate still chains to the current agent CA
@@ -118,21 +118,10 @@ func (r *HostEnrollRepo) IssueHostCredential(ctx context.Context, in domain.Host
 		// not by an agent row of another host, of no host (adopting an
 		// unattached row would hand a host key another machine's agent and
 		// bundle), or of the other kind (agents are later looked up by name
-		// alone), nor by an enrolled credential of another host or kind.
-		var taken bool
-		if err := tx.QueryRow(ctx, `
-			SELECT EXISTS (SELECT 1 FROM agents
-			                WHERE project_id = $1 AND deleted_at IS NULL AND name = $2
-			                  AND NOT (host_id IS NOT NULL AND host_id = $3
-			                           AND `+enrollAgentKindSQL+` = $4))
-			    OR EXISTS (SELECT 1 FROM mtls_credentials
-			                WHERE project_id = $1 AND agent_name = $2 AND host_id IS NOT NULL
-			                  AND NOT (host_id = $3 AND agent_kind = $4))`,
-			in.ProjectID, in.AgentName, in.HostID, in.AgentKind).Scan(&taken); err != nil {
+		// alone), nor by an enrolled credential of another host or kind. The
+		// agents of a revoked host do not count.
+		if err := claimAgentName(ctx, tx, in.ProjectID, in.HostID, in.AgentKind, in.AgentName); err != nil {
 			return err
-		}
-		if taken {
-			return domain.ErrEnrollAgentNameTaken
 		}
 
 		// One enrollment per identity per window: a credential of this

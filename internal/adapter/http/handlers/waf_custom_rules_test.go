@@ -132,7 +132,7 @@ func TestValidateCustomRuleBodyV2(t *testing.T) {
 			Logic:      "and",
 			Conditions: []domain.CustomRuleCondition{{Field: "path", Operator: "starts_with", Value: "/docs/search"}},
 		},
-		Target: domain.CustomRuleTuningTarget{Components: []string{"form:q"}, Match: "exact"},
+		Target: domain.CustomRuleTuningTarget{Components: []string{"request"}, Match: "exact"},
 		Engine: "both",
 		Effect: domain.CustomRuleTuningEffect{
 			SkipSemantic: []string{"sql"},
@@ -220,7 +220,7 @@ func TestValidateCustomRuleBodyV2(t *testing.T) {
 			wantMsgIn: "invalid regex",
 			tuning: &domain.CustomRuleTuning{
 				Scope:  domain.CustomRuleTuningScope{Logic: "and", Conditions: []domain.CustomRuleCondition{{Field: "path", Operator: "matches", Value: "(bad"}}},
-				Target: domain.CustomRuleTuningTarget{Components: []string{"form:q"}, Match: "exact"},
+				Target: domain.CustomRuleTuningTarget{Components: []string{"request"}, Match: "exact"},
 				Engine: "both",
 				Effect: domain.CustomRuleTuningEffect{SkipSemantic: []string{"sql"}},
 			},
@@ -344,7 +344,7 @@ func TestValidateCustomRuleBodyTuning(t *testing.T) {
 				Logic:      "and",
 				Conditions: []domain.CustomRuleCondition{{Field: "path", Operator: "starts_with", Value: "/docs/search"}},
 			},
-			Target: domain.CustomRuleTuningTarget{Components: []string{"form:q"}, Match: "exact"},
+			Target: domain.CustomRuleTuningTarget{Components: []string{"request"}, Match: "exact"},
 			Engine: "both",
 			Effect: domain.CustomRuleTuningEffect{SkipSemantic: []string{"sql"}},
 		}

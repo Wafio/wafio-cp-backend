@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
@@ -32,6 +33,10 @@ type AgentManagerHandler struct {
 	AgentFetcher interface {
 		GetAgentComponentStatusPerAgent() []agentserver.AgentComponentReport
 	}
+	// Bundles measures the bundle of a WAF agent; nil when no agent can connect.
+	Bundles     BundleSizer
+	bundleSizes sync.Map   // agent ID to measuredBundle
+	measuring   sync.Mutex // held by the goroutine that builds bundles for the lists
 }
 
 // ListAgents returns every agent owned by the user, optionally filtered by
@@ -83,6 +88,7 @@ func (h *AgentManagerHandler) ListAgents(c fiber.Ctx) error {
 	}
 	page := parsePage(c, maxListLimit)
 	out := pageOf(rows, page)
+	h.markOverLimit(c.Context(), out)
 	return c.JSON(fiber.Map{
 		"agents": out,
 		"count":  len(out),
@@ -128,7 +134,9 @@ func (h *AgentManagerHandler) GetAgent(c fiber.Ctx) error {
 	}
 	for _, a := range rows {
 		if a.ID == agentInfo.ID {
-			return c.JSON(a)
+			one := []repository.AgentWithHostInfo{a}
+			h.markOverLimit(c.Context(), one)
+			return c.JSON(one[0])
 		}
 	}
 	return notFound()
@@ -223,7 +231,7 @@ func (h *AgentManagerHandler) RegisterAgent(c fiber.Ctx) error {
 
 	agent, err := h.Repo.EBPF.RegisterAgentKind(c.Context(), userID, projectID, req.Name, apiKey, kind)
 	if err != nil {
-		if isUniqueViolation(err) {
+		if isUniqueViolation(err) || errors.Is(err, domain.ErrEnrollAgentNameTaken) {
 			return c.Status(fiber.StatusConflict).JSON(fiber.Map{
 				"error": "An agent with this name already exists in this project.",
 				"code":  "CONFLICT",
@@ -432,7 +440,8 @@ func (h *AgentManagerHandler) GetAppConfig(c fiber.Ctx) error {
 			"source":          "project",
 		}, flags))
 	}
-	rules, flags := configForReader(c, []byte("{}"))
+	// Nothing stored: the agent runs its built-in document, which is this one.
+	rules, flags := configForReader(c, injectChallengeDefaults(engine.DefaultRulesJSON()))
 	return c.JSON(withFlags(fiber.Map{
 		"rules_json":      rules,
 		"sensitivity":     2,
@@ -558,8 +567,8 @@ func stampChallengeTemplateVersion(rulesJSON []byte) []byte {
 	return out
 }
 
-// when the app config doesn't define its own challenge settings.
-// This ensures the UI shows the project-level challenge state for per-app forms.
+// mergeProjectChallenge shows the project's challenge block for an app that has none of its own, when the agent
+// takes it over: while it is on.
 func mergeProjectChallenge(c fiber.Ctx, h *AgentManagerHandler, projectID string, appJSON []byte) []byte {
 	var appMap map[string]interface{}
 	if err := json.Unmarshal(appJSON, &appMap); err != nil {
@@ -580,7 +589,7 @@ func mergeProjectChallenge(c fiber.Ctx, h *AgentManagerHandler, projectID string
 	if err := json.Unmarshal(pc.RulesJSON, &projMap); err != nil {
 		return appJSON
 	}
-	if ch, ok := projMap["challenge"]; ok && ch != nil {
+	if ch := projMap["challenge"]; agentTakesChallenge(ch) {
 		appMap["challenge"] = ch
 		merged, merr := json.Marshal(appMap)
 		if merr != nil {
@@ -589,6 +598,12 @@ func mergeProjectChallenge(c fiber.Ctx, h *AgentManagerHandler, projectID string
 		return merged
 	}
 	return appJSON
+}
+
+// agentTakesChallenge reports whether an app without a challenge block gets this one of its project.
+func agentTakesChallenge(challenge any) bool {
+	block, _ := challenge.(map[string]any)
+	return block["enabled"] == true
 }
 
 // liveAppRules is liveRules for an application, as GetAppConfig shows it: its own rules_json with
@@ -657,7 +672,10 @@ func (h *AgentManagerHandler) PutAppConfig(c fiber.Ctx) error {
 	// rules_json was validated by rejectInvalidRulesJSON; the legacy keys of
 	// v1 documents are rewritten before they are stored.
 	normalized, _ := engine.NormalizeRulesJSON(body.RulesJSON)
-	rulesBytes := []byte(normalized)
+	rulesBytes, err := engine.KeepCountryChoice(normalized, live)
+	if err != nil {
+		return storedConfigUnreadable(c, err)
+	}
 
 	parsed, parseErr := engine.LoadRuleMapFromJSON(rulesBytes)
 	if parseErr != nil {
@@ -686,7 +704,9 @@ func (h *AgentManagerHandler) PutAppConfig(c fiber.Ctx) error {
 	}); auditErr != nil {
 		log.Printf("[AUDIT-ERR] PutAppConfig: %v", auditErr)
 	}
-	return c.JSON(fiber.Map{"ok": true, "config_revision": revision})
+	// As the next read answers: an application without a challenge block shows the project's.
+	own := engine.OwnPages(mergeProjectChallenge(c, h, projectID, rulesBytes))
+	return c.JSON(fiber.Map{"ok": true, "config_revision": revision, "own_pages": own})
 }
 
 // PutAgentProxyPort updates the inline-proxy listen port for a WAF agent.
@@ -708,7 +728,7 @@ func buildConfigMeta(parsed *engine.LoadResult, rulesBytes []byte, extra map[str
 	m["siem_enabled"] = parsed.SIEM != nil && parsed.SIEM.Enabled
 	m["block_policy_enabled"] = parsed.BlockPolicy != nil && parsed.BlockPolicy.Enabled
 	m["l7_flood_enabled"] = parsed.L7Flood != nil && parsed.L7Flood.Enabled
-	m["bot_protection_enabled"] = parsed.BotProtection != nil
+	m["bot_protection_enabled"] = parsed.BotProtection != nil && parsed.BotProtection.Enabled
 	m["path_exceptions"] = len(parsed.PathExceptions)
 	if parsed.Geo != nil {
 		m["geo_block_countries"] = len(parsed.Geo.BlockCountries)

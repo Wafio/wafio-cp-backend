@@ -1,6 +1,8 @@
 package config
 
 import (
+	"bytes"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -143,5 +145,54 @@ func TestLoadIgnoresKeysThatAreNoLongerRead(t *testing.T) {
 	}
 	if cfg.SMTP.Host != "file.smtp" || cfg.MTLS.CertValidityDays != 30 {
 		t.Fatalf("keys that are still read were lost: smtp.host=%q mtls.cert_validity_days=%d", cfg.SMTP.Host, cfg.MTLS.CertValidityDays)
+	}
+}
+
+// A pool of 1 to 6 connections is raised to 7 in memory, and so is 0 where the library's size for it
+// is below 7. An empty value stays 20, and min_conns does not end up above the result.
+func TestLoadRaisesASmallDatabasePool(t *testing.T) {
+	for _, c := range []struct {
+		name, max, min   string
+		cpus             int
+		wantMax, wantMin int
+		warning          string
+	}{
+		{"empty", "", "", 2, 20, 2, ""},
+		{"zero on 2 CPUs", "0", "9", 2, 7, 7, "is 0 (4 connections on this server), using 7"},
+		{"zero on 6 CPUs", "0", "", 6, 7, 2, "is 0 (6 connections on this server), using 7"},
+		{"zero on 7 CPUs", "0", "", 7, 0, 2, ""},
+		{"one", "1", "1", 16, 7, 1, "is 1, using 7"},
+		{"six", "6", "6", 16, 7, 6, "is 6, using 7"},
+		{"seven", "7", "2", 2, 7, 2, ""},
+		{"twenty", "20", "2", 2, 20, 2, ""},
+		{"min above the result", "3", "9", 16, 7, 7, "is 3, using 7"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := chdirTemp(t)
+			file := "database:\n  max_conns: " + c.max + "\n"
+			if c.min != "" {
+				file += "  min_conns: " + c.min + "\n"
+			}
+			if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(file), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			restore := cpus
+			cpus = func() int { return c.cpus }
+			var logged bytes.Buffer
+			log.SetOutput(&logged)
+			t.Cleanup(func() { cpus = restore; log.SetOutput(os.Stderr) })
+			cfg, err := Load()
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if cfg.Database.MaxConns != c.wantMax || cfg.Database.MinConns != c.wantMin {
+				t.Fatalf("max_conns %d and min_conns %d, want %d and %d",
+					cfg.Database.MaxConns, cfg.Database.MinConns, c.wantMax, c.wantMin)
+			}
+			warned := strings.Contains(logged.String(), "database.max_conns")
+			if warned != (c.warning != "") || !strings.Contains(logged.String(), c.warning) {
+				t.Fatalf("log %q, want the warning %q", logged.String(), c.warning)
+			}
+		})
 	}
 }

@@ -1,0 +1,550 @@
+agent connections	max_connections
+agent port	port
+application	fcgi_doc_root
+application	fcgi_index
+application	fcgi_keep_conn
+application	listen_host
+application	listen_port
+application	name
+application	proxy_config.block_details
+application	proxy_config.body_spool
+application	proxy_config.bot_block
+application	proxy_config.bot_exempt[].network
+application	proxy_config.bot_exempt[].until
+application	proxy_config.conn_wait_ms
+application	proxy_config.fingerprint_headers_any_peer
+application	proxy_config.host_header.mode
+application	proxy_config.host_header.value
+application	proxy_config.idle_conn_ms
+application	proxy_config.max_body_bytes
+application	proxy_config.max_conns
+application	proxy_config.path_upstreams[].fcgi_doc_root
+application	proxy_config.path_upstreams[].fcgi_index
+application	proxy_config.path_upstreams[].fcgi_keep_conn
+application	proxy_config.path_upstreams[].path
+application	proxy_config.path_upstreams[].strip_path
+application	proxy_config.path_upstreams[].upstream_url
+application	proxy_config.read_buf
+application	proxy_config.reject_invalid_path_encoding
+application	proxy_config.req_headers.add{}
+application	proxy_config.req_headers.remove[]
+application	proxy_config.resp_headers.add{}
+application	proxy_config.resp_headers.remove[]
+application	proxy_config.strip_path_prefix
+application	proxy_config.timeouts.connect_ms
+application	proxy_config.timeouts.read_ms
+application	proxy_config.timeouts.upstream_ms
+application	proxy_config.timeouts.write_ms
+application	proxy_config.trust_forwarded
+application	proxy_config.trusted_proxies[]
+application	proxy_config.verify_crawler_addresses
+application	proxy_config.write_buf
+application	upstream_url
+application agent	agent_id
+application agent	mode
+application on an agent	fcgi_doc_root
+application on an agent	fcgi_index
+application on an agent	fcgi_keep_conn
+application on an agent	listen_host
+application on an agent	listen_port
+application on an agent	mode
+application on an agent	name
+application on an agent	proxy_config.block_details
+application on an agent	proxy_config.body_spool
+application on an agent	proxy_config.bot_block
+application on an agent	proxy_config.bot_exempt[].network
+application on an agent	proxy_config.bot_exempt[].until
+application on an agent	proxy_config.conn_wait_ms
+application on an agent	proxy_config.fingerprint_headers_any_peer
+application on an agent	proxy_config.host_header.mode
+application on an agent	proxy_config.host_header.value
+application on an agent	proxy_config.idle_conn_ms
+application on an agent	proxy_config.max_body_bytes
+application on an agent	proxy_config.max_conns
+application on an agent	proxy_config.path_upstreams[].fcgi_doc_root
+application on an agent	proxy_config.path_upstreams[].fcgi_index
+application on an agent	proxy_config.path_upstreams[].fcgi_keep_conn
+application on an agent	proxy_config.path_upstreams[].path
+application on an agent	proxy_config.path_upstreams[].strip_path
+application on an agent	proxy_config.path_upstreams[].upstream_url
+application on an agent	proxy_config.read_buf
+application on an agent	proxy_config.reject_invalid_path_encoding
+application on an agent	proxy_config.req_headers.add{}
+application on an agent	proxy_config.req_headers.remove[]
+application on an agent	proxy_config.resp_headers.add{}
+application on an agent	proxy_config.resp_headers.remove[]
+application on an agent	proxy_config.strip_path_prefix
+application on an agent	proxy_config.timeouts.connect_ms
+application on an agent	proxy_config.timeouts.read_ms
+application on an agent	proxy_config.timeouts.upstream_ms
+application on an agent	proxy_config.timeouts.write_ms
+application on an agent	proxy_config.trust_forwarded
+application on an agent	proxy_config.trusted_proxies[]
+application on an agent	proxy_config.verify_crawler_addresses
+application on an agent	proxy_config.write_buf
+application on an agent	upstream
+bots card	add_search_engines
+bots card	block
+cache	default_ttl_s
+cache	disk_bytes
+cache	enabled
+cache	max_object_bytes
+cache	memory_bytes
+cache	rules[].action
+cache	rules[].prefix
+cache	rules[].signed_in
+cache	rules[].ttl_s
+cache	session_cookies[]
+cache	stale_if_error_s
+compression	enabled
+compression	min_bytes
+correlation rule	action
+correlation rule	description
+correlation rule	enabled
+correlation rule	entity
+correlation rule	max_span_ms
+correlation rule	name
+correlation rule	stages[].conditions[].field
+correlation rule	stages[].conditions[].op
+correlation rule	stages[].conditions[].value[]
+correlation rule	stages[].within
+credential	name
+credential	validity_days
+custom rule	action
+custom rule	condition_logic
+custom rule	conditions[].body_scope
+custom rule	conditions[].case_sensitive
+custom rule	conditions[].each_value
+custom rule	conditions[].field
+custom rule	conditions[].negate
+custom rule	conditions[].operator
+custom rule	conditions[].transforms[]
+custom rule	conditions[].value
+custom rule	description
+custom rule	enabled
+custom rule	mode
+custom rule	name
+custom rule	priority
+custom rule	script
+custom rule	tuning.effect.action
+custom rule	tuning.effect.scan_mode
+custom rule	tuning.effect.skip_semantic[]
+custom rule	tuning.effect.skip_semantic_in_target[]
+custom rule	tuning.effect.weaken.score_multiplier
+custom rule	tuning.effect.weaken.sensitivity_delta
+custom rule	tuning.effect.weaken.threshold_delta.block
+custom rule	tuning.effect.weaken.threshold_delta.log
+custom rule	tuning.engine
+custom rule	tuning.scope.conditions[].body_scope
+custom rule	tuning.scope.conditions[].case_sensitive
+custom rule	tuning.scope.conditions[].each_value
+custom rule	tuning.scope.conditions[].field
+custom rule	tuning.scope.conditions[].negate
+custom rule	tuning.scope.conditions[].operator
+custom rule	tuning.scope.conditions[].transforms[]
+custom rule	tuning.scope.conditions[].value
+custom rule	tuning.scope.logic
+custom rule	tuning.target.components[]
+custom rule	tuning.target.match
+detection rule	action
+detection rule	conditions[].field
+detection rule	conditions[].op
+detection rule	conditions[].value[]
+detection rule	description
+detection rule	enabled
+detection rule	host_id
+detection rule	name
+detection rule	priority
+detection rule	severity_override
+detection rule	tags[]
+firewall	anomaly.detect_fin_only
+firewall	anomaly.detect_null
+firewall	anomaly.detect_xmas
+firewall	anomaly.drop_on_detect
+firewall	global.enable_conntrack
+firewall	global.enable_geoblock
+firewall	global.enable_ratelimit
+firewall	global.enable_synflood
+firewall	global.enabled
+firewall	global.log_allowed
+firewall	global.log_blocked
+firewall	global.max_payload_bytes
+firewall	global.monitor_only
+firewall	port_scan.drop_on_detect
+firewall	port_scan.enabled
+firewall	port_scan.max_unique_ports
+firewall	port_scan.window_ms
+firewall	rate.burst_pps
+firewall	rate.burst_syn
+firewall	rate.drop_on_limit
+firewall	rate.max_bps
+firewall	rate.max_pps
+firewall	rate.max_syn_pps
+firewall	rate.syn_pressure_pps
+firewall	rate.window_ms
+firewall allowlist	entries[].ip
+firewall allowlist	entries[].ports[].from
+firewall allowlist	entries[].ports[].proto
+firewall allowlist	entries[].ports[].to
+firewall allowlist	entries[].ttl_ms
+firewall blocklist	entries[].ip
+firewall blocklist	entries[].ttl_ms
+firewall countries	allow_acknowledged
+firewall countries	allowed_countries[].allowed
+firewall countries	allowed_countries[].code
+firewall countries	countries[].blocked
+firewall countries	countries[].code
+firewall countries	mode
+firewall egress	entries[].ip
+firewall egress	entries[].ttl_ms
+kill blocking	kill_blocking
+mail	base_url
+mail	clear_password
+mail	from_address
+mail	from_name
+mail	host
+mail	password
+mail	port
+mail	security
+mail	username
+maintenance	allow_ips[]
+maintenance	allow_paths[]
+maintenance	custom_html
+maintenance	enabled
+maintenance	end_time
+maintenance	message
+maintenance	started_at
+malware credentials	auth_key
+policy	expected_revision
+policy	rules_json.block_policy.block_after_n_blocks
+policy	rules_json.block_policy.block_duration_sec
+policy	rules_json.block_policy.count_window_sec
+policy	rules_json.block_policy.enabled
+policy	rules_json.block_policy.ipv6_network
+policy	rules_json.block_policy.key_field
+policy	rules_json.block_policy.key_fields[]
+policy	rules_json.block_policy.target
+policy	rules_json.bot_protection.base_score
+policy	rules_json.bot_protection.block_ai_crawlers
+policy	rules_json.bot_protection.browser_impersonation_check
+policy	rules_json.bot_protection.client_hints_check
+policy	rules_json.bot_protection.empty_ua_block
+policy	rules_json.bot_protection.enabled
+policy	rules_json.bot_protection.good_bots[].cidrs[]
+policy	rules_json.bot_protection.good_bots[].header.name
+policy	rules_json.bot_protection.good_bots[].header.sha256
+policy	rules_json.bot_protection.good_bots[].id
+policy	rules_json.bot_protection.good_bots[].known
+policy	rules_json.bot_protection.good_bots[].name
+policy	rules_json.bot_protection.good_bots[].skip[]
+policy	rules_json.bot_protection.good_bots[].skip_page_limits
+policy	rules_json.bot_protection.good_bots[].user_agent
+policy	rules_json.bot_protection.header_checks
+policy	rules_json.bot_protection.ja3_allowlist[]
+policy	rules_json.bot_protection.ja3_blocklist[]
+policy	rules_json.bot_protection.ja4_allowlist[]
+policy	rules_json.bot_protection.ja4_blocklist[]
+policy	rules_json.bot_protection.mode
+policy	rules_json.bot_protection.score_threshold
+policy	rules_json.bot_protection.ua_allowlist[]
+policy	rules_json.bot_protection.ua_blocklist[]
+policy	rules_json.categories{}.base_score
+policy	rules_json.categories{}.confidence
+policy	rules_json.categories{}.disabled
+policy	rules_json.categories{}.sensitivity
+policy	rules_json.challenge.allow_local_ips
+policy	rules_json.challenge.cookie_ttl_sec
+policy	rules_json.challenge.custom_block_html
+policy	rules_json.challenge.custom_click_puzzle_html
+policy	rules_json.challenge.custom_geo_block_html
+policy	rules_json.challenge.custom_geo_block_json
+policy	rules_json.challenge.custom_geo_block_xml
+policy	rules_json.challenge.custom_ip_rep_block_html
+policy	rules_json.challenge.custom_ip_rep_block_json
+policy	rules_json.challenge.custom_ip_rep_block_xml
+policy	rules_json.challenge.custom_js_challenge_html
+policy	rules_json.challenge.custom_policy_block_html
+policy	rules_json.challenge.custom_policy_block_json
+policy	rules_json.challenge.custom_policy_block_xml
+policy	rules_json.challenge.custom_waf_block_json
+policy	rules_json.challenge.custom_waf_block_xml
+policy	rules_json.challenge.enabled
+policy	rules_json.challenge.follow_mode
+policy	rules_json.challenge.geo_block_format
+policy	rules_json.challenge.good_bot_allowlist[]
+policy	rules_json.challenge.ip_rep_block_format
+policy	rules_json.challenge.ip_rep_block_level1
+policy	rules_json.challenge.ip_rep_block_level2
+policy	rules_json.challenge.ip_rep_enabled
+policy	rules_json.challenge.page_status
+policy	rules_json.challenge.policy_block_format
+policy	rules_json.challenge.pow_difficulty
+policy	rules_json.challenge.secret_key
+policy	rules_json.challenge.simulation
+policy	rules_json.challenge.site_key
+policy	rules_json.challenge.template_version
+policy	rules_json.challenge.trigger
+policy	rules_json.challenge.type
+policy	rules_json.challenge.waf_block_format
+policy	rules_json.content_scan.custom_allowlist_hashes[]
+policy	rules_json.content_scan.custom_blocklist_hashes[]
+policy	rules_json.content_scan.enabled
+policy	rules_json.content_scan.max_scan_size_bytes
+policy	rules_json.content_scan.mode
+policy	rules_json.content_scan.on_incomplete
+policy	rules_json.content_scan.scan_multipart
+policy	rules_json.content_scan.scan_raw_body
+policy	rules_json.geo.allow_countries[]
+policy	rules_json.geo.allow_ips[]
+policy	rules_json.geo.block_countries[]
+policy	rules_json.geo.block_ips[]
+policy	rules_json.geo.block_unknown_country
+policy	rules_json.l7_flood.allow_ips[]
+policy	rules_json.l7_flood.enabled
+policy	rules_json.l7_flood.ipv6_network
+policy	rules_json.l7_flood.key_field
+policy	rules_json.l7_flood.key_fields[]
+policy	rules_json.l7_flood.max_requests
+policy	rules_json.l7_flood.max_requests_per_address
+policy	rules_json.l7_flood.window_sec
+policy	rules_json.path_exceptions[].access_below
+policy	rules_json.path_exceptions[].access_open
+policy	rules_json.path_exceptions[].block.message
+policy	rules_json.path_exceptions[].block.status
+policy	rules_json.path_exceptions[].body_size_limit
+policy	rules_json.path_exceptions[].case_insensitive
+policy	rules_json.path_exceptions[].comment
+policy	rules_json.path_exceptions[].disable_rule_based
+policy	rules_json.path_exceptions[].disable_semantic
+policy	rules_json.path_exceptions[].disabled
+policy	rules_json.path_exceptions[].field_rules[].action
+policy	rules_json.path_exceptions[].field_rules[].aes_key
+policy	rules_json.path_exceptions[].field_rules[].field
+policy	rules_json.path_exceptions[].field_rules[].methods[]
+policy	rules_json.path_exceptions[].field_rules[].on_failure
+policy	rules_json.path_exceptions[].field_rules[].source
+policy	rules_json.path_exceptions[].inspection_off
+policy	rules_json.path_exceptions[].ip_rules.ips[]
+policy	rules_json.path_exceptions[].ip_rules.mode
+policy	rules_json.path_exceptions[].login_protection.by_ip
+policy	rules_json.path_exceptions[].login_protection.by_user_agent
+policy	rules_json.path_exceptions[].login_protection.enabled
+policy	rules_json.path_exceptions[].login_protection.identifier_field
+policy	rules_json.path_exceptions[].login_protection.lockout_sec
+policy	rules_json.path_exceptions[].login_protection.max_attempts
+policy	rules_json.path_exceptions[].login_protection.methods[]
+policy	rules_json.path_exceptions[].login_protection.window_sec
+policy	rules_json.path_exceptions[].match
+policy	rules_json.path_exceptions[].match_script
+policy	rules_json.path_exceptions[].path
+policy	rules_json.path_exceptions[].rate_limit.ipv6_network
+policy	rules_json.path_exceptions[].rate_limit.max_requests
+policy	rules_json.path_exceptions[].rate_limit.window_sec
+policy	rules_json.path_exceptions[].response_decrypt_aes
+policy	rules_json.path_exceptions[].response_field_rules[].action
+policy	rules_json.path_exceptions[].response_field_rules[].aes_key
+policy	rules_json.path_exceptions[].response_field_rules[].field
+policy	rules_json.path_exceptions[].rule_override
+policy	rules_json.path_exceptions[].semantic_override
+policy	rules_json.path_exceptions[].tuning.effect.action
+policy	rules_json.path_exceptions[].tuning.effect.skip_semantic[]
+policy	rules_json.path_exceptions[].tuning.effect.skip_semantic_in_target[]
+policy	rules_json.path_exceptions[].tuning.effect.weaken
+policy	rules_json.path_exceptions[].tuning.target.components[]
+policy	rules_json.path_exceptions[].tuning.target.match
+policy	rules_json.request_body_in_memory_limit
+policy	rules_json.request_body_limit
+policy	rules_json.response_body_limit
+policy	rules_json.semantic_policies.anomaly.action
+policy	rules_json.semantic_policies.anomaly.base_score
+policy	rules_json.semantic_policies.anomaly.block_threshold
+policy	rules_json.semantic_policies.anomaly.disabled
+policy	rules_json.semantic_policies.anomaly.soft_threshold
+policy	rules_json.semantic_policies.cmd.action
+policy	rules_json.semantic_policies.cmd.base_score
+policy	rules_json.semantic_policies.cmd.block_threshold
+policy	rules_json.semantic_policies.cmd.disabled
+policy	rules_json.semantic_policies.cmd.soft_threshold
+policy	rules_json.semantic_policies.deser.action
+policy	rules_json.semantic_policies.deser.base_score
+policy	rules_json.semantic_policies.deser.block_threshold
+policy	rules_json.semantic_policies.deser.disabled
+policy	rules_json.semantic_policies.deser.soft_threshold
+policy	rules_json.semantic_policies.disable_rule_based
+policy	rules_json.semantic_policies.disable_semantic
+policy	rules_json.semantic_policies.graphql.action
+policy	rules_json.semantic_policies.graphql.base_score
+policy	rules_json.semantic_policies.graphql.block_threshold
+policy	rules_json.semantic_policies.graphql.disabled
+policy	rules_json.semantic_policies.graphql.soft_threshold
+policy	rules_json.semantic_policies.header_injection.action
+policy	rules_json.semantic_policies.header_injection.base_score
+policy	rules_json.semantic_policies.header_injection.block_threshold
+policy	rules_json.semantic_policies.header_injection.disabled
+policy	rules_json.semantic_policies.header_injection.soft_threshold
+policy	rules_json.semantic_policies.inspection_off
+policy	rules_json.semantic_policies.java.action
+policy	rules_json.semantic_policies.java.base_score
+policy	rules_json.semantic_policies.java.block_threshold
+policy	rules_json.semantic_policies.java.disabled
+policy	rules_json.semantic_policies.java.soft_threshold
+policy	rules_json.semantic_policies.jwt.action
+policy	rules_json.semantic_policies.jwt.base_score
+policy	rules_json.semantic_policies.jwt.block_threshold
+policy	rules_json.semantic_policies.jwt.disabled
+policy	rules_json.semantic_policies.jwt.soft_threshold
+policy	rules_json.semantic_policies.ldap.action
+policy	rules_json.semantic_policies.ldap.base_score
+policy	rules_json.semantic_policies.ldap.block_threshold
+policy	rules_json.semantic_policies.ldap.disabled
+policy	rules_json.semantic_policies.ldap.soft_threshold
+policy	rules_json.semantic_policies.lfi.action
+policy	rules_json.semantic_policies.lfi.base_score
+policy	rules_json.semantic_policies.lfi.block_threshold
+policy	rules_json.semantic_policies.lfi.disabled
+policy	rules_json.semantic_policies.lfi.soft_threshold
+policy	rules_json.semantic_policies.nosql.action
+policy	rules_json.semantic_policies.nosql.base_score
+policy	rules_json.semantic_policies.nosql.block_threshold
+policy	rules_json.semantic_policies.nosql.disabled
+policy	rules_json.semantic_policies.nosql.soft_threshold
+policy	rules_json.semantic_policies.on_decompress_limit
+policy	rules_json.semantic_policies.on_uninspected
+policy	rules_json.semantic_policies.open_redirect.action
+policy	rules_json.semantic_policies.open_redirect.base_score
+policy	rules_json.semantic_policies.open_redirect.block_threshold
+policy	rules_json.semantic_policies.open_redirect.disabled
+policy	rules_json.semantic_policies.open_redirect.soft_threshold
+policy	rules_json.semantic_policies.php.action
+policy	rules_json.semantic_policies.php.base_score
+policy	rules_json.semantic_policies.php.block_threshold
+policy	rules_json.semantic_policies.php.disabled
+policy	rules_json.semantic_policies.php.soft_threshold
+policy	rules_json.semantic_policies.prompt_injection.action
+policy	rules_json.semantic_policies.prompt_injection.base_score
+policy	rules_json.semantic_policies.prompt_injection.block_threshold
+policy	rules_json.semantic_policies.prompt_injection.disabled
+policy	rules_json.semantic_policies.prompt_injection.soft_threshold
+policy	rules_json.semantic_policies.proto_pollution.action
+policy	rules_json.semantic_policies.proto_pollution.base_score
+policy	rules_json.semantic_policies.proto_pollution.block_threshold
+policy	rules_json.semantic_policies.proto_pollution.disabled
+policy	rules_json.semantic_policies.proto_pollution.soft_threshold
+policy	rules_json.semantic_policies.python.action
+policy	rules_json.semantic_policies.python.base_score
+policy	rules_json.semantic_policies.python.block_threshold
+policy	rules_json.semantic_policies.python.disabled
+policy	rules_json.semantic_policies.python.soft_threshold
+policy	rules_json.semantic_policies.record_weak_detections
+policy	rules_json.semantic_policies.scan_all_headers
+policy	rules_json.semantic_policies.skip_coraza_when_clean
+policy	rules_json.semantic_policies.sql.action
+policy	rules_json.semantic_policies.sql.base_score
+policy	rules_json.semantic_policies.sql.block_threshold
+policy	rules_json.semantic_policies.sql.disabled
+policy	rules_json.semantic_policies.sql.soft_threshold
+policy	rules_json.semantic_policies.ssrf.action
+policy	rules_json.semantic_policies.ssrf.base_score
+policy	rules_json.semantic_policies.ssrf.block_threshold
+policy	rules_json.semantic_policies.ssrf.disabled
+policy	rules_json.semantic_policies.ssrf.soft_threshold
+policy	rules_json.semantic_policies.ssti.action
+policy	rules_json.semantic_policies.ssti.base_score
+policy	rules_json.semantic_policies.ssti.block_threshold
+policy	rules_json.semantic_policies.ssti.disabled
+policy	rules_json.semantic_policies.ssti.soft_threshold
+policy	rules_json.semantic_policies.xss.action
+policy	rules_json.semantic_policies.xss.base_score
+policy	rules_json.semantic_policies.xss.block_threshold
+policy	rules_json.semantic_policies.xss.disabled
+policy	rules_json.semantic_policies.xss.soft_threshold
+policy	rules_json.semantic_policies.xxe.action
+policy	rules_json.semantic_policies.xxe.base_score
+policy	rules_json.semantic_policies.xxe.block_threshold
+policy	rules_json.semantic_policies.xxe.disabled
+policy	rules_json.semantic_policies.xxe.soft_threshold
+policy	rules_json.siem.enabled
+policy	rules_json.siem.webhook_url
+policy	rules_json.ssrf.ssrf_blocklist[]
+policy	rules_json.ssrf.ssrf_blocklist_path
+policy	rules_json.thresholds.block
+policy	rules_json.thresholds.log
+policy	rules_json.websocket.enabled
+policy	rules_json.websocket.limits.max_binary_bytes
+policy	rules_json.websocket.limits.max_connections
+policy	rules_json.websocket.limits.max_messages_per_min
+policy	rules_json.websocket.limits.max_text_bytes
+policy	rules_json.websocket.origin_check.allowed_origins[]
+policy	rules_json.websocket.origin_check.enabled
+policy	rules_json.websocket.scan_binary_hashes
+policy	rules_json.websocket.scan_server_frames
+policy	sensitivity
+port defaults	control_plane_egress
+port defaults	default_egress
+port defaults	default_ingress
+port defaults	enabled
+port defaults	other_protocols_egress
+port defaults	other_protocols_ingress
+port rule	[].action
+port rule	[].direction
+port rule	[].expires_at
+port rule	[].port
+port rule	[].proto
+port rule	[].ttl_ms
+port rule	action
+port rule	direction
+port rule	expires_at
+port rule	policies[].action
+port rule	policies[].direction
+port rule	policies[].expires_at
+port rule	policies[].port
+port rule	policies[].proto
+port rule	policies[].ttl_ms
+port rule	port
+port rule	proto
+port rule	ttl_ms
+project	behaviour_alerts
+project	description
+project	incident_auto_close
+project	name
+retention	tables{}
+security data	components[]
+security data	force
+security data	profile
+static files	enabled
+static files	max_age_s
+static files	missing
+static files	root
+storage budget	budget_gb
+tls	canonical_host
+tls	hosts[]
+tls	listen
+tls	mode
+tls	redirect_listen
+tls	source
+trace	enabled
+trace	event_types[]
+trace	filter_self
+trace	filtered_pids[]
+trace	min_severity
+trace policy	action
+trace policy	description
+trace policy	enabled
+trace policy	enforcement_coverage
+trace policy	event_types[]
+trace policy	kernel_enforce
+trace policy	kernel_enforce_requested
+trace policy	kill_acknowledged
+trace policy	match_comm
+trace policy	match_comm_mode
+trace policy	match_dest_ip
+trace policy	match_dest_port
+trace policy	match_filename
+trace policy	match_uid
+trace policy	min_severity
+trace policy	mitre_tactic
+trace policy	mitre_technique_id
+trace policy	mitre_technique_name
+trace policy	name
+trace policy	severity
+trace policy	tags[]

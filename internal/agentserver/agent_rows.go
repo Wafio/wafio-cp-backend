@@ -83,14 +83,10 @@ func (s *Server) noteHostTouch(projectID, hostID string, every time.Duration, re
 
 // storeAgentHostInfo decodes a JSON HostInfo blob sent in a Heartbeat and
 // persists it via UpdateAgentHostInfo. Synchronous; the heartbeat goroutine
-// of the stream calls it.
-func (s *Server) storeAgentHostInfo(projectID, agentName, kind string, hostInfoJSON []byte) {
+// of the stream calls it. An agentID of "" is an agent without a row.
+func (s *Server) storeAgentHostInfo(projectID, agentID, kind string, hostInfoJSON []byte) {
 	defer recoverPanic("store-host-info")
-	if s == nil || s.Repo == nil || s.Repo.EBPF == nil || len(hostInfoJSON) == 0 {
-		return
-	}
-	agentID := s.resolveAgentID(projectID, agentName)
-	if agentID == "" {
+	if s == nil || s.Repo == nil || s.Repo.EBPF == nil || len(hostInfoJSON) == 0 || agentID == "" {
 		return
 	}
 	if kind == "" {
@@ -131,13 +127,8 @@ func (s *Server) storeAgentHostInfo(projectID, agentName, kind string, hostInfoJ
 	if err := s.Repo.EBPF.UpdateAgentHostInfo(ctx, projectID, agentID, row); err != nil {
 		log.Printf("[agentserver] update host_info agent=%s: %v", agentID, err)
 	}
-	// Auto-link unattached agent to host if hostname matches a registered host in the project
-	if hi.Hostname != "" && s.Repo.EBPF.GetAgentHostID(ctx, agentID) == "" {
-		if host, err := s.Repo.Host.GetByName(ctx, projectID, hi.Hostname); err == nil && host != nil {
-			_ = s.Repo.EBPF.LinkAgentToHost(ctx, projectID, agentID, host.ID)
-		} else if siblingHostID := s.Repo.EBPF.GetHostIDByHostname(ctx, projectID, hi.Hostname); siblingHostID != "" {
-			_ = s.Repo.EBPF.LinkAgentToHost(ctx, projectID, agentID, siblingHostID)
-		}
+	if s.Repo.EBPF.GetAgentHostID(ctx, agentID) == "" {
+		s.linkAgentByName(ctx, projectID, agentID, kind, hi.Hostname)
 	}
 }
 
@@ -169,8 +160,8 @@ const (
 	agentIDMissMax = 4096
 )
 
-// resolveAgentID returns the agent_id row for (project_id, agent_name) with
-// a per-process cache. Returns "" if the agent isn't registered yet.
+// resolveAgentID returns the agent_id row of the WAF agent (project_id,
+// agent_name) with a per-process cache. Returns "" if it isn't registered yet.
 func (s *Server) resolveAgentID(projectID, agentName string) string {
 	if projectID == "" || agentName == "" || s.Repo == nil || s.Repo.EBPF == nil {
 		return ""
@@ -227,7 +218,7 @@ func (s *Server) storeAgentFeatures(projectID, agentID string, features []string
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	if err := w.UpdateAgentFeatures(ctx, projectID, agentID, engine.AgentScriptRules(features), engine.AgentMaintenanceMode(features),
-		engine.AgentTLSCertificates(features), engine.AgentRuleEachValue(features), hostBound); err != nil {
+		engine.AgentTLSCertificates(features), engine.AgentRuleEachValue(features), engine.AgentRuleLongText(features), hostBound); err != nil {
 		log.Printf("[agentserver] store agent features failed project=%s agent=%s: %v", projectID, agentID, err)
 	}
 }

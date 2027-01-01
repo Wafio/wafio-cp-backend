@@ -1,12 +1,14 @@
 package config
 
 import (
+	"fmt"
 	"log"
 	"log/slog"
 	"net"
 	"net/url"
 	"os"
 	"reflect"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -22,7 +24,7 @@ type Config struct {
 	SMTP        SMTPConfig
 	Log         LogConfig
 	Geo         GeoConfig
-	BotDefaults BotDefaultsConfig
+	BotDefaults BotDefaultsConfig `mapstructure:"bot_defaults"`
 }
 
 // LogConfig is the process log configuration. Level is one of debug,
@@ -82,7 +84,6 @@ type MTLSConfig struct {
 }
 
 type ServerConfig struct {
-	Env                    string `mapstructure:"env"`
 	HTTPAddr               string `mapstructure:"http_addr"`
 	AgentGRPCAddr          string `mapstructure:"agent_grpc_addr"`
 	GRPCDomain             string `mapstructure:"grpc_domain"` // SAN for the gRPC server TLS certificate
@@ -96,7 +97,7 @@ type ServerConfig struct {
 	SecurityHeadersEnabled bool   `mapstructure:"security_headers_enabled"`
 	// API rate limit (per IP for public routes, per user for authenticated ones)
 	RateLimitEnabled               bool `mapstructure:"rate_limit_enabled"`
-	RateLimitMax                   int  `mapstructure:"rate_limit_max"`            // max requests per window (0 = disabled)
+	RateLimitMax                   int  `mapstructure:"rate_limit_max"`            // stands in for a limit below that is 0
 	RateLimitExpirationSec         int  `mapstructure:"rate_limit_expiration_sec"` // window in seconds (e.g. 60 = per minute)
 	RateLimitAuthMax               int  `mapstructure:"rate_limit_auth_max"`
 	RateLimitAuthExpirationSec     int  `mapstructure:"rate_limit_auth_expiration_sec"`
@@ -167,6 +168,13 @@ func (s ServerConfig) AgentRecvLimits() (account, total int64) {
 	}
 	return int64(a) << 20, int64(t) << 20
 }
+
+// minDatabaseConns is the smallest pool the control plane runs with. Four background jobs, each with
+// its lock, and two saves that check what they save can hold a connection each and want one more.
+const minDatabaseConns = 7
+
+// cpus is what pgx sizes a pool by when max_conns is 0. A test replaces it.
+var cpus = runtime.NumCPU
 
 type DatabaseConfig struct {
 	Host     string
@@ -275,6 +283,18 @@ func Load() (*Config, error) {
 	if err := v.Unmarshal(cfg); err != nil {
 		return nil, err
 	}
+	// Only in memory: the file of the operator is left as it is.
+	n, written := cfg.Database.MaxConns, strconv.Itoa(cfg.Database.MaxConns)
+	if n == 0 {
+		// The library's own size, which 0 leaves in place.
+		n = max(4, cpus())
+		written = fmt.Sprintf("0 (%d connections on this server)", n)
+	}
+	if n > 0 && n < minDatabaseConns {
+		log.Printf("[WARNING] database.max_conns is %s, using %d: four background jobs and two saves can each hold a connection and need one more.", written, minDatabaseConns)
+		cfg.Database.MaxConns = minDatabaseConns
+		cfg.Database.MinConns = min(cfg.Database.MinConns, minDatabaseConns)
+	}
 	if cfg.JWT.ExpireHours <= 0 {
 		cfg.JWT.ExpireHours = 72
 	}
@@ -313,7 +333,6 @@ func Load() (*Config, error) {
 }
 
 func setDefaults(v *viper.Viper) {
-	v.SetDefault("server.env", "development")
 	v.SetDefault("server.http_addr", ":9087")
 	v.SetDefault("server.agent_grpc_addr", ":9090")
 	v.SetDefault("server.grpc_domain", "")

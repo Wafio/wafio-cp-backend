@@ -81,20 +81,30 @@ func (s *Server) nextTracePushGeneration() int64 {
 // read afresh, so the last change is always delivered). Pushes of one agent
 // never overlap, so the agent receives snapshots in the order they were read.
 func (s *Server) scheduleTracePush(agentID, projectID string) {
-	t := &s.tracePush
+	push := s.pushTracePoliciesOnce
+	if s.tracePush.pushFn != nil {
+		push = s.tracePush.pushFn
+	}
+	s.schedulePush(&s.tracePush, agentID, projectID, func() bool { return push(agentID, projectID) },
+		func() bool { return len(s.hostStreams(agentID, projectID)) > 0 })
+}
+
+// schedulePush runs push under the rules of scheduleTracePush for what t keeps under key. A push that
+// could not read what to send is tried again while connected says that somebody waits for it.
+func (s *Server) schedulePush(t *tracePushScheduler, key, projectID string, push, connected func() bool) {
 	t.mu.Lock()
 	if t.agents == nil {
 		t.agents = map[string]*tracePushAgent{}
 		t.projects = map[string]*tracePushProject{}
 	}
-	if a, ok := t.agents[agentID]; ok {
+	if a, ok := t.agents[key]; ok {
 		a.pending = true
 		a.wakeUp()
 		t.mu.Unlock()
 		return
 	}
 	a := &tracePushAgent{wake: make(chan struct{}, 1)}
-	t.agents[agentID] = a
+	t.agents[key] = a
 	p := t.projects[projectID]
 	if p == nil {
 		p = &tracePushProject{slots: make(chan struct{}, cmp.Or(s.tracePushPerProject, defaultTracePushPerProject))}
@@ -103,13 +113,9 @@ func (s *Server) scheduleTracePush(agentID, projectID string) {
 	p.refs++
 	t.mu.Unlock()
 
-	push := s.pushTracePoliciesOnce
-	if t.pushFn != nil {
-		push = t.pushFn
-	}
 	for failed := 0; ; {
 		p.slots <- struct{}{}
-		loaded := push(agentID, projectID)
+		loaded := push()
 		<-p.slots
 		if !loaded {
 			failed++
@@ -118,7 +124,7 @@ func (s *Server) scheduleTracePush(agentID, projectID string) {
 			case <-time.After(tracePushRetryPause(cmp.Or(s.tracePushRetryDelay, defaultTracePushRetryDelay), failed)):
 			}
 			// An agent that left is sent the set when it connects again.
-			if len(s.hostStreams(agentID, projectID)) > 0 {
+			if connected() {
 				continue
 			}
 		}
@@ -132,7 +138,7 @@ func (s *Server) scheduleTracePush(agentID, projectID string) {
 		// Done: leave under the same lock that a new request checks, so a
 		// request either sees this push (and is coalesced into it) or
 		// starts its own.
-		delete(t.agents, agentID)
+		delete(t.agents, key)
 		p.refs--
 		if p.refs == 0 {
 			delete(t.projects, projectID)

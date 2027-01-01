@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/gofiber/fiber/v3/middleware/logger"
@@ -48,7 +49,7 @@ func TestAccessLogMasksInviteTokens(t *testing.T) {
 		"/api/projects/p1/waf/stream?token=" + secretToken,
 	}
 	for _, p := range paths {
-		resp, err := app.Test(httptest.NewRequest("GET", p, nil))
+		resp, err := app.Test(httptest.NewRequest("GET", p, nil), fiber.TestConfig{Timeout: 30 * time.Second, FailOnTimeout: true})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -80,7 +81,7 @@ func TestJWTRejectionLogMasksInviteToken(t *testing.T) {
 		if header != "" {
 			req.Header.Set("Authorization", header)
 		}
-		resp, err := app.Test(req)
+		resp, err := app.Test(req, fiber.TestConfig{Timeout: 30 * time.Second, FailOnTimeout: true})
 		if err != nil {
 			t.Fatal(err)
 		}

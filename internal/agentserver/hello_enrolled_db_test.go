@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"os"
 	"testing"
 	"time"
@@ -134,11 +135,15 @@ func TestDBEnrolledCredentialHelloAndHostRevoke(t *testing.T) {
 	if kind, _, hid, err := s.validateHello(wafCtx, project, h("bound-1@waf", "waf", "")); err != nil || kind != "waf" || hid != host.ID {
 		t.Fatalf("enrolled WAF agent: %s %s %v", kind, hid, err)
 	}
-	// An agent of the same name registered afterwards without a host (a
-	// project-wide credential) is never adopted: the name is ambiguous now
-	// and the enrolled credential is refused rather than pick a row.
-	unattached, err := repo.EBPF.UpsertUnattachedAgent(ctx, project, "bound-1@waf", "waf")
-	if err != nil {
+	// The name is not free for an agent without a host. Such a row that is
+	// there nevertheless is never adopted: the name is ambiguous then and the
+	// enrolled credential is refused rather than pick a row.
+	if _, err := repo.EBPF.UpsertUnattachedAgent(ctx, project, "bound-1@waf", "waf"); !errors.Is(err, domain.ErrEnrollAgentNameTaken) {
+		t.Fatalf("a second agent of an enrolled name: %v, want ErrEnrollAgentNameTaken", err)
+	}
+	var unattached string
+	if err := repo.DB.QueryRow(ctx, `INSERT INTO agents(user_id,project_id,name,kind) VALUES($1,$2,'bound-1@waf','waf') RETURNING id::text`,
+		user, project).Scan(&unattached); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, _, err := s.validateHello(wafCtx, project, h("bound-1@waf", "waf", "")); status.Code(err) != codes.PermissionDenied {
@@ -175,10 +180,10 @@ func TestDBEnrolledCredentialHelloAndHostRevoke(t *testing.T) {
 	waitAudit("agent_name_conflict")
 	waitAudit("host_key_other_host")
 
-	// A credential whose name is another host's agent (enrolled before that
-	// agent registered there) is refused at Hello.
+	// A credential whose only agent of that name is on another host is
+	// refused at Hello.
 	takenCert := enrollTestCredential(t, repo, project, host.ID, key, "host", "late@ebpf")
-	if _, err := repo.EBPF.UpsertAgentForHost(ctx, other.ID, user, project, "host", "late@ebpf"); err != nil {
+	if _, err := repo.DB.Exec(ctx, `INSERT INTO agents(user_id,project_id,host_id,name,kind) VALUES($1,$2,$3,'late@ebpf','host')`, user, project, other.ID); err != nil {
 		t.Fatal(err)
 	}
 	takenCtx, err := s.authenticate(peerCtx(takenCert))

@@ -106,6 +106,10 @@ func (s *Server) BlockWindowEvicted() uint64 {
 type lockoutRules struct {
 	exceptions []engine.PathExceptionConfig
 	loadedAt   time.Time
+	// blockFor is the block duration of the block policy, 0 when there is none.
+	blockFor time.Duration
+	// blockInKernel: the block policy also drops the client at the host firewall.
+	blockInKernel bool
 }
 
 type lockoutCache struct {
@@ -113,21 +117,22 @@ type lockoutCache struct {
 	entries map[string]lockoutRules // key: projectID|appID
 }
 
-func (c *lockoutCache) get(key string, now time.Time) ([]engine.PathExceptionConfig, bool) {
+func (c *lockoutCache) get(key string, now time.Time) (lockoutRules, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	e, ok := c.entries[key]
 	if !ok || now.Sub(e.loadedAt) >= lockoutCacheTTL {
-		return nil, false
+		return lockoutRules{}, false
 	}
-	return e.exceptions, true
+	return e, true
 }
 
-func (c *lockoutCache) put(key string, exc []engine.PathExceptionConfig, now time.Time) {
+func (c *lockoutCache) put(key string, rules lockoutRules, now time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.entries == nil || len(c.entries) >= lockoutCacheMax {
 		c.entries = make(map[string]lockoutRules)
 	}
-	c.entries[key] = lockoutRules{exceptions: exc, loadedAt: now}
+	rules.loadedAt = now
+	c.entries[key] = rules
 }

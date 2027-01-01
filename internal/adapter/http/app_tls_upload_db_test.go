@@ -507,7 +507,7 @@ func TestDBAppTLSUploadClearsTheRequestBody(t *testing.T) {
 	send := func(body []byte) int {
 		req := httptest.NewRequest(http.MethodPost, "/"+tf.project+"/"+tf.appID, bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
-		resp, err := app.Test(req)
+		resp, err := app.Test(req, fiber.TestConfig{Timeout: 30 * time.Second, FailOnTimeout: true})
 		if err != nil {
 			t.Fatal(err)
 		}

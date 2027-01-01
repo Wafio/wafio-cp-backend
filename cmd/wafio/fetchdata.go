@@ -59,10 +59,16 @@ func init() {
 	fetchDataCmd.Flags().StringVar(&fetchDataMaxMindKey, "maxmind-key", "", "MaxMind GeoLite2 license key (overrides config)")
 	fetchDataCmd.Flags().BoolVar(&fetchDataForce, "force", false, "Re-download even if files already exist")
 	fetchDataCmd.Flags().StringVar(&fetchDataOnly, "only", "", "Comma-separated components: geoip,geoip-country,geoip-city,geoip-asn,firehol,ja4,ja3,ua,malware,malware-hashes")
-	fetchDataCmd.Flags().StringVar(&fetchDataProfile, "profile", "all", `Preset component set: "all", "control-plane", "agent"`)
+	fetchDataCmd.Flags().StringVar(&fetchDataProfile, "profile", "all", `Preset component set: "all", "control-plane", "agent", "host-agent"`)
 }
 
 func runFetchData(_ *cobra.Command, _ []string) error {
+	// The installers call this with host-agent too.
+	switch setup.Profile(fetchDataProfile) {
+	case "", setup.ProfileAll, setup.ProfileControlPlane, setup.ProfileAgent, setup.ProfileHostAgent:
+	default:
+		return fmt.Errorf("unknown --profile %q: use all, control-plane, agent or host-agent", fetchDataProfile)
+	}
 	fmt.Println("WAFio Security Data Fetcher")
 	fmt.Println(strings.Repeat("─", 52))
 

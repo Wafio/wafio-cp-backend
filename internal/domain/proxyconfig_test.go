@@ -111,3 +111,39 @@ func TestParseProxyConfigBodySpool(t *testing.T) {
 		t.Error("a string was taken for body_spool")
 	}
 }
+
+func TestParseProxyConfigFingerprintHeaders(t *testing.T) {
+	for raw, want := range map[string]string{
+		`{}`: "unset", `{"fingerprint_headers_any_peer":true}`: "true", `{"fingerprint_headers_any_peer":false}`: "false",
+	} {
+		pc, err := ParseProxyConfig([]byte(raw))
+		got := "unset"
+		if pc.FingerprintHeadersAnyPeer != nil {
+			got = strconv.FormatBool(*pc.FingerprintHeadersAnyPeer)
+		}
+		if err != nil || got != want {
+			t.Errorf("%s: fingerprint_headers_any_peer %s, %v; want %s", raw, got, err, want)
+		}
+	}
+	if _, err := ParseProxyConfig([]byte(`{"fingerprint_headers_any_peer":"no"}`)); err == nil {
+		t.Error("a string was taken for fingerprint_headers_any_peer")
+	}
+}
+
+func TestParseProxyConfigCrawlerAddresses(t *testing.T) {
+	for raw, want := range map[string]string{
+		`{}`: "unset", `{"verify_crawler_addresses":true}`: "true", `{"verify_crawler_addresses":false}`: "false",
+	} {
+		pc, err := ParseProxyConfig([]byte(raw))
+		got := "unset"
+		if pc.VerifyCrawlerAddresses != nil {
+			got = strconv.FormatBool(*pc.VerifyCrawlerAddresses)
+		}
+		if err != nil || got != want {
+			t.Errorf("%s: verify_crawler_addresses %s, %v; want %s", raw, got, err, want)
+		}
+	}
+	if _, err := ParseProxyConfig([]byte(`{"verify_crawler_addresses":"yes"}`)); err == nil {
+		t.Error("a string was taken for verify_crawler_addresses")
+	}
+}

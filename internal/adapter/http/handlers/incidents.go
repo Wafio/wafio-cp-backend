@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/gofiber/fiber/v3"
+	"github.com/google/uuid"
 
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/auth"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
@@ -116,6 +117,9 @@ func (h *IncidentsHandler) mutate(c fiber.Ctx, action string) error {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "body must be {\"note\": \"...\"} with at most 500 characters", "code": "INVALID_NOTE"})
 	}
 
+	if len(incidentID) != 36 || uuid.Validate(incidentID) != nil {
+		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "incident not found"})
+	}
 	exists, err := h.Repo.Incident.Exists(c.Context(), projectID, incidentID)
 	if err != nil {
 		apiErr := ResolveDBError(err, "incident")

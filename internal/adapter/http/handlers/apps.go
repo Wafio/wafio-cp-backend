@@ -6,6 +6,8 @@ import (
 	"net"
 	"net/url"
 	"strings"
+	"time"
+	"unicode/utf8"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/auth"
@@ -27,6 +29,8 @@ type AppsHandler struct {
 	AgentServer interface{ PushBundleToProject(projectID string) }
 	// Bundles measures the bundle of an agent; nil when no agent can connect.
 	Bundles BundleSizer
+	// Crawlers gives the published crawler ranges; nil when no agent can connect.
+	Crawlers crawlerRanges
 }
 
 // List returns the project's applications, paged with ?limit= (≤ 100;
@@ -51,6 +55,7 @@ func (h *AppsHandler) List(c fiber.Ctx) error {
 	}
 	page := parsePage(c, maxListLimit)
 	out := pageOf(apps, page)
+	addTrafficWarnings(c.Context(), h.Repo, h.Crawlers, out, wantsBotNotices(c))
 	for i := range out {
 		appForReader(c, &out[i])
 	}
@@ -138,8 +143,10 @@ func (h *AppsHandler) Get(c fiber.Ctx) error {
 	if err != nil {
 		return nil
 	}
-	appForReader(c, app)
-	return c.JSON(fiber.Map{"app": app})
+	one := []repository.App{*app}
+	addTrafficWarnings(c.Context(), h.Repo, h.Crawlers, one, wantsBotNotices(c))
+	appForReader(c, &one[0])
+	return c.JSON(fiber.Map{"app": one[0]})
 }
 
 type updateAppBody struct {
@@ -175,11 +182,17 @@ func (h *AppsHandler) Update(c fiber.Ctx) error {
 	if err := validateUpstreamURL(body.UpstreamURL); err != nil {
 		return invalidInput(c, "INVALID_UPSTREAM", err)
 	}
+	if err := checkRouteFields("", body.FCGIDocRoot, app); err != nil {
+		return invalidInput(c, "INVALID_ROUTE_FIELD", err)
+	}
 
 	if len(body.ProxyConfig) > 0 {
 		pc, err := domain.ParseProxyConfig(body.ProxyConfig)
 		if err == nil {
 			err = pc.Validate()
+		}
+		if err == nil {
+			body.ProxyConfig, err = domain.CheckBotExemptWrite(body.ProxyConfig, app.ProxyConfig, time.Now())
 		}
 		if err != nil {
 			return invalidProxyConfig(c, err)
@@ -231,6 +244,11 @@ func (h *AppsHandler) Update(c fiber.Ctx) error {
 		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
 		MetadataJSON: withFCGIKeepConn(withProxyAudit(map[string]any{"name": body.Name, "listen_host": body.ListenHost, "listen_port": body.ListenPort, "upstream_url": domain.StripURLUserinfo(body.UpstreamURL)}, body.ProxyConfig), body.FCGIKeepConn),
 	})
+	if fresh != nil {
+		one := []repository.App{*fresh}
+		addTrafficWarnings(c.Context(), h.Repo, h.Crawlers, one, wantsBotNotices(c))
+		fresh = &one[0]
+	}
 	return c.JSON(fiber.Map{"app": fresh})
 }
 
@@ -243,6 +261,9 @@ func (h *AppsHandler) Delete(c fiber.Ctx) error {
 	if err := h.Repo.App.Delete(c.Context(), app.ID); err != nil {
 		apiErr := ResolveDBError(err, "app")
 		return c.Status(apiErr.HTTPStatus).JSON(fiber.Map{"error": apiErr.Message, "code": apiErr.Code})
+	}
+	if h.AgentServer != nil {
+		go h.AgentServer.PushBundleToProject(app.ProjectID)
 	}
 	appDeleteMeta := map[string]any{"name": app.Name}
 	if app.ListenHost != nil {
@@ -337,6 +358,20 @@ func withFCGIKeepConn(meta map[string]any, keepConn *bool) map[string]any {
 		meta["fcgi_keep_conn"] = *keepConn
 	}
 	return meta
+}
+
+// checkRouteFields refuses a name over 64 characters and a document root that is no full path. A value
+// equal to the stored one passes, so an application saved before the check stays editable.
+func checkRouteFields(name string, docRoot *string, stored *repository.App) error {
+	if utf8.RuneCountInString(name) > 64 && (stored == nil || name != stored.Name) {
+		return errors.New("name must be at most 64 characters")
+	}
+	if docRoot != nil && (stored == nil || *docRoot != stored.FCGIDocRoot) {
+		if msg := domain.CheckDocRoot(*docRoot); msg != "" {
+			return errors.New("fcgi_doc_root: " + msg)
+		}
+	}
+	return nil
 }
 
 // derefString returns *p, or "" for nil.

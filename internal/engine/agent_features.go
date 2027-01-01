@@ -5,8 +5,9 @@ import "slices"
 // The WAF agent reports two capabilities in Hello.features: FeatureScriptRules when it can run script
 // rules, FeatureNoScriptRules when it cannot (an earlier agent build without scripts), and
 // FeatureMaintenanceMode when it can answer with the maintenance page, and FeatureTLSCertificates
-// when it can serve TLS from the bundle. Other names (v1 agents) are ignored; every agent gets the
-// same bundle.
+// when it can serve TLS from the bundle. Other names (v1 agents) are ignored. Every agent gets the
+// same bundle but for the challenge allowlist, which also names the good bots an agent cannot tell by
+// their addresses (WithCrawlerNames, which looks at FeatureBotScore).
 
 // FeatureScriptRules is the Hello.features entry a WAF agent sends when it can
 // run script rules.
@@ -71,6 +72,17 @@ func AgentRuleEachValue(features []string) *bool {
 	return &can
 }
 
+// FeatureRuleLongText is the Hello.features entry a WAF agent sends when a regex of a custom rule goes
+// on reading a request head or field past the request's regex budget, with a lazy DFA of the pattern.
+const FeatureRuleLongText = "rule_long_text"
+
+// AgentRuleLongText says whether the WAF agent that sent these Hello.features reads long text so. As
+// for each_value, an agent that said Hello without the name is older, so the answer is no.
+func AgentRuleLongText(features []string) *bool {
+	can := slices.Contains(features, FeatureRuleLongText)
+	return &can
+}
+
 // The WAF agent names each part of the edge settings of an app that it applies from the bundle and
 // reports in EdgeStatus: the main host redirect and the path prefix, compression, files from a
 // folder, and the response cache. A build that has the cache sends FeatureEdgeCache whether or not
@@ -93,10 +105,32 @@ const FeaturePathUpstreams = "path_upstreams"
 // writes no request body to a file.
 const FeatureBodySpool = "body_spool"
 
+// FeatureFingerprintHeaders is the Hello.features entry of a WAF agent that takes
+// proxy_config.fingerprint_headers_any_peer. An agent without it reads the JA4 and JA3 headers from any
+// client of an app it does not serve over TLS.
+const FeatureFingerprintHeaders = "fingerprint_headers"
+
+// FeatureCrawlerAddresses is the Hello.features entry of a WAF agent that takes
+// proxy_config.verify_crawler_addresses. An agent without it lets a crawler of the allowlist through by
+// its User-Agent alone.
+const FeatureCrawlerAddresses = "crawler_addresses"
+
+// FeatureBotScore is the Hello.features entry of a WAF agent that gives each request a bot score. An
+// agent without it sends no bot_score, so proxy_config.bot_block blocks nothing there.
+const FeatureBotScore = "bot_score"
+
+// FeaturePolicyChoices is the Hello.features entry of a WAF agent that applies access_below, access_open,
+// on_failure, ipv6_network, count_window_sec, challenge.follow_mode, match_script and on_decompress_limit of a
+// policy, and clears every block of the block
+// policy for an address it is told to unblock. An agent without it ignores those keys.
+const FeaturePolicyChoices = "policy_choices"
+
 // EdgeFeatures says which parts of the edge settings a WAF agent reported in Hello, whether it
-// sends paths to their own backends and whether it takes proxy_config.body_spool.
+// sends paths to their own backends, whether it takes proxy_config.body_spool,
+// proxy_config.fingerprint_headers_any_peer and proxy_config.verify_crawler_addresses, and whether it
+// scores bots and applies the policy choices of 2.4.0.
 type EdgeFeatures struct {
-	Redirects, Compression, StaticFiles, Cache, PathUpstreams, BodySpool bool
+	Redirects, Compression, StaticFiles, Cache, PathUpstreams, BodySpool, FingerprintHeaders, CrawlerAddresses, BotScore, PolicyChoices bool
 }
 
 // AgentEdgeFeatures reads the edge features of an agent that said Hello. As for TLS, an agent that
@@ -110,6 +144,11 @@ func AgentEdgeFeatures(features []string) EdgeFeatures {
 		Cache:         slices.Contains(features, FeatureEdgeCache),
 		PathUpstreams: slices.Contains(features, FeaturePathUpstreams),
 		BodySpool:     slices.Contains(features, FeatureBodySpool),
+
+		FingerprintHeaders: slices.Contains(features, FeatureFingerprintHeaders),
+		CrawlerAddresses:   slices.Contains(features, FeatureCrawlerAddresses),
+		BotScore:           slices.Contains(features, FeatureBotScore),
+		PolicyChoices:      slices.Contains(features, FeaturePolicyChoices),
 	}
 }
 

@@ -2,6 +2,8 @@ package engine
 
 import (
 	"encoding/json"
+	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -26,8 +28,14 @@ const (
 	storedComponent      = "component"
 	storedRegexComponent = "regex component"
 	storedRuleTarget     = "target" // the component list of a custom rule
+	storedOperator       = "operator"
+	storedTransform      = "transform"
 	// One name for the component lists of all paths, so a renamed path rule keeps its list.
-	storedPathTarget = "path target"
+	storedPathTarget  = "path target"
+	storedPathIP      = "path ip"
+	storedPathKey     = "path key"
+	storedFieldSource = "field source"
+	storedMatchPath   = "match path" // the match type and the path
 )
 
 // NewStoredConfig holds the values of the live rules_json that load returns. load runs only when a
@@ -36,12 +44,17 @@ func NewStoredConfig(load func() []byte) *StoredValues {
 	return &StoredValues{load: load, values: map[storedValue]bool{}, lists: map[string]int{}}
 }
 
-// NewStoredRule holds the regex conditions and the tuning target of a stored custom rule.
+// NewStoredRule holds the regex conditions, the operator and transform names and the tuning target
+// of a stored custom rule.
 func NewStoredRule(conds []RuleCondition, target TuningTarget) *StoredValues {
 	s := &StoredValues{values: map[storedValue]bool{}, lists: map[string]int{}}
 	for _, c := range conds {
 		if isRegexOperator(strings.ToLower(strings.TrimSpace(c.Operator))) {
 			s.values[storedValue{storedCondition, c.Value}] = true
+		}
+		s.values[storedValue{storedOperator, c.Operator}] = true
+		for _, t := range c.Transforms {
+			s.values[storedValue{storedTransform, t}] = true
 		}
 	}
 	s.addTarget(storedRuleTarget, target)
@@ -96,11 +109,29 @@ func (s *StoredValues) read() {
 			s.values[storedValue{l.name, strings.TrimSpace(e)}] = true
 		}
 	}
+	var paths []PathExceptionConfig
+	// A list that does not decode is left to the parser, which refuses it.
+	_ = json.Unmarshal(top["path_exceptions"], &paths)
+	for i := range paths {
+		s.values[storedValue{storedMatchPath, matchKind(paths[i].Match) + " " + paths[i].Path}] = true
+		for _, k := range paths[i].aesKeys() {
+			s.values[storedValue{storedPathKey, k.value}] = true
+		}
+		for _, fr := range paths[i].FieldRules {
+			s.values[storedValue{storedFieldSource, fr.Source}] = true
+		}
+		if ip := paths[i].IPRules; ip != nil {
+			for _, entry := range ip.IPs {
+				s.values[storedValue{storedPathIP, entry}] = true
+			}
+		}
+	}
 	for _, e := range pathLimits(top) {
 		if e.Match == "regex" {
 			s.values[storedValue{storedPath, e.Path}] = true
 		}
-		if e.Tuning != nil {
+		// The fields of an exemption do not let a later effect over the whole request keep them as its target.
+		if e.Tuning != nil && len(e.Tuning.Effect.SkipSemanticInTarget) == 0 {
 			s.addTarget(storedPathTarget, e.Tuning.Target)
 		}
 	}
@@ -115,6 +146,138 @@ func (s *StoredValues) addTarget(list string, t TuningTarget) {
 			s.values[storedValue{storedRegexComponent, c}] = true
 		}
 	}
+}
+
+// Operator is the name that op means, when the stored rule spells a known operator with other letter case or
+// with spaces around it; else op as it is. A save writes this, so that the rule then does what it says.
+func (s *StoredValues) Operator(op string) string {
+	if name, loose := meantOperator(op); loose && s.holds(storedOperator, op) {
+		return name
+	}
+	return op
+}
+
+// Transform is Operator for a transform name.
+func (s *StoredValues) Transform(t string) string {
+	if name, loose := meantTransform(t); loose && s.holds(storedTransform, t) {
+		return name
+	}
+	return t
+}
+
+// meantOperator is the known operator that op spells with other case or with spaces around it.
+func meantOperator(op string) (string, bool) {
+	name := strings.ToLower(strings.TrimSpace(op))
+	return name, name != op && knownConditionOperators[name]
+}
+
+func meantTransform(t string) (string, bool) {
+	name := strings.ToLower(strings.TrimSpace(t))
+	_, known := ValidTransforms[name]
+	return name, name != t && known
+}
+
+// agentReads reports whether the agent has something to read for a field name. The part before a colon counts in
+// any letter case, and nothing is trimmed.
+func agentReads(field string) bool {
+	base, name, named := strings.Cut(field, ":")
+	switch base = strings.ToLower(base); base {
+	case "header", "cookie", "form", "multipart", "param":
+		return name != ""
+	case "query":
+		return !named || name != ""
+	case "json":
+		return name == "" || strings.HasPrefix(name, "/")
+	}
+	_, known := conditionFieldBases[base]
+	return known
+}
+
+// SpellingProblems are the names that conditions carry and the agent does not know. It matches an operator and a
+// transform as written, so such an operator never holds (a negated one always does) and such a transform is
+// skipped, and it reads nothing for such a field. One line for each, which says what to write where a save
+// corrects the name.
+func SpellingProblems(conds []RuleCondition) []string {
+	var out []string
+	for i, c := range conds {
+		if !agentReads(c.Field) {
+			why := "is unknown and saving does not correct it"
+			if base, _, _ := strings.Cut(c.Field, ":"); strings.EqualFold(base, "json") {
+				why = `reads as empty, a JSON pointer starts with "/"`
+			}
+			out = append(out, fmt.Sprintf("condition %d does not depend on the request: field %.30q %s", i+1, c.Field, why))
+		}
+		if !knownConditionOperators[c.Operator] {
+			effect := "has no effect"
+			if c.Negate {
+				effect = "is negated and always holds"
+			}
+			if name, loose := meantOperator(c.Operator); loose {
+				out = append(out, fmt.Sprintf("condition %d %s: operator spelled %.30q, write %q", i+1, effect, c.Operator, name))
+			} else {
+				out = append(out, fmt.Sprintf("condition %d %s: operator %.30q is unknown and saving does not correct it", i+1, effect, c.Operator))
+			}
+		}
+		for _, t := range c.Transforms {
+			if _, known := ValidTransforms[t]; known {
+				continue
+			}
+			if name, loose := meantTransform(t); loose {
+				out = append(out, fmt.Sprintf("condition %d: a transform has no effect: spelled %.30q, write %q", i+1, t, name))
+			} else {
+				out = append(out, fmt.Sprintf("condition %d: a transform has no effect: %.30q is unknown and saving does not correct it", i+1, t))
+			}
+		}
+	}
+	return out
+}
+
+// CorrectedSpellings names the operators and transforms that stored spells so that they have no effect and
+// that saved has as they are meant. One line for each name.
+func CorrectedSpellings(stored, saved []RuleCondition) []string {
+	operators, transforms := map[string]bool{}, map[string]bool{}
+	for _, c := range saved {
+		operators[c.Operator] = true
+		for _, t := range c.Transforms {
+			transforms[t] = true
+		}
+	}
+	var out []string
+	note := func(kind, was, meant string, held map[string]bool) {
+		line := fmt.Sprintf("%s %.30q is now %q", kind, was, meant)
+		if !held[was] && held[meant] && !slices.Contains(out, line) {
+			out = append(out, line)
+		}
+	}
+	for _, c := range stored {
+		if name, loose := meantOperator(c.Operator); loose {
+			note("operator", c.Operator, name, operators)
+		}
+		for _, t := range c.Transforms {
+			if name, loose := meantTransform(t); loose {
+				note("transform", t, name, transforms)
+			}
+		}
+	}
+	return out
+}
+
+// Respelled is a copy of conds with those names as they are meant, for the checks of a dry run.
+func Respelled(conds []RuleCondition) []RuleCondition {
+	out := slices.Clone(conds)
+	for i := range out {
+		c := &out[i]
+		if name, loose := meantOperator(c.Operator); loose {
+			c.Operator = name
+		}
+		c.Transforms = slices.Clone(c.Transforms)
+		for j, t := range c.Transforms {
+			if name, loose := meantTransform(t); loose {
+				c.Transforms[j] = name
+			}
+		}
+	}
+	return out
 }
 
 // uaList is one User-Agent list of a rules_json. The agent joins the entries of a joined list into

@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"fmt"
 	"github.com/google/uuid"
 	"testing"
 	"time"
@@ -141,6 +142,43 @@ func TestStableTraceIdentitySeparatesSameMicrosecondOutcomes(t *testing.T) {
 
 // flushWithOutcomes writes a batch and then its outcome updates, as the two writers do, on a store
 // that runs no outcome writer.
+// The program path and whether it was confirmed come back from every event query; an event without a
+// path has neither column set.
+func TestDBTraceEventProgramPath(t *testing.T) {
+	pool, agent, _ := hostRowsDB(t)
+	ctx := context.Background()
+	store := &HostEventStore{pool: pool}
+	now := time.Now()
+	row := func(pid int, path string, onHost bool) secWriteEntry {
+		return secWriteEntry{agentID: agent, e: TraceEventRow{PID: pid, EventTime: now.Add(time.Duration(pid) * time.Millisecond),
+			Category: "process", Severity: 3, SeverityName: "high", ExePath: path, ExeOnHost: onHost}}
+	}
+	flushWithOutcomes(store, []secWriteEntry{row(1, "/opt/a/agent", true), row(2, "/opt/b\x00/agent", false), row(3, "", false)})
+	want := map[int]string{1: "/opt/a/agent true", 2: "/opt/b\uFFFD/agent false", 3: " false"}
+	for name, query := range map[string]func() ([]TraceEventRow, error){
+		"recent":   func() ([]TraceEventRow, error) { return store.QuerySecurityEvents(ctx, agent, 10) },
+		"category": func() ([]TraceEventRow, error) { return store.QuerySecurityEventsByCategory(ctx, agent, "process", 10) },
+		"since": func() ([]TraceEventRow, error) {
+			return store.QuerySecurityEventsSince(ctx, agent, now.Add(-time.Minute), 10, 0)
+		},
+		"many agents": func() ([]TraceEventRow, error) { return store.QuerySecurityEventsMulti(ctx, []string{agent}, 0, 10) },
+	} {
+		rows, err := query()
+		if err != nil || len(rows) != 3 {
+			t.Fatalf("%s: %d rows, %v", name, len(rows), err)
+		}
+		for _, got := range rows {
+			if have := fmt.Sprintf("%s %v", got.ExePath, got.ExeOnHost); have != want[got.PID] {
+				t.Errorf("%s: pid %d has %q, want %q", name, got.PID, have, want[got.PID])
+			}
+		}
+	}
+	var empty int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM host_security_events WHERE agent_id=$1 AND exe_path IS NULL AND exe_on_host IS NULL`, agent).Scan(&empty); err != nil || empty != 1 {
+		t.Fatalf("%d rows with neither column set (%v), want 1", empty, err)
+	}
+}
+
 func flushWithOutcomes(s *HostEventStore, batch []secWriteEntry) {
 	s.outCh = make(chan secWriteEntry, 3*len(batch))
 	s.flushSecurityBatch(batch)

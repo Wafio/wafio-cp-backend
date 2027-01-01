@@ -179,7 +179,7 @@ func TestValidateTuningRule(t *testing.T) {
 				{Field: "form:q", Operator: "exists"},
 			},
 		},
-		Target: engine.TuningTarget{Components: []string{"form:q", "request"}, Match: "exact"},
+		Target: engine.TuningTarget{Components: []string{"request"}, Match: "exact"},
 		Effect: engine.TuningEffect{
 			SkipSemantic: []string{"sql"},
 			ScanMode:     "crs_only",
@@ -212,15 +212,20 @@ func TestValidateTuningRule(t *testing.T) {
 		}
 	}
 
-	// regex match mode validates the component as a pattern
+	// The effect covers the whole request: a target that names a part of it is refused, and stays only
+	// in a rule that is stored with it.
 	rr := good
 	rr.Target = engine.TuningTarget{Components: []string{"query:^priv_"}, Match: "regex"}
-	if err := engine.ValidateTuningRule(rr); err != nil {
-		t.Errorf("regex target rejected: %v", err)
+	if err := engine.ValidateTuningRule(rr); err == nil || !strings.Contains(err.Error(), "covers the whole request") {
+		t.Errorf("target with a part of the request: %v", err)
+	}
+	stored := engine.NewStoredRule(nil, rr.Target)
+	if err := engine.ValidateTuningRuleReplacing(rr, stored); err != nil {
+		t.Errorf("stored target refused: %v", err)
 	}
 	rr.Target.Components = []string{"query:^(["}
-	if err := engine.ValidateTuningRule(rr); err == nil {
-		t.Error("invalid regex target must be rejected")
+	if err := engine.ValidateTuningRule(rr); err == nil || !strings.Contains(err.Error(), "not a valid regex") {
+		t.Errorf("invalid regex target: %v", err)
 	}
 }
 

@@ -417,7 +417,7 @@ func TestDBHostEnrollRefusesKeyRotatedBeforeLock(t *testing.T) {
 }
 
 // The same agent identity enrolled on two hosts at once: the host-row locks
-// do not serialise different hosts, the unique index does -- exactly one
+// do not serialise different hosts, the lock on the name does -- exactly one
 // enrollment wins, the other is AGENT_NAME_TAKEN.
 func TestDBHostEnrollSameNameRace(t *testing.T) {
 	repo := enrollDB(t)

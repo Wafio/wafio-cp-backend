@@ -83,7 +83,8 @@ func TestIdentityMigrationMatchesBuiltins(t *testing.T) {
 	// TestRuntimeNoiseMigrationMatchesBuiltins; 000121:
 	// TestWAFAgentTLSKeyMigrationMatchesBuiltins; 000125:
 	// TestWAFAgentTLSKeyDirMigrationMatchesBuiltins; 000129:
-	// TestSystemdCredentialMigrationMatchesBuiltins).
+	// TestSystemdCredentialMigrationMatchesBuiltins; 000136:
+	// TestHostSecurityAgentMigrationMatchesBuiltins).
 	later := map[string]bool{tlsKeyRuleName: true}
 	for _, name := range tlsKeyDirRuleNames() {
 		later[name] = true
@@ -107,6 +108,17 @@ func TestIdentityMigrationMatchesBuiltins(t *testing.T) {
 		later[r.Name] = true
 	}
 	for _, r := range systemdCredentialRules("p") {
+		later[r.Name] = true
+	}
+	for _, r := range hostSecurityAgentRules("p") {
+		later[r.Name] = true
+	}
+	// 000142: TestDBToolReadsMigration.
+	for _, r := range toolReadRules("p") {
+		later[r.Name] = true
+	}
+	// 000143: TestDBServiceReadsMigration.
+	for _, r := range serviceReadRules("p") {
 		later[r.Name] = true
 	}
 	for _, r := range builtinRules("p", "h") {
@@ -225,7 +237,7 @@ func TestIdentityMigrationPreservesEnabledState(t *testing.T) {
 		if got.Action != want.Action || string(gc) != string(wc) || !slices.Equal(got.Tags, want.Tags) || got.Description != want.Description {
 			t.Errorf("%s differs from the seeded library:\n got %s %s %v\nwant %s %s %v", want.Name, got.Action, gc, got.Tags, want.Action, wc, want.Tags)
 		}
-		if got.Enabled == wantDisabled[want.Name] {
+		if got.Enabled != (want.Enabled && !wantDisabled[want.Name]) {
 			t.Errorf("%s: enabled=%v after migration", want.Name, got.Enabled)
 		}
 	}

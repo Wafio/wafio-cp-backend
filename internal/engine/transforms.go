@@ -7,14 +7,17 @@ package engine
 // allocation-light. Transform names follow the common t:* naming.
 
 import (
+	"bytes"
 	"crypto/md5"
 	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"html"
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // Transform converts an input string into a normalized output string.
@@ -49,17 +52,6 @@ var ValidTransforms = map[string]Transform{
 	"sha1":                 sha1Hex,
 	"sha256":               sha256Hex,
 	"length":               func(s string) string { return strconv.Itoa(len(s)) },
-}
-
-// applyTransformsSafe applies transforms at evaluation time, silently skipping
-// unknown names (a saved rule must never fail closed because of a typo).
-func applyTransformsSafe(input string, names []string) string {
-	for _, name := range names {
-		if t, ok := ValidTransforms[name]; ok {
-			input = t(input)
-		}
-	}
-	return input
 }
 
 // ---------------------------------------------------------------------------
@@ -146,13 +138,19 @@ func urlDecode(s string) string {
 	return b.String()
 }
 
-// urlDecodeUni decodes %uHHHH escapes (IIS-style) and then %XX sequences.
-func urlDecodeUni(s string) string {
+// urlDecodeUni decodes %uHHHH escapes (IIS-style) and then %XX sequences. The full width forms,
+// %uFF01 to %uFF5E, give the ASCII character, as classic ASP reads them.
+func urlDecodeUni(s string) string { return decodeUni(s, true) }
+
+func decodeUni(s string, fullWidthAsASCII bool) string {
 	var b strings.Builder
 	b.Grow(len(s))
 	for i := 0; i < len(s); {
 		if s[i] == '%' && i+6 <= len(s) && (s[i+1] == 'u' || s[i+1] == 'U') {
 			if v, ok := decodeHexRun(s[i+2:], 4); ok && isValidRuneValue(v) {
+				if fullWidthAsASCII && 0xFF01 <= v && v <= 0xFF5E {
+					v -= 0xFEE0
+				}
 				b.WriteRune(rune(v))
 				i += 6
 				continue
@@ -168,77 +166,109 @@ func urlDecodeUni(s string) string {
 // entity / escape decoding
 // ---------------------------------------------------------------------------
 
-var htmlNamedEntities = map[string]rune{
-	"amp": '&', "lt": '<', "gt": '>', "quot": '"', "apos": '\'',
-	"nbsp": 0x00A0, "copy": 0x00A9, "reg": 0x00AE, "trade": 0x2122,
-	"hellip": 0x2026, "mdash": 0x2014, "ndash": 0x2013,
-	"laquo": 0x00AB, "raquo": 0x00BB, "euro": 0x20AC,
-	"pound": 0x00A3, "yen": 0x00A5, "cent": 0x00A2,
-	"sect": 0x00A7, "para": 0x00B6, "middot": 0x00B7,
-	"bull": 0x2022, "dagger": 0x2020, "deg": 0x00B0,
-	"plusmn": 0x00B1, "frac12": 0x00BD, "times": 0x00D7, "divide": 0x00F7,
-}
-
-// htmlEntityDecode decodes common named entities plus decimal/hex numeric
-// references, with or without the trailing semicolon.
+// htmlEntityDecode decodes the character references of HTML, named or numeric, with or without ';'. A name
+// without ';' stays where the text after it can go on as a parameter name (a letter, a digit, =, _, -, ., [, % or +),
+// so &notify_url= in a query string is left alone. A number that is no code point stays as written.
 func htmlEntityDecode(s string) string {
-	if !strings.ContainsRune(s, '&') {
+	var b strings.Builder
+	from := 0
+	// A reference holds no second '&', so none of these lies inside the one before.
+	for at := 0; ; at++ {
+		i := strings.IndexByte(s[at:], '&')
+		if i < 0 {
+			break
+		}
+		at += i
+		if text, n := characterReference(s[at+1:]); n > 0 {
+			b.WriteString(s[from:at])
+			b.WriteString(text)
+			from = at + 1 + n
+		}
+	}
+	if from == 0 {
 		return s
 	}
-	var b strings.Builder
-	b.Grow(len(s))
-	for i := 0; i < len(s); {
-		if s[i] != '&' {
-			b.WriteByte(s[i])
-			i++
-			continue
-		}
-		end := -1
-		for j := i + 1; j < len(s) && j <= i+10; j++ {
-			if s[j] == ';' {
-				end = j
-				break
-			}
-			if s[j] == '&' {
-				break
-			}
-		}
-		if end == -1 {
-			b.WriteByte('&')
-			i++
-			continue
-		}
-		name := s[i+1 : end]
-		if r, ok := htmlNamedEntities[name]; ok {
-			b.WriteRune(r)
-			i = end + 1
-			continue
-		}
-		if len(name) > 1 && name[0] == '#' {
-			var v int64
-			var ok bool
-			if name[1] == 'x' || name[1] == 'X' {
-				v, ok = decodeHexRun(name[2:], len(name)-2)
-			} else {
-				var err error
-				v, err = strconv.ParseInt(name[1:], 10, 32)
-				ok = err == nil && v >= 0
-			}
-			if ok && isValidRuneValue(v) {
-				b.WriteRune(rune(v))
-				i = end + 1
-				continue
-			}
-		}
-		b.WriteByte('&')
-		i++
-	}
+	b.WriteString(s[from:])
 	return b.String()
 }
 
-// jsDecode decodes basic JavaScript escapes: \xHH, \uHHHH and the single-char
+// longestEntityName is the longest name of the HTML table, without ';'.
+const longestEntityName = 31
+
+// characterReference returns the text of the reference that s, the bytes after '&', starts with, and its length,
+// which is 0 when there is none.
+func characterReference(s string) (string, int) {
+	if s != "" && s[0] == '#' {
+		r, n := numericReference(s[1:])
+		if n == 0 {
+			return "", 0
+		}
+		return string(r), n + 1
+	}
+	n := 0
+	for n < len(s) && n <= longestEntityName && s[n] != '_' && isWordByte(s[n]) {
+		n++
+	}
+	if n == 0 {
+		return "", 0
+	}
+	ref := "&" + s[:n]
+	if n < len(s) && s[n] == ';' {
+		// UnescapeString also takes a shorter name at the start and keeps the rest, which is then longer than the
+		// two code points a name can stand for.
+		if text := html.UnescapeString(ref + ";"); text != ref+";" && utf8.RuneCountInString(text) <= 2 {
+			return text, n + 1
+		}
+	} else if n < len(s) && strings.IndexByte("=_-.[%+", s[n]) >= 0 {
+		return "", 0
+	}
+	if text := html.UnescapeString(ref); utf8.RuneCountInString(text) == 1 {
+		return text, n
+	}
+	return "", 0
+}
+
+// numericReference reads what follows "&#": the code point and the length, which is 0 when there is none.
+func numericReference(s string) (rune, int) {
+	base, start, sign := 10, 0, byte(0)
+	if s != "" {
+		switch s[0] {
+		case 'x', 'X':
+			base, start = 16, 1
+		case '+', '-':
+			// A decimal number may have a sign where ';' ends it.
+			start, sign = 1, s[0]
+		}
+	}
+	value, end := 0, start
+	for ; end < len(s); end++ {
+		d, ok := unhexVal(s[end])
+		if !ok || int(d) >= base {
+			break
+		}
+		if value <= unicode.MaxRune {
+			value = value*base + int(d)
+		}
+	}
+	digits, terminated := end-start, end < len(s) && s[end] == ';'
+	// Without digits only "&#x;" is a number, and it is 0.
+	if !terminated && (sign != 0 || digits == 0) || digits == 0 && base != 16 {
+		return 0, 0
+	}
+	if value > unicode.MaxRune || sign == '-' && value != 0 || !utf8.ValidRune(rune(value)) {
+		return 0, 0
+	}
+	if terminated {
+		end++
+	}
+	return rune(value), end
+}
+
+// jsDecode decodes basic JavaScript escapes: \xHH, \uHHHH, \u{…} and the single-char
 // escapes \n \t \r \b \f \v \0 \' \" \\ \/. Unknown escapes drop the backslash.
-func jsDecode(s string) string {
+func jsDecode(s string) string { return decodeJS(s, true) }
+
+func decodeJS(s string, braces bool) string {
 	if !strings.ContainsRune(s, '\\') {
 		return s
 	}
@@ -288,9 +318,9 @@ func jsDecode(s string) string {
 			b.WriteByte('\\') // undecodable escape: keep verbatim
 			i++
 		case 'u':
-			if v, ok := decodeHexRun(s[i+2:], 4); ok && isValidRuneValue(v) {
-				b.WriteRune(rune(v))
-				i += 6
+			if v, n, ok := jsUnicodeEscape(s[i+2:], braces); ok {
+				b.WriteRune(v)
+				i += 2 + n
 				continue
 			}
 			b.WriteByte('\\') // undecodable escape: keep verbatim
@@ -301,6 +331,29 @@ func jsDecode(s string) string {
 		}
 	}
 	return b.String()
+}
+
+// jsUnicodeEscape reads what follows "\u": four hex digits, or, with braces, "{…}" with any number of
+// them. It returns the character and the bytes read.
+func jsUnicodeEscape(s string, braces bool) (rune, int, bool) {
+	if !braces || !strings.HasPrefix(s, "{") {
+		v, ok := decodeHexRun(s, 4)
+		return rune(v), 4, ok && isValidRuneValue(v)
+	}
+	var v int64
+	for j := 1; j < len(s); j++ {
+		if s[j] == '}' {
+			return rune(v), j + 1, j > 1 && isValidRuneValue(v)
+		}
+		h, ok := unhexVal(s[j])
+		if !ok {
+			break
+		}
+		if v = v<<4 | int64(h); v > unicode.MaxRune {
+			break
+		}
+	}
+	return 0, 0, false
 }
 
 // cssDecode decodes CSS escapes: \HHHHHH (1-6 hex digits, one optional
@@ -350,9 +403,8 @@ func cssDecode(s string) string {
 	return b.String()
 }
 
-// base64Decode decodes standard base64 (padded or raw). Invalid input is
-// returned unchanged (best-effort, AWS BASE64_DECODE semantics).
-func base64Decode(s string) string {
+// base64Strict decodes standard base64, padded or raw, and returns anything else as it is.
+func base64Strict(s string) string {
 	trimmed := strings.TrimSpace(s)
 	if trimmed == "" {
 		return s
@@ -364,6 +416,41 @@ func base64Decode(s string) string {
 		return string(out)
 	}
 	return s
+}
+
+// base64Decode decodes only where the whole value is base64: the standard or the URL alphabet, with or without
+// padding, and with white space or line breaks between groups of four. Anything else stays as it is.
+func base64Decode(s string) string {
+	// An empty result of white space alone is what base64Strict returns as it is.
+	if plain := base64Strict(s); plain != s {
+		return plain
+	}
+	// The other forms count only where they give text, so that a phrase of plain words does not turn into noise.
+	pieces := strings.FieldsFunc(s, func(r rune) bool { return strings.ContainsRune(" \t\n\r\f\v", r) })
+	if len(pieces) == 0 {
+		return s
+	}
+	// Words are not base64: only the last piece may hold part of a group of four.
+	for _, piece := range pieces[:len(pieces)-1] {
+		if len(piece)%4 != 0 {
+			return s
+		}
+	}
+	digits := strings.Join(pieces, "")
+	body := strings.TrimRight(digits, "=")
+	if padding := len(digits) - len(body); padding > 2 || padding > 0 && len(digits)%4 != 0 {
+		return s
+	}
+	encoding := base64.RawStdEncoding
+	if strings.ContainsAny(body, "-_") {
+		encoding = base64.RawURLEncoding
+	}
+	out, err := encoding.DecodeString(body)
+	binary := func(r rune) bool { return unicode.IsControl(r) && r != '\t' && r != '\n' && r != '\r' }
+	if err != nil || len(out) == 0 || !utf8.Valid(out) || bytes.ContainsFunc(out, binary) {
+		return s
+	}
+	return string(out)
 }
 
 // hexDecode decodes an even-length hex string; anything else is returned

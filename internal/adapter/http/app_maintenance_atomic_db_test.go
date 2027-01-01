@@ -289,7 +289,7 @@ func TestDBAppMaintenanceAssignmentRefusal(t *testing.T) {
 	}
 	report := func(agent string, v *bool) {
 		t.Helper()
-		if err := m.repo.EBPF.UpdateAgentFeatures(ctx, m.project, agent, nil, v, nil, nil, true); err != nil {
+		if err := m.repo.EBPF.UpdateAgentFeatures(ctx, m.project, agent, nil, v, nil, nil, nil, true); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -539,7 +539,10 @@ type fakeSizer struct {
 	calls atomic.Int32
 }
 
-func (f *fakeSizer) BundleBytes(context.Context, string, string, func([]repository.WAFBundleAppRow) []repository.WAFBundleAppRow) (int, error) {
+func (f *fakeSizer) BundleBytes(_ context.Context, _, _ string, edit func([]repository.WAFBundleAppRow) []repository.WAFBundleAppRow) (int, error) {
+	if edit == nil { // the bundle before the save
+		return 0, f.err
+	}
 	f.calls.Add(1)
 	return f.size, f.err
 }

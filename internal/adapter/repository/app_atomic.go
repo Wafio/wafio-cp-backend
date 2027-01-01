@@ -89,18 +89,21 @@ func asPlainListenerConflict(err error) error {
 // changes. A save that sends the listen fields it already has is not checked again.
 //
 // A save that waits for those locks holds a pool connection, so it takes a place among the open
-// transactions of its kind (enterNestedTx) whenever it takes them.
+// transactions of its kind (enterNestedTx) whenever it takes them. Any other save waits for its turn
+// before it takes a connection.
 func (r *AppRepo) UpdateAtomic(ctx context.Context, projectID, appID string, patch AppPatch,
 	admit func(stored domain.Maintenance, agentID, mode string) error) error {
 	listener := patch.touchesListener()
 	locked := admit != nil || listener
+	wait := func() (func(), error) { return r.gate.turnToSave(ctx, projectID) }
 	if locked {
-		leave, err := enterNestedTx(ctx)
-		if err != nil {
-			return err
-		}
-		defer leave()
+		wait = func() (func(), error) { return enterNestedTx(ctx) }
 	}
+	leave, err := wait()
+	if err != nil {
+		return err
+	}
+	defer leave()
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -144,15 +147,11 @@ func (r *AppRepo) UpdateAtomic(ctx context.Context, projectID, appID string, pat
 		value := string(patch.ProxyConfig)
 		proxy = &value
 	}
-	// A proxy_config without body_spool keeps the stored one: a client that does not know the key
-	// sends the object without it.
 	result, err := tx.Exec(ctx, `UPDATE apps SET name=COALESCE($3,name), listen_host=COALESCE($4,listen_host),
  listen_port=COALESCE($5,listen_port), upstream_url=COALESCE($6,upstream_url),
  fcgi_doc_root=COALESCE($7,fcgi_doc_root), fcgi_index=COALESCE($8,fcgi_index),
  proxy_config=CASE WHEN $9::jsonb IS NULL THEN proxy_config
-  WHEN $9::jsonb->>'body_spool' IS NULL AND proxy_config ? 'body_spool'
-  THEN COALESCE(NULLIF($9::jsonb, 'null'), '{}') || jsonb_build_object('body_spool', proxy_config->'body_spool')
-  ELSE $9::jsonb END, fcgi_keep_conn=COALESCE($10,fcgi_keep_conn),
+  ELSE `+writtenProxyConfig("$9")+` END, fcgi_keep_conn=COALESCE($10,fcgi_keep_conn),
  updated_at=NOW() WHERE id=$1 AND project_id=$2`,
 		appID, projectID, patch.Name, patch.ListenHost, patch.ListenPort, patch.Upstream, patch.FCGIDocRoot, patch.FCGIIndex, proxy,
 		patch.FCGIKeepConn)
@@ -186,6 +185,9 @@ func (r *AppRepo) UpdateAtomic(ctx context.Context, projectID, appID string, pat
  SELECT agent_id,1,NOW() FROM waf_agent_apps WHERE app_id=$1 AND enabled=TRUE
  ON CONFLICT(agent_id) DO UPDATE SET generation=waf_agent_bundles.generation+1,updated_at=NOW()`, appID)
 	if err != nil {
+		return err
+	}
+	if err := r.gate.admit(ctx, tx, projectID, appID); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

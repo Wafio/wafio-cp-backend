@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -60,8 +61,9 @@ var helloFeatureSets = map[string][]string{
 	"no features":           nil,
 }
 
-// Every agent gets the normalized bundle whatever it reports in Hello: an agent that sends no features
-// gets the Rust agent's bundle, and the keys the feature gates used to rewrite stay.
+// A bundle that names no good bot reaches every agent as the normalized one, whatever it reports in
+// Hello: an agent that sends no features gets the Rust agent's bundle, and the keys the feature gates
+// used to rewrite stay.
 func TestBundleIsTheSameForEveryAgent(t *testing.T) {
 	in := compactJSON(t, gatedKeysBundle)
 	want, legacy := engine.NormalizeBundle(in)
@@ -97,8 +99,8 @@ func TestBundleIsTheSameForEveryAgent(t *testing.T) {
 	}
 }
 
-// Over the real stream the initial bundle and a push are byte for byte the same for every set of Hello
-// features, and for an agent that reconnects with the generation it holds.
+// Over the real stream the initial bundle and a push of such a bundle are byte for byte the same for
+// every set of Hello features, and for an agent that reconnects with the generation it holds.
 func TestStreamBundleDoesNotFollowHelloFeatures(t *testing.T) {
 	env := newE2EEnv(t)
 	full := compactJSON(t, gatedKeysBundle)
@@ -146,5 +148,58 @@ func TestStreamBundleDoesNotFollowHelloFeatures(t *testing.T) {
 		go env.s.PushBundleToProject(e2eProject)
 		wantBundle(st, gen)
 		cancel()
+	}
+}
+
+type oneBundle []byte
+
+func (b oneBundle) LoadBundle(context.Context, string, string) ([]byte, int64, error) {
+	return b, 9, nil
+}
+
+// Replicas of one agent name get the document in the form each of them reads.
+func TestOlderAgentsGetTheCrawlerNames(t *testing.T) {
+	stored := []byte(`{"generation":9,"good_bot_ranges":{"google":["11.0.2.0/32"],"bing":["11.0.2.1/32"],` +
+		`"apple":["11.0.2.2/32"],"duckduckgo":["11.0.2.3/32"]},"rules_json":` + string(engine.NewProjectRulesJSON()) + `}`)
+	s := NewServer(nil, oneBundle(stored), NewDecisionBroker())
+	add := func(host string, features ...string) (*streamHandle, *sentLog) {
+		log := &sentLog{}
+		h := &streamHandle{projectID: e2eProject, credentialID: sharedCred, agentName: "edge", hostname: host, peerIP: host,
+			agentKind: "waf", features: features, send: log.send}
+		s.registerStream(h)
+		return h, log
+	}
+	old, oldLog := add("a", engine.FeatureEdgeCache)
+	current, currentLog := add("b", engine.FeatureBotScore)
+	s.PushBundleToProject(e2eProject)
+
+	sent := func(log *sentLog) *agentv1.BundleUpdate {
+		log.mu.Lock()
+		defer log.mu.Unlock()
+		if len(log.msgs) != 1 {
+			t.Fatalf("%d messages", len(log.msgs))
+		}
+		return log.msgs[0].GetBundle()
+	}
+	normalized, _ := engine.NormalizeBundle(stored)
+	for name, got := range map[string][]byte{"pushed": sent(currentLog).GetBundleJson(), "on connect": current.bundleForAgent(stored)} {
+		if string(got) != string(normalized) {
+			t.Errorf("%s to an agent with bot_score: not the stored document", name)
+		}
+	}
+	for name, got := range map[string][]byte{"pushed": sent(oldLog).GetBundleJson(), "on connect": old.bundleForAgent(stored)} {
+		for _, crawler := range []string{"Googlebot", "bingbot", "Applebot", "DuckDuckBot"} {
+			if !strings.Contains(string(got), `"`+crawler+`"`) {
+				t.Errorf("%s to an older agent: no %s in the allowlist", name, crawler)
+			}
+		}
+	}
+
+	// While the control plane has no list, the agent that scores bots needs the names too.
+	bare := []byte(`{"generation":9,"rules_json":` + string(engine.NewProjectRulesJSON()) + `}`)
+	for _, h := range []*streamHandle{old, current} {
+		if got := string(h.bundleForAgent(bare)); !strings.Contains(got, `"Googlebot"`) {
+			t.Errorf("features %v, no list fetched: no Googlebot in %s", h.features, got)
+		}
 	}
 }

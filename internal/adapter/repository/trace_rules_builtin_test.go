@@ -75,6 +75,17 @@ func TestBuiltinRulePredicates(t *testing.T) {
 		t.Fatal(err)
 	}
 	migration = append(migration, credentialMountMigration...)
+	migration = append(migration, hostSecuritySQL(t, hostSecurityUpFile)...)
+	toolReadMigration, err := os.ReadFile("../../../migrations/000142_tool_reads.up.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	migration = append(migration, toolReadMigration...)
+	serviceReadMigration, err := os.ReadFile("../../../migrations/000143_incident_rules.up.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	migration = append(migration, serviceReadMigration...)
 	for _, rule := range builtinRules("project", "host") {
 		if err := rule.Validate(); err != nil {
 			t.Errorf("%s: %v", rule.Name, err)

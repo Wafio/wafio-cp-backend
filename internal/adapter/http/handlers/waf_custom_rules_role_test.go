@@ -59,6 +59,55 @@ func TestCustomRuleTuningLegacyAndCurrentShapesAccepted(t *testing.T) {
 	}
 }
 
+// Names and descriptions are in every list and go to every agent, so a save refuses one of a megabyte, by characters and not by bytes.
+func TestLongNamesAndDescriptionsAreRefused(t *testing.T) {
+	app := customRulesTestApp()
+	long := strings.Repeat("a", 1<<20)
+	for _, call := range [][2]string{{"POST", ""}, {"PUT", "/r1"}} {
+		for _, body := range []string{`{"name":"` + long + `","mode":"gui"}`, `{"name":"n","description":"` + long + `","mode":"gui"}`} {
+			status, got := doJSON(t, app, call[0], "/api/projects/p1/apps/a1/custom-rules"+call[1], "member", body)
+			if status != fiber.StatusBadRequest || got["code"] != "VALIDATION_FAILED" {
+				t.Errorf("%s of %s...: %d %v, want 400 VALIDATION_FAILED", call[0], body[:24], status, got)
+			}
+		}
+	}
+	if err := errLongText(strings.Repeat("名", maxNameChars), strings.Repeat("名", maxDescriptionChars)); err != nil {
+		t.Errorf("the longest name and description are refused: %v", err)
+	}
+	rule := detectionRuleInput{Name: long, Action: domain.RuleActionSuppress, Conditions: []domain.RuleCondition{{Field: "comm", Op: "eq", Value: "a"}}}
+	if _, err := validateDetectionRuleInput(rule, "p1", "h1"); err == nil || !strings.Contains(err.msg, "longer than") {
+		t.Errorf("a runtime rule with a long name: %v", err)
+	}
+}
+
+// A rule goes to every agent of its application or host as a whole, so its size counts and not that of single texts.
+func TestLargeRulesAreRefused(t *testing.T) {
+	app := customRulesTestApp()
+	long := strings.Repeat("a", 1<<20)
+	blanks := strings.Repeat(" ", 1<<20)
+	for _, body := range []string{
+		`"mode":"gui","action":"log","conditions":[{"field":"header:` + long + `","operator":"equals","value":"1"}]`,
+		`"mode":"gui","action":"log","conditions":[{"field":"json","operator":"equals","value":"1","body_scope":"all` + blanks + `"}]`,
+		`"mode":"tuning","tuning":{"effect":{"skip_semantic":["sql` + blanks + `"]}}`,
+	} {
+		status, got := doJSON(t, app, "POST", "/api/projects/p1/apps/a1/custom-rules", "member", `{"name":"n",`+body+`}`)
+		if text, _ := got["error"].(string); status != fiber.StatusBadRequest || !strings.Contains(text, "larger than 256 KB") {
+			t.Errorf("%s...: %d %v, want 400", body[:60], status, got["error"])
+		}
+	}
+	rule := func(value string, tags ...string) detectionRuleInput {
+		return detectionRuleInput{Name: "n", Action: domain.RuleActionSuppress, Tags: tags, Conditions: []domain.RuleCondition{{Field: "comm", Op: "eq", Value: value}}}
+	}
+	for _, in := range []detectionRuleInput{rule(long), rule("a", long), rule("a", slices.Repeat([]string{"tag"}, 60_000)...)} {
+		if _, err := validateDetectionRuleInput(in, "p1", "h1"); err == nil || !strings.Contains(err.msg, "larger than 256 KB") {
+			t.Errorf("a runtime rule of a megabyte: %v", err)
+		}
+	}
+	if _, err := validateDetectionRuleInput(rule(long[:250<<10], "a"), "p1", "h1"); err != nil {
+		t.Errorf("a runtime rule of 250 KB is refused: %v", err)
+	}
+}
+
 // A weaken from before the action key is never refused; a save stores action "log" when it lowered
 // scores or raised the block threshold and nothing otherwise.
 func TestWeakenOfAStoredTuningRuleBecomesAction(t *testing.T) {

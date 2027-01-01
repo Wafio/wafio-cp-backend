@@ -8,27 +8,36 @@ import (
 )
 
 type stepRecorder struct {
-	steps int
-	err   error
+	version uint
+	steps   int
+	err     error
 }
 
-func (r *stepRecorder) Steps(steps int) error { r.steps = steps; return r.err }
+func (r *stepRecorder) Version() (uint, bool, error) { return r.version, false, nil }
+
+func (r *stepRecorder) Steps(steps int) error {
+	if r.err == nil {
+		r.version, r.steps = r.version-1, r.steps+steps
+	}
+	return r.err
+}
 
 func TestRollbackUsesOnlyRequestedSteps(t *testing.T) {
+	once := func(op func() error) error { return op() }
 	for _, steps := range []int{1, 3} {
-		r := &stepRecorder{}
-		if err := rollbackSteps(r, steps); err != nil || r.steps != -steps {
+		r := &stepRecorder{version: 9}
+		if err := rollbackSteps(r, once, steps); err != nil || r.steps != -steps {
 			t.Fatalf("rollback %d: invoked %d, error %v", steps, r.steps, err)
 		}
 	}
 	for _, steps := range []int{0, -1} {
-		r := &stepRecorder{}
-		if err := rollbackSteps(r, steps); err == nil || r.steps != 0 {
+		r := &stepRecorder{version: 9}
+		if err := rollbackSteps(r, once, steps); err == nil || r.steps != 0 {
 			t.Fatalf("invalid step count %d reached database", steps)
 		}
 	}
 	want := errors.New("migration failed")
-	if err := rollbackSteps(&stepRecorder{err: want}, 1); !errors.Is(err, want) {
+	if err := rollbackSteps(&stepRecorder{version: 9, err: want}, once, 1); !errors.Is(err, want) {
 		t.Fatalf("rollback error lost: %v", err)
 	}
 }

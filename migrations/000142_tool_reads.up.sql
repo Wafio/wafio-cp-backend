@@ -1,0 +1,26 @@
+-- 000142_tool_reads (runtime-security noise)
+--
+-- Two reads by ordinary tools opened an incident each time: a thread listing (ps -eL) reads
+-- /proc/<pid>/task/<tid>/environ, and the PostgreSQL client commands of Debian and Ubuntu, one Perl
+-- script, look into /etc/shadow.
+--
+-- Three new built-ins that keep those events at MEDIUM. The thread rule goes to the hosts that have the
+-- process viewer rule, on or off as that one is. No existing row is written. Hosts seeded after this
+-- migration get the same rules from builtinRules (trace_rules_builtin.go).
+
+INSERT INTO trace_detection_rules
+  (project_id, host_id, name, description, built_in, action, conditions, severity_override, priority, tags)
+SELECT s.project_id, s.host_id, 'Downgrade PostgreSQL client account reads by root', 'On Debian and Ubuntu psql, pg_dump and the other PostgreSQL client commands are one Perl script (pg_wrapper), and Perl reads /etc/shadow when it looks up an account. Kept at MEDIUM and tagged, only for root, these command names, the system Perl at /usr/bin/perl confirmed on the host and a read-only open that did not fail. Another program, a write, any other file and a user who is not root keep their severity.', true, 'downgrade', '[{"field":"comm","op":"in","value":["clusterdb","createdb","createlang","createuser","dropdb","droplang","dropuser","pg_archiveclean","pg_basebackup","pg_dump","pg_dumpall","pg_receivewal","pg_receivexlog","pg_recvlogical","pg_restore","pgbench","psql","reindexdb","vacuumdb","vacuumlo"]},{"field":"exe_path","op":"eq","value":"/usr/bin/perl"},{"field":"event_name","op":"eq","value":"openat"},{"field":"filename","op":"eq","value":"/etc/shadow"},{"field":"uid","op":"eq","value":0},{"field":"ret_val","op":"gte","value":0},{"field":"event_name","op":"eq","value":"openat"},{"field":"flags","op":"bit_none","value":579}]'::jsonb, 2, 80, ARRAY(SELECT jsonb_array_elements_text('["postgresql","auth","expected"]'::jsonb))
+FROM (SELECT DISTINCT project_id, host_id FROM trace_detection_rules WHERE built_in AND host_id IS NOT NULL) s
+WHERE NOT EXISTS (SELECT 1 FROM trace_detection_rules r WHERE r.project_id = s.project_id AND r.host_id = s.host_id AND r.name = 'Downgrade PostgreSQL client account reads by root' AND r.built_in);
+INSERT INTO trace_detection_rules
+  (project_id, host_id, name, description, built_in, action, conditions, severity_override, priority, tags)
+SELECT s.project_id, s.host_id, 'Downgrade refused PostgreSQL client account reads', 'The same Perl script run by a user who is not root, such as postgres, is refused /etc/shadow. Kept at MEDIUM and tagged, only for these command names, the system Perl at /usr/bin/perl confirmed on the host and a read-only open that was refused, also when a web server started it. A read that succeeds, another program and a write keep their severity.', true, 'downgrade', '[{"field":"comm","op":"in","value":["clusterdb","createdb","createlang","createuser","dropdb","droplang","dropuser","pg_archiveclean","pg_basebackup","pg_dump","pg_dumpall","pg_receivewal","pg_receivexlog","pg_recvlogical","pg_restore","pgbench","psql","reindexdb","vacuumdb","vacuumlo"]},{"field":"exe_path","op":"eq","value":"/usr/bin/perl"},{"field":"event_name","op":"eq","value":"openat"},{"field":"filename","op":"eq","value":"/etc/shadow"},{"field":"uid","op":"neq","value":0},{"field":"ret_val","op":"lte","value":0},{"field":"ret_val","op":"neq","value":0},{"field":"event_name","op":"eq","value":"openat"},{"field":"flags","op":"bit_none","value":579}]'::jsonb, 2, 80, ARRAY(SELECT jsonb_array_elements_text('["postgresql","auth","expected"]'::jsonb))
+FROM (SELECT DISTINCT project_id, host_id FROM trace_detection_rules WHERE built_in AND host_id IS NOT NULL) s
+WHERE NOT EXISTS (SELECT 1 FROM trace_detection_rules r WHERE r.project_id = s.project_id AND r.host_id = s.host_id AND r.name = 'Downgrade refused PostgreSQL client account reads' AND r.built_in);
+INSERT INTO trace_detection_rules
+  (project_id, host_id, name, description, built_in, action, conditions, severity_override, priority, tags, enabled)
+SELECT s.project_id, s.host_id, 'Downgrade process viewer thread environment reads', 'Process viewers that list threads (ps -L) read /proc/<pid>/task/<tid>/environ. Read-only opens by these names are kept at MEDIUM and tagged; any other reader of a process environment and any write keeps its severity.', true, 'downgrade', '[{"field":"comm","op":"in","value":["ps","top","htop","btop","pgrep","pkill","pidof","procs","glances","systemd-cgls"]},{"field":"event_name","op":"eq","value":"openat"},{"field":"filename","op":"glob","value":"/proc/*/task/*/environ"},{"field":"event_name","op":"eq","value":"openat"},{"field":"flags","op":"bit_none","value":579}]'::jsonb, 2, 83, ARRAY(SELECT jsonb_array_elements_text('["proc","unverified-identity","expected"]'::jsonb)), s.enabled
+FROM (SELECT project_id, host_id, bool_and(enabled) AS enabled FROM trace_detection_rules
+       WHERE built_in AND host_id IS NOT NULL AND name = 'Downgrade process viewer environment reads' GROUP BY project_id, host_id) s
+WHERE NOT EXISTS (SELECT 1 FROM trace_detection_rules r WHERE r.project_id = s.project_id AND r.host_id = s.host_id AND r.name = 'Downgrade process viewer thread environment reads' AND r.built_in);

@@ -39,15 +39,16 @@ func TestWithProxyAudit(t *testing.T) {
 	}
 }
 
-// The switch for request body files is on the record when a write sets it, and only then.
-func TestWithProxyAuditRecordsBodySpool(t *testing.T) {
-	for _, on := range []bool{true, false} {
-		got := withProxyAudit(map[string]any{}, json.RawMessage(fmt.Sprintf(`{"body_spool":%t}`, on)))
-		if got["body_spool"] != on {
-			t.Errorf("body_spool %t: metadata %v", on, got)
+func TestWithProxyAuditRecordsSwitches(t *testing.T) {
+	for _, key := range []string{"body_spool", "fingerprint_headers_any_peer", "verify_crawler_addresses", "block_details"} {
+		for _, on := range []bool{true, false} {
+			got := withProxyAudit(map[string]any{}, json.RawMessage(fmt.Sprintf(`{%q:%t}`, key, on)))
+			if got[key] != on {
+				t.Errorf("%s %t: metadata %v", key, on, got)
+			}
 		}
-	}
-	if got := withProxyAudit(map[string]any{}, json.RawMessage(`{"max_conns":1}`)); got["body_spool"] != nil {
-		t.Errorf("a write without the key: metadata %v", got)
+		if got := withProxyAudit(map[string]any{}, json.RawMessage(`{"max_conns":1}`)); got[key] != nil {
+			t.Errorf("a write without %s: metadata %v", key, got)
+		}
 	}
 }

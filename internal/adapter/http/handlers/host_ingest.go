@@ -14,6 +14,7 @@ import (
 	"github.com/wafio/wafio-cp-backend/internal/agentserver"
 	"github.com/wafio/wafio-cp-backend/internal/application"
 	"github.com/wafio/wafio-cp-backend/internal/domain"
+	"github.com/wafio/wafio-cp-backend/internal/lru"
 	"github.com/wafio/wafio-cp-backend/internal/validate"
 	"github.com/wafio/wafio-cp-backend/shared/hostpolicy"
 )
@@ -34,6 +35,37 @@ type GRPCPolicyPusher interface {
 type HostIngestHandler struct {
 	Repo    *repository.Repository
 	touches agentserver.Touches
+}
+
+// refusalAuditEvery is how often one refusal of a host key writes an audit row.
+const refusalAuditEvery = 10 * time.Minute
+
+// refusalSeen holds when a host and reason last wrote one.
+var refusalSeen = lru.New[time.Time](4096)
+
+// auditRefusal writes an agent.rejected audit row for telemetry that a valid
+// host key sent under a name it cannot register, at most once per host and
+// reason every refusalAuditEvery.
+func (h *HostIngestHandler) auditRefusal(c fiber.Ctx, host *repository.Host, name, reason string) {
+	now, due := time.Now(), false
+	refusalSeen.Update(host.ID+"|"+reason, func(v *time.Time, created bool) {
+		if created || now.Sub(*v) >= refusalAuditEvery {
+			*v, due = now, true
+		}
+	})
+	if !due {
+		return
+	}
+	if err := h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
+		ProjectID: host.ProjectID, Action: repository.AuditAgentRejected,
+		TargetType: "host", TargetID: host.ID, TargetName: host.Name, IP: c.IP(),
+		MetadataJSON: map[string]any{
+			"reason": reason, "host_id": host.ID,
+			"agent_kind": domain.AgentKindHost, "presented_name": name,
+		},
+	}); err != nil {
+		log.Printf("[host_ingest] audit of a refused agent on host %s: %v", host.ID, err)
+	}
 }
 
 // RequireAgentKey validates the bearer credentials presented by an agent.
@@ -62,7 +94,6 @@ func (h *HostIngestHandler) RequireAgentKey() fiber.Handler {
 // authorizeWithHostKey resolves the Host Key to a host row, ensures there is
 // a host agent record for (host_id, name), and wires it into Locals.
 func (h *HostIngestHandler) authorizeWithHostKey(c fiber.Ctx, rawKey string) error {
-	const kind = "host"
 	host, err := h.Repo.Host.VerifyKey(c.Context(), rawKey)
 	if err != nil && !errors.Is(err, repository.ErrHostKeyInvalid) {
 		// A database error or no verification slot says nothing about the
@@ -96,11 +127,19 @@ func (h *HostIngestHandler) authorizeWithHostKey(c fiber.Ctx, rawKey string) err
 	if agentName == "" {
 		agentName = host.Name + "@ebpf"
 	}
-	agentID, err := h.Repo.EBPF.UpsertAgentForHost(c.Context(), host.ID, host.UserID, host.ProjectID, kind, agentName)
+	agentID, err := h.Repo.EBPF.HostAgentForHostKey(c.Context(), host.ID, host.UserID, host.ProjectID, agentName)
 	if errors.Is(err, repository.ErrAgentLimit) {
+		h.auditRefusal(c, host, agentName, "agent_limit")
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
-			"error": "agent limit reached for the project",
+			"error": clientText(err, "agent limit reached"),
 			"code":  "AGENT_LIMIT_REACHED",
+		})
+	}
+	if errors.Is(err, domain.ErrEnrollAgentNameTaken) {
+		h.auditRefusal(c, host, agentName, "agent_name_taken")
+		return c.Status(fiber.StatusConflict).JSON(fiber.Map{
+			"error": agentNameTakenText,
+			"code":  "AGENT_NAME_TAKEN",
 		})
 	}
 	if err != nil {
@@ -115,7 +154,7 @@ func (h *HostIngestHandler) authorizeWithHostKey(c fiber.Ctx, rawKey string) err
 	c.Locals("agent_user_id", host.UserID)
 	c.Locals("host_id", host.ID)
 	c.Locals("project_id", host.ProjectID)
-	c.Locals("agent_kind", kind)
+	c.Locals("agent_kind", domain.AgentKindHost)
 
 	// Off the request, so that the handler does not pay for the write, and coalesced per agent, so that
 	// many requests do not mean many writes. Only server-side ids are held past the request.
@@ -164,6 +203,7 @@ func NewHostTelemetryIngest(repo *repository.Repository) *application.HostTeleme
 		Hosts:        repo.Host,
 		Rules:        repo.DetectionRules,
 		Incidents:    repo.Incident,
+		Behaviour:    repo.Behaviour,
 		FirewallHits: NewFirewallRuleHitMerger(repo),
 	}
 	return svc

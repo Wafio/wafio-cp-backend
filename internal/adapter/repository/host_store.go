@@ -634,6 +634,7 @@ func (s *HostEventStore) flushSecurityBatch(batch []secWriteEntry) {
 		if ts.IsZero() {
 			ts = time.Now()
 		}
+		exePath, exeOnHost := exeColumns(e.ExePath, e.ExeOnHost)
 		rows = append(rows, []any{
 			b.agentID, ts,
 			e.PID, e.TID, e.PPID, e.UID, e.GID,
@@ -649,6 +650,7 @@ func (s *HostEventStore) flushSecurityBatch(batch []secWriteEntry) {
 			e.IsContainer, e.IsPrivileged,
 			e.K8sPod, e.K8sNamespace,
 			e.ProcessStartNS, traceOutcome(e.SignalOutcome), e.SignalError, traceOutcome(e.ActivityOutcome), e.EventID,
+			exePath, exeOnHost,
 		})
 	}
 
@@ -668,6 +670,7 @@ func (s *HostEventStore) flushSecurityBatch(batch []secWriteEntry) {
 			"is_container", "is_privileged",
 			"k8s_pod", "k8s_namespace",
 			"process_start_ns", "signal_outcome", "signal_error", "activity_outcome", "event_id",
+			"exe_path", "exe_on_host",
 		},
 		rows,
 	)
@@ -1286,7 +1289,8 @@ func (s *HostEventStore) QuerySecurityEvents(ctx context.Context, agentID string
 		`SELECT agent_id,event_time,pid,tid,ppid,uid,gid,event_type,event_name,category,
 		        severity,severity_name,comm,filename,args,flags,ret_val,detail,port,addr_family,addr,
 		        description,action,action_name,policy_id,parent_comm,grandparent_comm,
-		        container_id,container_image,container_name,is_container,is_privileged,k8s_pod,k8s_namespace,process_start_ns,signal_outcome,signal_error,activity_outcome,event_id
+		        container_id,container_image,container_name,is_container,is_privileged,k8s_pod,k8s_namespace,process_start_ns,signal_outcome,signal_error,activity_outcome,event_id,
+		        COALESCE(exe_path,''),COALESCE(exe_on_host,false)
 		 FROM host_security_events WHERE agent_id = $1
 		 ORDER BY event_time DESC LIMIT $2`,
 		agentID, limit,
@@ -1307,7 +1311,8 @@ func (s *HostEventStore) QuerySecurityEventsByCategory(ctx context.Context, agen
 		`SELECT agent_id,event_time,pid,tid,ppid,uid,gid,event_type,event_name,category,
 		        severity,severity_name,comm,filename,args,flags,ret_val,detail,port,addr_family,addr,
 		        description,action,action_name,policy_id,parent_comm,grandparent_comm,
-		        container_id,container_image,container_name,is_container,is_privileged,k8s_pod,k8s_namespace,process_start_ns,signal_outcome,signal_error,activity_outcome,event_id
+		        container_id,container_image,container_name,is_container,is_privileged,k8s_pod,k8s_namespace,process_start_ns,signal_outcome,signal_error,activity_outcome,event_id,
+		        COALESCE(exe_path,''),COALESCE(exe_on_host,false)
 		 FROM host_security_events WHERE agent_id = $1 AND category = $2
 		 ORDER BY event_time DESC LIMIT $3`,
 		agentID, category, limit,
@@ -1327,7 +1332,8 @@ func (s *HostEventStore) QuerySecurityEventsSince(ctx context.Context, agentID s
 	q := `SELECT agent_id,event_time,pid,tid,ppid,uid,gid,event_type,event_name,category,
 		        severity,severity_name,comm,filename,args,flags,ret_val,detail,port,addr_family,addr,
 		        description,action,action_name,policy_id,parent_comm,grandparent_comm,
-		        container_id,container_image,container_name,is_container,is_privileged,k8s_pod,k8s_namespace,process_start_ns,signal_outcome,signal_error,activity_outcome,event_id
+		        container_id,container_image,container_name,is_container,is_privileged,k8s_pod,k8s_namespace,process_start_ns,signal_outcome,signal_error,activity_outcome,event_id,
+		        COALESCE(exe_path,''),COALESCE(exe_on_host,false)
 		 FROM host_security_events WHERE agent_id = $1 AND event_time > $2`
 	args := []any{agentID, since}
 	if minSeverity > 0 {
@@ -1358,7 +1364,8 @@ func (s *HostEventStore) QuerySecurityEventsMulti(ctx context.Context, agentIDs 
 	q := `SELECT agent_id,event_time,pid,tid,ppid,uid,gid,event_type,event_name,category,
 		        severity,severity_name,comm,filename,args,flags,ret_val,detail,port,addr_family,addr,
 		        description,action,action_name,policy_id,parent_comm,grandparent_comm,
-		        container_id,container_image,container_name,is_container,is_privileged,k8s_pod,k8s_namespace,process_start_ns,signal_outcome,signal_error,activity_outcome,event_id
+		        container_id,container_image,container_name,is_container,is_privileged,k8s_pod,k8s_namespace,process_start_ns,signal_outcome,signal_error,activity_outcome,event_id,
+		        COALESCE(exe_path,''),COALESCE(exe_on_host,false)
 		 FROM host_security_events WHERE agent_id = ANY($1)`
 	args := []any{agentIDs}
 	if minSeverity > 0 {
@@ -1406,6 +1413,7 @@ func scanTraceRows(rows interface {
 			&r.IsContainer, &r.IsPrivileged,
 			&r.K8sPod, &r.K8sNamespace,
 			&r.ProcessStartNS, &r.SignalOutcome, &r.SignalError, &r.ActivityOutcome, &r.EventID,
+			&r.ExePath, &r.ExeOnHost,
 		); err != nil {
 			continue
 		}

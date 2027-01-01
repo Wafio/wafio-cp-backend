@@ -87,5 +87,8 @@ func (r *AppRepo) UpdateMaintenance(ctx context.Context, projectID, appID string
  ON CONFLICT(agent_id) DO UPDATE SET generation=waf_agent_bundles.generation+1,updated_at=NOW()`, appID); err != nil {
 		return stored, saved, err
 	}
+	if err := r.gate.admit(ctx, tx, projectID, appID); err != nil {
+		return stored, saved, err
+	}
 	return stored, saved, tx.Commit(ctx)
 }

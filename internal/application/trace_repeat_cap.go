@@ -271,8 +271,9 @@ func traceRepeatExempt(r *domain.TraceEventRow) bool {
 // command is capped.
 func traceRepeatKeyOf(r *domain.TraceEventRow, ruleID string) string {
 	var b strings.Builder
-	b.Grow(len(r.EventName) + len(r.Comm) + len(r.ParentComm) + len(ruleID) + len(r.Filename) + 24 + min(len(r.Args), traceRepeatArgsMax))
-	for _, part := range [...]string{r.EventName, r.Comm, r.ParentComm, strconv.Itoa(r.Severity), ruleID} {
+	b.Grow(len(r.EventName) + len(r.Comm) + len(r.ParentComm) + len(r.ExePath) + len(ruleID) + len(r.Filename) + 24 + min(len(r.Args), traceRepeatArgsMax))
+	// The program path keeps the rows of another program with the same name apart.
+	for _, part := range [...]string{r.EventName, r.Comm, r.ParentComm, r.ExePath, strconv.Itoa(r.Severity), ruleID} {
 		b.WriteString(part)
 		b.WriteByte(0)
 	}

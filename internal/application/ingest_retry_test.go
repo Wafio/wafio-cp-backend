@@ -72,7 +72,7 @@ func retryCounts(t *testing.T, h *retryIngest, agent string) (incidents, hits in
 	}
 	return
 }
-func TestIngestRejectedQueuesDoNotCreateIncidentsOrHits(t *testing.T) {
+func TestDBIngestRejectedQueuesDoNotCreateIncidentsOrHits(t *testing.T) {
 	h, project, agent, p := retryIngestFixture(t)
 	h.SetTraceAdmission(func(context.Context, string, []repository.TraceEventRow) error {
 		return repository.ErrTelemetryQueueFull
@@ -89,7 +89,7 @@ func TestIngestRejectedQueuesDoNotCreateIncidentsOrHits(t *testing.T) {
 		t.Fatalf("rejected events generated side effects incidents=%d hits=%d", incidents, hits)
 	}
 }
-func TestIngestMixedRetryAdmitsEachSectionAndSideEffectOnce(t *testing.T) {
+func TestDBIngestMixedRetryAdmitsEachSectionAndSideEffectOnce(t *testing.T) {
 	h, project, agent, p := retryIngestFixture(t)
 	traceCalls, enforcementCalls := 0, 0
 	h.SetTraceAdmission(func(ctx context.Context, id string, rows []repository.TraceEventRow) error {

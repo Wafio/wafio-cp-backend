@@ -4,6 +4,7 @@ import (
 	"errors"
 	"math"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -50,7 +51,7 @@ type RuleCondition struct {
 	Field string `json:"field"` // comm, parent_comm, grandparent_comm, event_name,
 	//                           // category, severity, filename, args, addr, port, uid, gid,
 	//                           // addr_family, flags, detail, ret_val, is_container,
-	//                           // exe_verified, container_image, container_name
+	//                           // exe_verified, exe_path, container_image, container_name, behaviour
 	// args (string, rename only): the destination of a rename, cleaned like filename. A rule
 	// with a condition on it must also have event_name eq rename: DetectionRule.Validate
 	// refuses it otherwise, and the evaluator never applies one that got past that.
@@ -58,12 +59,36 @@ type RuleCondition struct {
 	// protected set when it produced the event. comm and the lineage
 	// names are chosen by the process itself; a rule that drops events keys
 	// on exe_verified instead.
+	// exe_path (string): the path of the program the process runs. A condition on it matches only when
+	// the agent confirmed that the program is the file at that path on the host, runs in the host's own
+	// mount namespace, and only root can change the file or a folder on the way (exe_on_host). Everywhere
+	// else the path is unknown, not empty: an event from an agent that predates the field, from a program
+	// in a container or a sandboxed service, whose file was deleted or replaced or can be changed by
+	// other users, or whose process was already gone, matches no operator, neq and not_in included. So a
+	// rule with this condition never applies to such an event. (An absent exe_verified reads false and an absent string field reads "", which neq and
+	// not_in do match.) The condition says nothing about the process name: add comm to narrow it.
+	// behaviour (string): turns on the check of CheckBehaviour named by the value. It takes eq only, stands
+	// alone in a rule that escalates, matches no event in the rule evaluator and is not sent to agents.
 	// ret_val (number): the syscall result. The exit hooks (execve, connect)
 	// and enforcement report one, and so does an open when the agent records
 	// its result (a descriptor, or a negative errno). An open without a recorded
 	// result carries 0, so ret_val gte 0 drops only opens reported as failed.
 	Op    string `json:"op"`    // eq, neq, in, not_in, contains, starts_with, starts_with_any, glob, gte, lte, bit_and, bit_none
 	Value any    `json:"value"` // string, []string, int (depends on field+op)
+}
+
+// BehaviourField is the condition field that names a behaviour check.
+const BehaviourField = "behaviour"
+
+// BehaviourCheck is the name of the behaviour check the rule turns on, false for any other rule.
+func (r DetectionRule) BehaviourCheck() (string, bool) {
+	for _, c := range r.Conditions {
+		if c.Field == BehaviourField {
+			name, ok := c.Value.(string)
+			return name, ok
+		}
+	}
+	return "", false
 }
 
 // Valid action constants for DetectionRule.Action.
@@ -102,6 +127,9 @@ func (r DetectionRule) Validate() error {
 	if !argsNameTheirEvent(r.Conditions) {
 		return errors.New("a condition on args needs event_name eq rename")
 	}
+	if _, ok := r.BehaviourCheck(); ok && (len(r.Conditions) != 1 || r.Action != RuleActionEscalate) {
+		return errors.New("a behaviour check stands alone in a rule that escalates")
+	}
 	return nil
 }
 
@@ -121,11 +149,16 @@ func (c RuleCondition) Validate() error {
 	numeric := false
 	boolean := false
 	switch c.Field {
-	case "comm", "parent_comm", "grandparent_comm", "event_name", "category", "filename", "args", "addr", "container_image", "container_name":
+	case "comm", "parent_comm", "grandparent_comm", "event_name", "category", "filename", "args", "addr", "exe_path", "container_image", "container_name":
 	case "severity", "port", "uid", "gid", "addr_family", "flags", "detail", "ret_val":
 		numeric = true
 	case "is_container", "exe_verified":
 		boolean = true
+	case BehaviourField:
+		if name, _ := c.Value.(string); c.Op != "eq" || !slices.Contains(BehaviourChecks, name) {
+			return errors.New("behaviour takes eq and the name of a check")
+		}
+		return nil
 	default:
 		return errors.New("unsupported condition field")
 	}

@@ -39,6 +39,8 @@ type AgentWithHostInfo struct {
 	// ProxyListenPort is the WAF agent's inline-proxy listen port override.
 	// Nil = no override (agent uses startup --proxy-listen).
 	ProxyListenPort *int `json:"proxy_listen_port,omitempty"`
+	// MaxConnections is the connection limit set for a WAF agent; null is automatic. Always present.
+	MaxConnections *int `json:"max_connections"`
 	// WAF inspection-health counters from the latest heartbeat (WAF agents
 	// only; cumulative since agent start). Omitted when never reported.
 	AnalyzePanicsTotal        *int64 `json:"analyze_panics_total,omitempty"`
@@ -70,6 +72,15 @@ type AgentWithHostInfo struct {
 	// rules, from its last Hello. Always present in the JSON: true, false
 	// (Hello feature no_script_rules), or null when unknown or for a host agent.
 	ScriptRules *bool `json:"script_rules"`
+	// BundleOverLimit is set on a WAF agent whose bundle is larger than it accepts: it gets no
+	// configuration changes until the bundle is smaller. Absent otherwise.
+	BundleOverLimit *BundleOverLimit `json:"bundle_over_limit,omitempty"`
+}
+
+// BundleOverLimit is the size in bytes of the bundle of a WAF agent and the most it accepts.
+type BundleOverLimit struct {
+	Size  int `json:"size"`
+	Limit int `json:"limit"`
 }
 
 // Host represents a customer machine registered under a project. Exactly one

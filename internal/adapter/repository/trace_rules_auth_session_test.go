@@ -18,7 +18,12 @@ import (
 // noise filter or a suppress dropped it.
 func replayEvent(t *testing.T, ev application.TraceEventPayload) (application.TraceEventPayload, bool) {
 	t.Helper()
-	rules := builtinRules("p", "h")
+	return replayRules(t, builtinRules("p", "h"), ev)
+}
+
+// replayRules is replayEvent with a rule set of the caller's.
+func replayRules(t *testing.T, rules []domain.DetectionRule, ev application.TraceEventPayload) (application.TraceEventPayload, bool) {
+	t.Helper()
 	// The store lists rules by priority (fetchRules); first match wins.
 	slices.SortStableFunc(rules, func(a, b domain.DetectionRule) int { return a.Priority - b.Priority })
 	evaluator := application.NewTraceRuleEvaluator(rules)

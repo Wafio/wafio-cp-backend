@@ -58,7 +58,7 @@ func (r *revocationApp) get(t *testing.T, target, token string) jwtResult {
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	resp, err := r.app.Test(req)
+	resp, err := r.app.Test(req, fiber.TestConfig{Timeout: 30 * time.Second, FailOnTimeout: true})
 	if err != nil {
 		t.Fatal(err)
 	}

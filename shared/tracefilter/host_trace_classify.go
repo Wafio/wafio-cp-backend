@@ -6,6 +6,8 @@ package tracefilter
 import (
 	"path/filepath"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // ── Phase 1: Process Lineage Context (auto false-positive suppression) ────────
@@ -355,12 +357,38 @@ var traceNoFilenameEvents = map[string]bool{
 	"exec_exit": true,
 }
 
+// maxExePathBytes is PATH_MAX without the NUL: the kernel gives no longer path.
+const maxExePathBytes = 4095
+
+// storableText keeps text that a process chooses to what can be stored and shown.
+func storableText(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
+			return utf8.RuneError
+		}
+		return r
+	}, strings.ToValidUTF8(s, string(utf8.RuneError)))
+}
+
+// normalizeExePath keeps the program path to storable text. A path that had to be changed is not the
+// name of the file, so it is no longer confirmed.
+func normalizeExePath(t *TraceEventPayload) {
+	clean := storableText(t.ExePath)
+	if len(clean) > maxExePathBytes {
+		clean = strings.ToValidUTF8(clean[:maxExePathBytes], "")
+	}
+	if clean != t.ExePath {
+		t.ExePath, t.ExeOnHost = clean, false
+	}
+}
+
 // NormalizeTracePaths cleans absolute paths lexically: "/etc//shadow"
 // and "/tmp/../etc/shadow" open /etc/shadow, and a byte-exact rule or the
 // sensitivity matrix must see that. Current agents already send clean
 // paths; this covers older ones. Relative paths and exec argv stay as sent;
 // an agent-flagged unresolved path is marked in the stored description.
 func NormalizeTracePaths(t *TraceEventPayload) {
+	normalizeExePath(t)
 	if traceNoFilenameEvents[t.EventName] {
 		// Trace objects before 2026-10-16 left the previous event's path in
 		// the per-CPU scratch filename of every event that writes none: a

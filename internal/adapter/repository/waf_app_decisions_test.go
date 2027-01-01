@@ -78,6 +78,8 @@ func appDecisionsSchema(t *testing.T) (*pgxpool.Pool, string) {
 		// Idempotent, like the rest of the migration set.
 		readMigration(t, "000089_waf_decisions_app_time_index.up.sql"),
 		readMigration(t, "000117_waf_decisions_status.up.sql"),
+		botDecisionColumns,
+		readMigration(t, "000150_waf_tuning_field.up.sql"),
 	} {
 		if _, err := pool.Exec(ctx, sql); err != nil {
 			t.Fatalf("schema: %v", err)

@@ -87,7 +87,8 @@ message Hello {
   // same for the response cache, and the agent also accepts CachePurge. Every
   // build that has the cache sends "edge_cache", also when its cache directory
   // is unusable (EdgeStatus says so); a missing name reads as an agent that is
-  // too old. Unknown names are ignored.
+  // too old. "bot_score": the WAF agent gives each request a bot score and sends
+  // it in WAFDecisionEvent. Unknown names are ignored.
   repeated string features = 8;
 }
 
@@ -214,6 +215,28 @@ message WAFDecisionEvent {
   // field. Only an exact source keeps a secret-named value;
   // the control plane redacts again at ingest with it (added in v1.9).
   bool   match_source_exact             = 25;
+  // Bot protection (added in v2.4). An older agent leaves fields 26 to 30
+  // unset. The score of the request: 0 = no sign counted, or no score.
+  int32  bot_score                      = 26;
+  // The signs behind the score and what became of the browser check, separated
+  // by commas: <name>[:<points>[:<tool>:<ja4>]]. docs/agent-protocol.md lists
+  // the names.
+  string bot_signs                      = 27;
+  // The name of the bot_protection.good_bots entry that matched; "" = none.
+  string good_bot                       = 28;
+  // The ID on the block or check page and in the X-WAFio-Request-Id header of
+  // that answer: 10 letters and digits; "" = the answer carried none.
+  string request_id                     = 29;
+  // The request carried a session cookie, judged by the cookie's name only.
+  bool   signed_in                      = 30;
+  // The fields of the body that an exemption for a field can name, and the
+  // engines that refuse them (added in v2.4). Both empty: the agent did not
+  // work it out. A component is json:<pointer>, form:<name> or
+  // multipart:<name>; never the value of the field.
+  repeated string tuning_components     = 31;
+  // Engine keys as in tuning effects ("cmd", "xss"). Every engine here refuses
+  // every component above; empty when tuning_components is empty.
+  repeated string tuning_engines        = 32;
 }
 
 // CommandAck is used by both agents but for different purposes:

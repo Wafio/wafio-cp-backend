@@ -70,6 +70,12 @@ func (h *HostEnrollHandler) Enroll(c fiber.Ctx) error {
 	return c.Status(fiber.StatusCreated).JSON(resp)
 }
 
+// agentNameTakenText tells the operator of a server how to get a name that another agent has.
+// The installer prints its first 400 characters.
+const agentNameTakenText = "this agent name is already used in the project. If it is the agent of this server, start it once with the host key " +
+	"(WAFIO_HOST_KEY in its env file) and enroll again: it keeps its applications. If this server replaces another one, " +
+	"revoke or delete the old host first. Otherwise choose another --agent-name or delete the old agent"
+
 // writeErr maps an enrollment error to its status and code. The host key is
 // never logged.
 func (h *HostEnrollHandler) writeErr(c fiber.Ctx, err error) error {
@@ -95,7 +101,7 @@ func (h *HostEnrollHandler) writeErr(c fiber.Ctx, err error) error {
 			"this host already has the maximum number of enrolled credentials; revoke one on the Credentials page or re-enroll an existing agent name")
 	case errors.Is(err, domain.ErrEnrollAgentNameTaken):
 		return enrollError(c, fiber.StatusConflict, "AGENT_NAME_TAKEN",
-			"this agent name is already used in the project (by another host, by an agent registered without a host, or by the other agent kind); choose another --agent-name or delete the old agent")
+			agentNameTakenText)
 	case errors.Is(err, domain.ErrEnrollUsed):
 		return enrollError(c, fiber.StatusConflict, "ENROLL_USED",
 			"this agent already enrolled with the current host key; to renew it, rotate the host key and run the install command again (if you did not enroll it, revoke its credential on the Credentials page and rotate the key)")

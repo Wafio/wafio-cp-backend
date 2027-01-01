@@ -336,7 +336,7 @@ func TestRuntimeNoiseMigrationReplay(t *testing.T) {
 				got.Desc != want.Description || got.Priority != want.Priority {
 				t.Errorf("run %d: %s differs from the seeded library", run, want.Name)
 			}
-			if got.Enabled != !slices.Contains(disabled, want.Name) {
+			if got.Enabled != (want.Enabled && !slices.Contains(disabled, want.Name)) {
 				t.Errorf("run %d: %s enabled=%v", run, want.Name, got.Enabled)
 			}
 		}

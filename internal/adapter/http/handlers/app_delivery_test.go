@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gofiber/fiber/v3"
 
@@ -69,7 +70,7 @@ func TestEdgeRefused(t *testing.T) {
 			}
 			return answered
 		})
-		resp, err := app.Test(httptest.NewRequest("GET", "/", nil))
+		resp, err := app.Test(httptest.NewRequest("GET", "/", nil), fiber.TestConfig{Timeout: 30 * time.Second, FailOnTimeout: true})
 		if err != nil {
 			t.Fatal(err)
 		}

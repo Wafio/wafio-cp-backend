@@ -379,11 +379,11 @@ func TestStreamEndToEndOverMTLS(t *testing.T) {
 	}
 
 	// Decision ingest: enriched, published to SSE subscribers, queued for
-	// waf_decisions and, being a block, recorded in the block window.
+	// waf_decisions and, being a block of the block policy, recorded in the block window.
 	if err := st.Send(&agentv1.AgentMessage{Kind: &agentv1.AgentMessage_Decision{Decision: &agentv1.WAFDecisionEvent{
 		TsUnix: time.Now().Unix(), AppId: "static", Host: "shop.example:443", Method: "POST",
 		Uri: "/login", RemoteIp: "203.0.113.9", Action: "block", Score: 180,
-		Categories: []string{"SEMANTIC_SQL"}, Coverage: "query_cap",
+		Categories: []string{"Policy"}, Coverage: "query_cap",
 	}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -407,7 +407,7 @@ func TestStreamEndToEndOverMTLS(t *testing.T) {
 	}
 	waitUntil(t, "block window entry", func() bool { return len(env.s.BlockWindow.ListActive(e2eProject, e2eAgentID)) == 1 })
 	entry := env.s.BlockWindow.ListActive(e2eProject, e2eAgentID)[0]
-	if entry.Key != "203.0.113.9" || entry.Path != "/login" || entry.UnblockType != "" {
+	if entry.Key != "203.0.113.9" || entry.Path != "/login" || entry.UnblockType != "blockpolicy" {
 		t.Fatalf("block entry = %+v", entry)
 	}
 	if other := env.s.BlockWindow.ListActive("proj-other", e2eAgentID); len(other) != 0 {
@@ -639,7 +639,8 @@ func TestStreamStoresAgentFeaturesFromHello(t *testing.T) {
 				return len(env.health.featuresCalls()) == 1
 			})
 			if got, want := env.health.featuresCalls()[0], (featuresCall{e2eProject, e2eAgentID, tc.wantScripts, tc.wantMaintMode, tc.tls,
-				strconv.FormatBool(slices.Contains(tc.features, engine.FeatureRuleEachValue)), false}); got != want {
+				strconv.FormatBool(slices.Contains(tc.features, engine.FeatureRuleEachValue)),
+				strconv.FormatBool(slices.Contains(tc.features, engine.FeatureRuleLongText)), false}); got != want {
 				t.Fatalf("stored features %+v, want %+v", got, want)
 			}
 		})

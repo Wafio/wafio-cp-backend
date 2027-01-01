@@ -63,6 +63,7 @@ func traceLiveRow(r *TraceEventRow) int {
 	r.ProcessStartNS = liveCut(r.ProcessStartNS, liveFieldMax)
 	r.ParentComm = liveCut(r.ParentComm, liveFieldMax)
 	r.GrandparentComm = liveCut(r.GrandparentComm, liveFieldMax)
+	r.ExePath = liveCut(r.ExePath, liveLongFieldMax)
 	r.ContainerID = liveCut(r.ContainerID, liveFieldMax)
 	r.ContainerImage = liveCut(r.ContainerImage, liveFieldMax)
 	r.ContainerName = liveCut(r.ContainerName, liveFieldMax)
@@ -72,7 +73,7 @@ func traceLiveRow(r *TraceEventRow) int {
 		len(r.Comm) + len(r.Filename) + len(r.Args) + len(r.Addr) + len(r.Description) +
 		len(r.ActionName) + len(r.SignalOutcome) + len(r.ActivityOutcome) + len(r.ProcessStartNS) +
 		len(r.ParentComm) + len(r.GrandparentComm) + len(r.ContainerID) + len(r.ContainerImage) +
-		len(r.ContainerName) + len(r.K8sPod) + len(r.K8sNamespace)
+		len(r.ContainerName) + len(r.K8sPod) + len(r.K8sNamespace) + len(r.ExePath)
 }
 
 func (c *traceEventCache) byteBudget() int {

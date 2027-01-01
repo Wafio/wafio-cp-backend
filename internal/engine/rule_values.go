@@ -19,9 +19,9 @@ const (
 	CoverageRuleValueLimit = "rule_value_limit"
 )
 
-// RuleValueBudget bounds testing single values in one request, about one unit a short value. Past it
-// the conditions read the texts only.
-const RuleValueBudget = 1 << 21
+// RuleValueBudget bounds testing single values in one request, one unit a short value without a
+// transform. Past it the conditions read the texts only.
+const RuleValueBudget = 1 << 23
 
 // RuleTransformBudget bounds the bytes the transforms of a request's conditions read of JSON text over
 // MaxBodyParseBytes, a hash counting as four of the others.
@@ -32,6 +32,52 @@ const RuleTransformBudget = 192 << 20
 type RuleWork struct {
 	values, transforms meter
 	bodyUnread         bool
+	// again pays for what earlier releases did not read: the second reading of a text, and a second run of a rule.
+	again *RuleWork
+}
+
+// Again returns the budgets of what earlier releases did not read.
+func (w *RuleWork) Again() *RuleWork {
+	if w == nil {
+		return nil
+	}
+	if w.again == nil {
+		w.again = NewRuleWork()
+	}
+	return w.again
+}
+
+// any reports whether f holds of w or of its second budgets.
+func (w *RuleWork) any(f func(*RuleWork) bool) bool { return w != nil && (f(w) || w.again.any(f)) }
+
+// reading says how a run over the conditions of a rule reads a text that transforms read in two ways.
+type reading int
+
+const (
+	readBoth    reading = iota // both ways
+	readEarlier                // as earlier releases did
+	readAgain                  // both ways after such a run, all paid from the second budgets
+)
+
+// holdInRuns is whether a rule holds by run, and whether finding out read the body's JSON, as an agent finds it. One
+// run reads both ways. A rule that goesOn past a condition the new reading changes would pay for what earlier releases
+// never asked: it runs as they read it first, and again where that did not settle it. restricting: either run matches
+// the rule, an exemption needs both.
+func holdInRuns(ctx *WAFRuleContext, restricting, goesOn bool, run func(*WAFRuleContext) (bool, bool)) (bool, bool) {
+	if !goesOn {
+		return run(ctx)
+	}
+	differs := false
+	first := *ctx
+	first.reading, first.differs = readEarlier, &differs
+	hit, read := run(&first)
+	if hit == restricting || !differs {
+		return hit, read
+	}
+	again := *ctx
+	again.reading, again.RegexBudget, again.Work = readAgain, ctx.RegexBudget.Again(), ctx.Work.Again()
+	hit, readToo := run(&again)
+	return hit, read || readToo
 }
 
 // NewRuleWork returns the budgets of one request.
@@ -55,21 +101,40 @@ func (w *RuleWork) paysForTransforms(transforms []string, n int) bool {
 	return w.transforms.take(int64(passes) * int64(n))
 }
 
-// paysForValue takes the cost of testing one value of n bytes. A transform costs about two plain
-// tests, a hash about eight, a long value one more for every 64 bytes.
-func (w *RuleWork) paysForValue(transforms []string, n int) bool {
-	if w == nil {
-		return true
-	}
-	tests := 1
-	for _, t := range transforms {
-		if t == "sha256" {
-			tests += 8
-		} else {
-			tests += 2
+// valueCost is the units of testing one value of n bytes, as an agent charges them. A short value costs one unit for the
+// test and one for each transform, a hash counting as four, and one more where it is transformed at all. A longer one
+// costs that much again for every 16 bytes of the test, and twice as much of each transform, which reads it and writes
+// it.
+//
+// md5 and sha1 take several times as long as the others, and two readings double the work: such a value costs the full
+// rate, four for the test and eight for each transform, sha256 32, and that again for every 64 bytes. No value costs
+// more than the full rate.
+func valueCost(transforms []string, n int, twoReadings bool) int64 {
+	weights := func(sha256, other int) (sum int) {
+		for _, t := range transforms {
+			if t == "sha256" {
+				sum += sha256
+			} else {
+				sum += other
+			}
 		}
+		return sum
 	}
-	return w.values.take(int64(tests * (1 + n/64)))
+	if twoReadings || slices.Contains(transforms, "md5") || slices.Contains(transforms, "sha1") {
+		return int64(4 * (1 + weights(8, 2)) * (1 + n/64))
+	}
+	w := weights(4, 1)
+	return int64(1 + w + min(w, 1) + (1+2*w)*(n/16))
+}
+
+// paysForValue takes the cost of testing one value of n bytes.
+func (w *RuleWork) paysForValue(transforms []string, n int) bool {
+	return w == nil || w.values.take(valueCost(transforms, n, false))
+}
+
+// paysForTwoReadings takes what is left of the full rate for a value that the transforms read in two ways.
+func (w *RuleWork) paysForTwoReadings(transforms []string, n int) bool {
+	return w == nil || w.values.take(valueCost(transforms, n, true)-valueCost(transforms, n, false))
 }
 
 // Coverage lists what the rules of this request could not evaluate, as an agent flags its decision.
@@ -78,10 +143,10 @@ func (ctx *WAFRuleContext) Coverage() []string {
 	if ctx.RegexBudget.Exhausted() {
 		flags = append(flags, CoverageRegexBudget)
 	}
-	if ctx.Work != nil && ctx.Work.bodyUnread {
+	if ctx.Work.any(func(w *RuleWork) bool { return w.bodyUnread }) {
 		flags = append(flags, CoverageRuleBodyUnread)
 	}
-	if ctx.Work != nil && (ctx.Work.values.spent || ctx.Work.transforms.spent) {
+	if ctx.Work.any(func(w *RuleWork) bool { return w.values.spent || w.transforms.spent }) {
 		flags = append(flags, CoverageRuleValueLimit)
 	}
 	return flags
@@ -192,7 +257,7 @@ func ruleCondition(restricting bool, c *RuleCondition, ctx *WAFRuleContext) bool
 	}
 	looks := looksForSomething(c)
 	held, _ := onJoinedTexts(c, ctx, true, !looks)
-	return held || c.EachValue && looks && onAValue(c, ctx)
+	return held || c.EachValue && !ctx.NoEachValue && looks && onAValue(c, ctx)
 }
 
 // evalCondition is a condition as an exemption (an allow or a tuning rule) reads it: it holds on every
@@ -260,42 +325,82 @@ func (ctx *WAFRuleContext) textByName() *namedText {
 // onText is c against one text. When that of a long JSON body cannot be paid for, a rule that restricts
 // reads the target as if nothing of the body had been read.
 func onText(c *RuleCondition, text string, budget pays, ctx *WAFRuleContext, restricting bool) bool {
-	hit, paid := holdsValue(c, text, budget, ctx, false)
+	hit, paid := holdsValue(c, text, budget, ctx, false, restricting)
 	if paid {
 		return hit
 	}
-	if !restricting || !ctx.longJSON() {
+	// A second run has nothing to fall back on: the first one decided.
+	if !restricting || !ctx.longJSON() || ctx.reading == readAgain {
 		return false
 	}
 	bare := ctx.withoutBody()
-	hit, paid = holdsValue(c, getFieldValue(c.Field, c.BodyScope, true, bare), paysRequest, bare, false)
+	hit, paid = holdsValue(c, getFieldValue(c.Field, c.BodyScope, true, bare), paysRequest, bare, false, restricting)
 	return hit && paid
 }
 
 // holdsValue reports whether c holds for value, after its transforms. paid is false when the budgets of
 // JSON text do not cover it; on a body that is not long, the budget for other text is then spent too.
-// single marks one value of several: a blank one never holds.
-func holdsValue(c *RuleCondition, value string, budget pays, ctx *WAFRuleContext, single bool) (hit, paid bool) {
-	hit, paid = paidValue(c, value, budget, ctx, single)
-	if !paid && !ctx.longJSON() {
-		ctx.RegexBudget.miss()
-	}
-	return hit, paid
-}
-
-func paidValue(c *RuleCondition, value string, budget pays, ctx *WAFRuleContext, single bool) (hit, paid bool) {
+// single marks one value of several: a blank one never holds. Where the transforms read value in two
+// ways, a condition of a rule that restricts holds for either text, one of an exemption for both.
+func holdsValue(c *RuleCondition, value string, budget pays, ctx *WAFRuleContext, single, restricting bool) (hit, paid bool) {
 	sent := len(value)
-	long := budget != paysRequest && ctx.longJSON()
+	now, before := value, value
 	if len(c.Transforms) > 0 {
-		if long && !single && !ctx.Work.paysForTransforms(c.Transforms, sent) {
+		if budget != paysRequest && ctx.longJSON() && !single && !ctx.Work.paysForTransforms(c.Transforms, sent) {
 			return false, false
 		}
 		// What a dry run cannot pay for is not done, and it then has no answer at all.
 		if !ctx.CPU.pays(len(c.Transforms) * sent) {
 			return false, true
 		}
-		value = applyTransformsSafe(value, c.Transforms)
+		now, before = transformReadings(value, c.Transforms)
 	}
+	// A value read in two ways is charged for both before either is tested.
+	if single && before != now && !ctx.Work.paysForTwoReadings(c.Transforms, sent) {
+		return false, true
+	}
+	// The text of earlier releases first, paid from the budget as they paid it.
+	hit, paid = holdsText(c, before, sent, budget, ctx, single)
+	if before == now {
+		return hit, paid
+	}
+	if ctx.reading == readEarlier {
+		*ctx.differs = true
+		return hit, paid
+	}
+	if paid && hit == restricting {
+		return hit, paid
+	}
+	// The second text, and one value of several that is read twice, are paid from the second budgets. Where the
+	// second text is not paid for, a rule that restricts has what the first says, and an exemption is not met.
+	other := *ctx
+	if ctx.reading != readAgain {
+		other.RegexBudget, other.Work = ctx.RegexBudget.Again(), ctx.Work.Again()
+	}
+	if single && !other.Work.paysForValue(c.Transforms, sent) {
+		return false, paid
+	}
+	second, secondPaid := holdsText(c, now, sent, budget, &other, single)
+	switch {
+	case secondPaid && second == restricting:
+		return second, true
+	case restricting:
+		return hit, paid
+	}
+	return hit && secondPaid, paid
+}
+
+// holdsText is holdsValue for value, what the transforms made of sent bytes.
+func holdsText(c *RuleCondition, value string, sent int, budget pays, ctx *WAFRuleContext, single bool) (hit, paid bool) {
+	hit, paid = paidText(c, value, sent, budget, ctx, single)
+	if !paid && !ctx.longJSON() {
+		ctx.RegexBudget.miss()
+	}
+	return hit, paid
+}
+
+func paidText(c *RuleCondition, value string, sent int, budget pays, ctx *WAFRuleContext, single bool) (hit, paid bool) {
+	long := budget != paysRequest && ctx.longJSON()
 	if single && strings.TrimSpace(value) == "" {
 		return false, true
 	}
@@ -326,15 +431,23 @@ func paidValue(c *RuleCondition, value string, budget pays, ctx *WAFRuleContext,
 		return false, true
 	}
 	read := max(len(value), sent) // a transform that shortens the text still read all of it
-	if budget == paysRequest {
-		return ctx.RegexBudget.charge(e.insts, read) && ctx.CPU.pays(callWork+e.insts*len(value)) &&
-			e.re.MatchString(value) != c.Negate, true
-	}
-	if !ctx.RegexBudget.chargeJSON(read, budget == paysLongerJSON) {
-		return false, false
+	var lazy *meter
+	if budget == paysRequest || ctx.OwnMatcherOnly {
+		var ok bool
+		if ok, lazy = ctx.RegexBudget.chargeText(e, read, ctx.OwnMatcherOnly); !ok {
+			return false, true
+		}
+	} else {
+		var ok bool
+		if ok, lazy = ctx.RegexBudget.chargeJSONRegex(e, read, budget == paysLongerJSON); !ok {
+			return false, false
+		}
 	}
 	if !ctx.CPU.pays(callWork + e.insts*len(value)) {
 		return false, true
+	}
+	if lazy != nil {
+		ctx.readLazily(lazy, e.insts, c.Value, value)
 	}
 	return e.re.MatchString(value) != c.Negate, true
 }
@@ -370,7 +483,7 @@ func onAValue(c *RuleCondition, ctx *WAFRuleContext) bool {
 		if ctx.CPU.Exceeded() || !ctx.Work.paysForValue(c.Transforms, len(v)) {
 			return true
 		}
-		hit, paid := holdsValue(c, v, paysJSON, ctx, true)
+		hit, paid := holdsValue(c, v, paysJSON, ctx, true, true)
 		held = hit && paid
 		return held
 	})

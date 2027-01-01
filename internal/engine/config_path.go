@@ -132,11 +132,11 @@ func (e *PathExceptionConfig) hasLimits() bool {
 }
 
 // exempts reports whether the exception disables, overrides or weakens inspection or
-// rewrites the request for the engines (anything a wider match would turn into a
+// rewrites the request for the engines, or opens the path below a restricted one (anything a wider match would turn into a
 // bypass).
 func (e *PathExceptionConfig) exempts() bool {
 	return e.InspectionIsOff() || e.SemanticOverride != nil ||
-		e.RuleOverride != nil || e.Tuning != nil || len(e.FieldRules) > 0
+		e.RuleOverride != nil || e.Tuning != nil || len(e.FieldRules) > 0 || e.AccessOpen
 }
 
 // cleanPathInterpretations returns the two readings of the forwarded path (see

@@ -37,11 +37,53 @@ const (
 //     shell-like text or path segments in legitimate content while keeping clear payloads detectable.
 //   - ssrf block_threshold kept at 2.5 - SSRF is already header-excluded; query-param SSRF
 //     must remain strict because metadata-URL attacks are high severity.
-const defaultRulesJSON = `{"geo":{"allow_ips":[],"block_ips":[],"allow_countries":[],"block_countries":[]},"siem":{"enabled":false,"webhook_url":""},"ssrf":{},"bot_protection":{"enabled":false,"mode":"off","base_score":100},"l7_flood":{"enabled":true,"key_fields":["remote_addr","user_agent"],"window_sec":60,"max_requests":500,"allow_ips":[]},"challenge":{"enabled":false,"type":"js_challenge","site_key":"","secret_key":"","cookie_ttl_sec":3600,"trigger":"always","simulation":false,"ip_rep_enabled":false,"ip_rep_block_level1":true,"ip_rep_block_level2":false,"good_bot_allowlist":["Googlebot","Googlebot-Image","Googlebot-Video","Google-InspectionTool","bingbot","BingPreview","DuckDuckBot","YandexBot","Baiduspider","Slurp","facebookexternalhit","Twitterbot","LinkedInBot","Applebot","AhrefsBot","SemrushBot","MJ12bot"],"template_version":3},"semantic_policies":{"sql":{"block_threshold":4.0,"soft_threshold":2.5},"xss":{"block_threshold":3.8,"soft_threshold":2.2},"cmd":{"block_threshold":3.2,"soft_threshold":1.6},"lfi":{"block_threshold":3.2,"soft_threshold":1.5},"ssrf":{"block_threshold":2.5,"soft_threshold":1.5},"php":{"block_threshold":3.2,"soft_threshold":1.6},"python":{"block_threshold":3.2,"soft_threshold":1.6},"java":{"block_threshold":3.2,"soft_threshold":1.6},"nosql":{"block_threshold":3.0,"soft_threshold":1.5},"ssti":{"block_threshold":3.0,"soft_threshold":1.8},"xxe":{"block_threshold":2.5,"soft_threshold":1.5},"deser":{"block_threshold":2.5,"soft_threshold":1.5}},"block_policy":{"enabled":true,"key_fields":["remote_addr","user_agent"],"block_duration_sec":3600,"block_after_n_blocks":100,"target":"waf"},"request_body_limit":"5M"}`
+const defaultRulesJSON = `{"geo":{"allow_ips":[],"block_ips":[],"allow_countries":[],"block_countries":[],"block_unknown_country":true},"siem":{"enabled":false,"webhook_url":""},"ssrf":{},"bot_protection":{"enabled":false,"mode":"off","base_score":100},"l7_flood":{"enabled":true,"key_fields":["remote_addr","user_agent"],"window_sec":60,"max_requests":500,"allow_ips":[]},"challenge":{"enabled":false,"type":"js_challenge","site_key":"","secret_key":"","cookie_ttl_sec":3600,"trigger":"always","simulation":false,"ip_rep_enabled":false,"ip_rep_block_level1":true,"ip_rep_block_level2":false,"good_bot_allowlist":["Googlebot","Googlebot-Image","Googlebot-Video","Google-InspectionTool","bingbot","BingPreview","DuckDuckBot","YandexBot","Baiduspider","Slurp","facebookexternalhit","Twitterbot","LinkedInBot","Applebot","AhrefsBot","SemrushBot","MJ12bot"],"template_version":3},"semantic_policies":{"sql":{"block_threshold":4.0,"soft_threshold":2.5},"xss":{"block_threshold":3.8,"soft_threshold":2.2},"cmd":{"block_threshold":3.2,"soft_threshold":1.6},"lfi":{"block_threshold":3.2,"soft_threshold":1.5},"ssrf":{"block_threshold":2.5,"soft_threshold":1.5},"php":{"block_threshold":3.2,"soft_threshold":1.6},"python":{"block_threshold":3.2,"soft_threshold":1.6},"java":{"block_threshold":3.2,"soft_threshold":1.6},"nosql":{"block_threshold":3.0,"soft_threshold":1.5},"ssti":{"block_threshold":3.0,"soft_threshold":1.8},"xxe":{"block_threshold":2.5,"soft_threshold":1.5},"deser":{"block_threshold":2.5,"soft_threshold":1.5}},"block_policy":{"enabled":true,"key_fields":["remote_addr","user_agent"],"block_duration_sec":3600,"block_after_n_blocks":100,"target":"waf"},"request_body_limit":"5M"}`
 
-// DefaultRulesJSON returns default rules JSON for new project configs.
+// DefaultRulesJSON is the rules_json of a project that has none stored. The WAF agent has the same
+// document; a new project is created with NewProjectRulesJSON.
 func DefaultRulesJSON() []byte {
 	return []byte(defaultRulesJSON)
+}
+
+// NewProjectRulesJSON is the rules_json a new project is created with: DefaultRulesJSON with the challenge
+// on for detected bots only, its page answered 403 and only recorded in Monitor mode, link previews as the only names let through, the
+// search engines of the ready list as good bots, the three checks of bot protection on for when it is
+// switched on, a flood limit per address, an IPv6 client counted by its /64, and a compressed body past
+// the unpacking limits refused.
+func NewProjectRulesJSON() []byte {
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(defaultRulesJSON), &doc); err != nil {
+		panic("engine: default rules are not valid JSON")
+	}
+	section := func(name string) map[string]any { return doc[name].(map[string]any) }
+
+	challenge := section("challenge")
+	challenge["enabled"] = true
+	challenge["trigger"] = "on_bot_detect"
+	challenge["page_status"] = 403
+	challenge["follow_mode"] = true
+	challenge["good_bot_allowlist"] = []string{"facebookexternalhit", "Twitterbot", "LinkedInBot"}
+	challenge["template_version"] = CurrentChallengeTemplateVersion
+
+	var goodBots []GoodBot
+	for _, id := range searchEngines {
+		goodBots = append(goodBots, searchEngineGoodBot(id))
+	}
+	section("bot_protection")["good_bots"] = goodBots
+	for _, check := range []string{"header_checks", "client_hints_check", "browser_impersonation_check"} {
+		section("bot_protection")[check] = true
+	}
+	section("l7_flood")["max_requests_per_address"] = 10000
+	section("l7_flood")["ipv6_network"] = true
+	section("block_policy")["ipv6_network"] = true
+	section("block_policy")["count_window_sec"] = 86400
+	section("semantic_policies")["on_decompress_limit"] = OnUninspectedBlock
+
+	out, err := json.Marshal(doc)
+	if err != nil {
+		panic("engine: new project rules: " + err.Error())
+	}
+	return out
 }
 
 // prefixToCategory maps the key of a RuleMap entry to its category. 921 ProtocolAttack is the score of
@@ -80,6 +122,11 @@ type BlockPolicyConfig struct {
 	KeyField          string   `json:"key_field"`            // deprecated: use key_fields
 	KeyFields         []string `json:"key_fields"`           // e.g. ["remote_addr", "user_agent"]
 	Target            string   `json:"target"`               // "waf" (default, also "") or "kernel"
+	// IPv6Network counts an IPv6 client by its /64. Absent, as in older documents: by the full address.
+	IPv6Network bool `json:"ipv6_network,omitempty"`
+	// CountWindowSec starts the count of blocks again this long after it began. 0 or absent, as in
+	// older documents: the count never starts again.
+	CountWindowSec int `json:"count_window_sec,omitempty"`
 }
 
 // SSRFBlocklistConfig is the "ssrf" / "fast_scan" block in rules.json (optional). SSRF blocklist only.
@@ -145,6 +192,9 @@ type SemanticPoliciesConfig struct {
 	// wall-clock stop) or an operator choice (engine switched off or
 	// weakened): that stays LOG.
 	OnUninspected string `json:"on_uninspected,omitempty"`
+	// OnDecompressLimit: "block" refuses a compressed body past a limit of unpacking (expansion ratio,
+	// size, number of codings). "" or "log", as in older documents, forwards it with its coverage note.
+	OnDecompressLimit string `json:"on_decompress_limit,omitempty"`
 }
 
 // InspectionIsOff reports whether the document switches inspection off, by inspection_off or by the
@@ -294,6 +344,11 @@ type L7FloodConfig struct {
 	// AllowIPs exempts trusted clients (IPs/CIDRs, matched against the client
 	// IP from RemoteAddr) from the flood limit only; every other check applies.
 	AllowIPs []string `json:"allow_ips"`
+	// MaxRequestsPerAddress is a second limit in the same window that counts by client address alone, so
+	// a changing User-Agent or header does not evade it. 0 = none.
+	MaxRequestsPerAddress int `json:"max_requests_per_address,omitempty"`
+	// IPv6Network counts an IPv6 client by its /64. Absent, as in older documents: by the full address.
+	IPv6Network bool `json:"ipv6_network,omitempty"`
 }
 
 // GeoConfig is the "geo" block in rules.json (optional). Per-client geoblocking: country and/or IP.
@@ -307,6 +362,8 @@ type GeoConfig struct {
 	AllowCountries []string `json:"allow_countries"` // whitelist: only these allowed
 	BlockIPs       []string `json:"block_ips"`       // IP or CIDR
 	AllowIPs       []string `json:"allow_ips"`       // bypass: allow even if country blocked
+	// With AllowCountries: also refuse a public address the database has no country for. Absent is false.
+	BlockUnknownCountry bool `json:"block_unknown_country,omitempty"`
 }
 
 // PathSemanticOverride allows per-path semantic engine configuration overrides.
@@ -417,6 +474,9 @@ type PathFieldRule struct {
 	Action  string   `json:"action"`            // "mask" | "encrypt_aes" | "decrypt_aes"
 	AESKey  string   `json:"aes_key,omitempty"` // hex-encoded AES-256 key (32 bytes = 64 hex chars); required for encrypt_aes/decrypt_aes
 	Methods []string `json:"methods,omitempty"` // HTTP methods this rule applies to (e.g. ["POST","PUT"]); empty = all methods
+	// OnFailure says what happens to a request whose field cannot be encrypted: "forward" (default, also "") sends it on
+	// as it came, "refuse" refuses it in Block mode. For encrypt_aes only.
+	OnFailure string `json:"on_failure,omitempty"`
 }
 
 // PathLoginProtection configures brute-force / login-attempt rate limiting for a path.
@@ -468,6 +528,8 @@ type PathBlockConfig struct {
 type PathRateLimitConfig struct {
 	MaxRequests int `json:"max_requests"` // allowed requests per window (1..1_000_000)
 	WindowSec   int `json:"window_sec"`   // window seconds (1..86400)
+	// IPv6Network counts an IPv6 client by its /64. Absent, as in older documents: by the full address.
+	IPv6Network bool `json:"ipv6_network,omitempty"`
 }
 
 // PathTuningConfig embeds custom-rule engine tuning into a path rule: the
@@ -496,6 +558,9 @@ type PathExceptionConfig struct {
 	BodySizeLimit      int64                 `json:"body_size_limit,omitempty"`      // per-path body size limit in bytes (0 = inherit global)
 	LoginProtection    *PathLoginProtection  `json:"login_protection,omitempty"`     // brute-force login protection
 	Block              *PathBlockConfig      `json:"block,omitempty"`                // hard block this path for everyone (403 by default)
+	AccessBelow        bool                  `json:"access_below,omitempty"`         // block and ip_rules also hold where a more specific exception decides
+	AccessOpen         bool                  `json:"access_open,omitempty"`          // access_below of less specific exceptions does not hold here
+	MatchScript        bool                  `json:"match_script,omitempty"`         // an exemption by file ending also has to match the script FastCGI runs
 	RateLimit          *PathRateLimitConfig  `json:"rate_limit,omitempty"`           // fixed-window per-client rate limit (429 when exceeded)
 	FieldRules         []PathFieldRule       `json:"field_rules,omitempty"`          // per-field masking/encryption rules (request)
 	ResponseDecryptAES string                `json:"response_decrypt_aes,omitempty"` // hex-encoded AES-256 key; decrypt entire response body before sending to client

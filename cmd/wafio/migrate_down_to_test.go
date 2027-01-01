@@ -8,11 +8,13 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/golang-migrate/migrate/v4"
 	"github.com/jackc/pgx/v5"
 )
 
 // TestMigrationsDownTo runs `wafio migrate down --to` against PostgreSQL. Destructive, so opt-in like
-// TestMigrationsRoundTrip: WAFIO_TEST_MIGRATIONS_DSN must point at an EMPTY throwaway database.
+// TestMigrationsRoundTrip: WAFIO_TEST_MIGRATIONS_DSN must point at an EMPTY throwaway database. It ends
+// with every migration rolled back, for the other migration tests.
 func TestMigrationsDownTo(t *testing.T) {
 	dsn := os.Getenv("WAFIO_TEST_MIGRATIONS_DSN")
 	if dsn == "" {
@@ -34,7 +36,8 @@ func TestMigrationsDownTo(t *testing.T) {
 	}
 	defer func() { _ = conn.Close(ctx) }()
 	var tables int
-	if err := conn.QueryRow(ctx, `SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public'`).Scan(&tables); err != nil || tables != 0 {
+	if err := conn.QueryRow(ctx, `SELECT count(*) FROM information_schema.tables
+		WHERE table_schema = 'public' AND table_name <> 'schema_migrations'`).Scan(&tables); err != nil || tables != 0 {
 		t.Fatalf("refusing to run: database is not empty (%d tables, err %v)", tables, err)
 	}
 
@@ -111,5 +114,14 @@ func TestMigrationsDownTo(t *testing.T) {
 	}
 	if err := wafio("down", "--steps", "1"); err != nil || version() != 127 {
 		t.Fatalf("down --steps 1: version %d, err %v", version(), err)
+	}
+
+	m, err := migrate.New("file://"+dir, dsn)
+	if err != nil {
+		t.Fatalf("migrate.New: %v", err)
+	}
+	defer func() { _, _ = m.Close() }()
+	if err := m.Down(); err != nil {
+		t.Fatalf("roll back the rest: %v", err)
 	}
 }

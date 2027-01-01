@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"testing"
+	"time"
 )
 
 func TestProjectRoleMatrixAndNonmember404(t *testing.T) {
@@ -56,7 +57,7 @@ func TestProjectRoleMatrixAndNonmember404(t *testing.T) {
 				app.Get("/:id/"+route.path, RequireProjectAccess(repo, route.role), func(c fiber.Ctx) error { return c.JSON(fiber.Map{"role": c.Locals("project_role")}) })
 			}
 			for path, want := range map[string]int{"read": tc.read, "write": tc.write, "remove": tc.remove} {
-				response, err := app.Test(httptest.NewRequest("GET", "/"+project.ID+"/"+path, nil))
+				response, err := app.Test(httptest.NewRequest("GET", "/"+project.ID+"/"+path, nil), fiber.TestConfig{Timeout: 30 * time.Second, FailOnTimeout: true})
 				if err != nil {
 					t.Fatal(err)
 				}

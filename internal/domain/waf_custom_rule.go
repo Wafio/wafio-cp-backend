@@ -28,6 +28,12 @@ type CustomRule struct {
 	// budget, "" when all are usable. Agents drop such a rule at load, so the dashboard can
 	// badge it.
 	RegexError string `json:"regex_error"`
+	// SpellingError is computed per response, not stored: which field, operator or transform names of the rule the
+	// agent does not know, "" when none. Saving the rule corrects operator and transform names that differ in case or spaces only.
+	SpellingError string `json:"spelling_error"`
+	// SpellingCorrected is computed per update, not stored: which of those names it changed to the meant
+	// ones. "" otherwise.
+	SpellingCorrected string `json:"spelling_corrected,omitempty"`
 	// EachValueNote is computed per save, not stored: which conditions lost each_value because it could
 	// not be told what they replace (see KeepEachValue). "" otherwise.
 	EachValueNote string `json:"each_value_note,omitempty"`
@@ -218,6 +224,8 @@ type CustomRuleTuningTarget struct {
 type CustomRuleTuningEffect struct {
 	// SkipSemantic lists semantic engine names ("sql", "xss") or "*" to skip.
 	SkipSemantic []string `json:"skip_semantic,omitempty"`
+	// SkipSemanticInTarget lists engines that do not read the fields of the body named by the target.
+	SkipSemanticInTarget []string `json:"skip_semantic_in_target,omitempty"`
 	// ScanMode switches the engine pipeline within this scope:
 	// default | semantic_only | both | disabled (crs_only is stored as default).
 	ScanMode string `json:"scan_mode,omitempty"`

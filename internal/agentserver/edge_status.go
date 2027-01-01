@@ -28,8 +28,8 @@ const (
 	edgeDetailMax = 256
 	// edgeCounterCap is the largest counter kept, so that a number stays exact in JavaScript.
 	edgeCounterCap = 1 << 53
-	// edgeEntriesMax is the most feature entries kept: one for each part.
-	edgeEntriesMax = 4
+	// edgeEntriesMax is the most feature entries kept: one for each part, and one for the application.
+	edgeEntriesMax = 5
 	// edgeStatusEvery is the shortest time between two reports of one app on one stream, unless the
 	// report answers a newer bundle generation than the last one kept.
 	edgeStatusEvery = 10 * time.Second
@@ -38,10 +38,10 @@ const (
 )
 
 var (
-	edgeFeatureNames = []string{repository.EdgeRedirects, repository.EdgeCompression, repository.EdgeStaticFiles, repository.EdgeCache}
+	edgeFeatureNames = []string{repository.EdgeApp, repository.EdgeRedirects, repository.EdgeCompression, repository.EdgeStaticFiles, repository.EdgeCache}
 	edgeStates       = []string{"applied", "refused"}
 	edgeCodes        = []string{"invalid", "root_missing", "root_not_directory", "root_unreadable", "root_forbidden",
-		"cache_dir_unusable", "disk_too_small", "memory_too_small"}
+		"cache_dir_unusable", "disk_too_small", "memory_too_small", "listen_refused"}
 )
 
 // edgeUnknown stands for a feature, state or code that is not in the lists of the protocol.
@@ -188,7 +188,7 @@ func marshalCounters(c map[string]uint64) json.RawMessage {
 // edgeStore is the part of the repository that the edge reports and removals use, which a test
 // replaces.
 type edgeStore interface {
-	UpdateEdgeFeatures(ctx context.Context, projectID, agentID string, redirects, compression, staticFiles, cache, pathUpstreams, bodySpool bool) error
+	UpdateEdgeFeatures(ctx context.Context, projectID, agentID string, redirects, compression, staticFiles, cache, pathUpstreams, bodySpool, fingerprintHeaders, crawlerAddresses, botScore, policyChoices bool) error
 	UpsertEdgeStatus(ctx context.Context, rep repository.EdgeStatusReport) (bool, error)
 	PendingCachePurges(ctx context.Context, projectID, agentID, appID string) ([]repository.CachePurge, error)
 	FinishCachePurge(ctx context.Context, projectID, agentID, id, state, code string) (bool, error)
@@ -217,7 +217,7 @@ func (s *Server) storeEdgeFeatures(projectID, agentID string, features []string)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	f := engine.AgentEdgeFeatures(features)
-	if err := store.UpdateEdgeFeatures(ctx, projectID, agentID, f.Redirects, f.Compression, f.StaticFiles, f.Cache, f.PathUpstreams, f.BodySpool); err != nil {
+	if err := store.UpdateEdgeFeatures(ctx, projectID, agentID, f.Redirects, f.Compression, f.StaticFiles, f.Cache, f.PathUpstreams, f.BodySpool, f.FingerprintHeaders, f.CrawlerAddresses, f.BotScore, f.PolicyChoices); err != nil {
 		log.Printf("[agentserver] store edge features failed project=%s agent=%s: %v", projectID, agentID, err)
 	}
 }

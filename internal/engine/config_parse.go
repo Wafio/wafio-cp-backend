@@ -216,14 +216,19 @@ func parseSemanticPolicies(v json.RawMessage) (*SemanticPoliciesConfig, []ignore
 	ignored = append(ignored, dropOutOfRangeBaseScores("semantic_policies", sp.SQL, sp.XSS, sp.CMD, sp.PHP, sp.Python, sp.LFI, sp.SSRF, sp.Java)...)
 	ignored = append(ignored, dropOutOfRangeDetectorBaseScores("semantic_policies", sp.JWT, sp.GraphQL)...)
 	ignored = append(ignored, dropUnknownActions("semantic_policies", sp.engineEntries())...)
-	switch sp.OnUninspected {
-	case "", OnUninspectedLog, OnUninspectedBlock:
-	default:
-		ignored = append(ignored, ignoredValue{
-			key: "semantic_policies.on_uninspected", value: strconv.Quote(sp.OnUninspected),
-			want: `"log" or "block"`, fallback: "log",
-		})
-		sp.OnUninspected = ""
+	for _, choice := range []struct {
+		key   string
+		value *string
+	}{{"on_uninspected", &sp.OnUninspected}, {"on_decompress_limit", &sp.OnDecompressLimit}} {
+		switch *choice.value {
+		case "", OnUninspectedLog, OnUninspectedBlock:
+		default:
+			ignored = append(ignored, ignoredValue{
+				key: "semantic_policies." + choice.key, value: strconv.Quote(*choice.value),
+				want: `"log" or "block"`, fallback: "log",
+			})
+			*choice.value = ""
+		}
 	}
 	return &sp, ignored, nil
 }
@@ -242,12 +247,20 @@ func applyChallengeDefaults(c *ChallengeConfig) {
 	if c.CookieTTLSec <= 0 {
 		c.CookieTTLSec = 3600
 	}
+	if c.PageStatus != 403 {
+		c.PageStatus = 200
+	}
 	if c.Trigger == "" {
 		c.Trigger = "always"
 	}
 	if len(c.GoodBotAllowlist) == 0 {
 		c.GoodBotAllowlist = DefaultGoodBotAllowlist
 	}
+	fillDefaultHTML(c)
+}
+
+// fillDefaultHTML puts the built-in text into each empty template.
+func fillDefaultHTML(c *ChallengeConfig) {
 	if c.CustomJSChallengeHTML == "" {
 		c.CustomJSChallengeHTML = DefaultCustomJSChallengeHTML
 	}

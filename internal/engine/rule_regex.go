@@ -247,24 +247,40 @@ func compileRuleRegexEntry(pattern string) (ruleRegexEntry, error) {
 	if err != nil {
 		return ruleRegexEntry{}, err
 	}
-	return ruleRegexEntry{re: re, insts: len(prog.Inst), size: programBytes(prog, len(pattern))}, nil
+	return ruleRegexEntry{re: re, insts: len(prog.Inst), size: programBytes(prog, len(pattern)), noDFA: hasNoLazyDFA(prog)}, nil
 }
 
-// RegexBudgetPerRequest bounds the regex matching work of one request's
-// custom rules, in RE2 program instructions × input bytes. RE2 costs
-// at most ~6.4 ns per unit (every instruction active at every byte), so the
-// budget caps a request's regex time near 3.4 ms however many rules and
-// conditions an app has; typical patterns use a small fraction of it.
+// RegexBudgetPerRequest bounds what a pattern's own matcher reads for one request's custom rules of
+// text that is not from a JSON body, in RE2 program instructions × input bytes. RE2 costs at most
+// ~6.4 ns per unit (every instruction active at every byte), so this is near 3.4 ms. Past it an agent
+// reads such text with a lazy DFA of the pattern.
 const RegexBudgetPerRequest = 1 << 19
 
-// JSONRegexBudgetPerRequest bounds the regex work over text of a JSON body, in bytes: the agent
-// matches it with an engine whose cost for a byte does not grow with the pattern.
-const JSONRegexBudgetPerRequest = 1 << 27
+// RegexScanBudgetPerRequest bounds what an agent spends on that lazy DFA: a unit is a byte read, and a
+// byte of states the DFA builds costs stateByteUnits.
+const RegexScanBudgetPerRequest = 1 << 28
+
+// JSONRegexBudgetPerRequest bounds the regex work over text of a JSON body, in the same units: the
+// agent matches it with an engine whose cost for a byte does not grow with the pattern.
+const JSONRegexBudgetPerRequest = 160 << 20
+
+// A dry run cannot see what an agent's DFA builds. It counts the states a text leads through and takes
+// each for agentStateBytes at most.
+const (
+	stateByteUnits  = 8
+	agentStateBytes = 2 << 10
+)
+
+// jsonOwnUnits is what one instruction × byte of a pattern's own matcher costs that budget, for a
+// pattern without a lazy DFA.
+const jsonOwnUnits = 16
 
 // meter is what is left of one budget. The first cost that does not fit spends it.
 type meter struct {
 	left  int64
 	spent bool
+	// states is the most an agent may have paid for the states of what it read from this budget.
+	states int64
 }
 
 func (m *meter) take(cost int64) bool { return !m.spent && m.takeIfThere(cost) }
@@ -280,54 +296,120 @@ func (m *meter) takeIfThere(cost int64) bool {
 }
 
 // RegexBudget is the remaining regex work of one request (not safe for
-// concurrent use; one request is evaluated on one goroutine). Once a
-// condition would exceed one of its budgets, that budget is spent and no
-// further condition is evaluated on it: those conditions count as not matching
-// and the caller marks the verdict incomplete (coverage CoverageRegexBudget).
-// The input is never truncated; a payload past a cut would slip a block rule. A
-// nil budget is unlimited.
+// concurrent use; one request is evaluated on one goroutine). A condition that
+// no budget covers is not evaluated: it counts as not matching and the caller
+// marks the verdict incomplete (coverage CoverageRegexBudget). The input is
+// never truncated; a payload past a cut would slip a block rule. A nil budget is
+// unlimited.
 type RegexBudget struct {
-	text meter
+	// text pays for a pattern's own matcher on text that is not from a JSON body, scan for what the
+	// lazy DFA reads of it. Once text is spent, no later condition goes to a pattern's own matcher.
+	text, scan meter
 	// json pays for the reading of a JSON body with the last value of each name and for its single
 	// values, longer for its other readings.
 	json, longer meter
+	// unsure is a text an agent's lazy DFA may give up on, which a dry run cannot tell.
+	unsure bool
+	// again pays for the second text of a value that transforms read in two ways, so that the first
+	// one pays as it would alone.
+	again *RegexBudget
+}
+
+// Again returns the budget of the second text of a value read in two ways.
+func (b *RegexBudget) Again() *RegexBudget {
+	if b == nil {
+		return nil
+	}
+	if b.again == nil {
+		b.again = NewRegexBudget()
+	}
+	return b.again
 }
 
 // NewRegexBudget returns the regex budget of one request.
 func NewRegexBudget() *RegexBudget {
 	return &RegexBudget{
 		text:   meter{left: RegexBudgetPerRequest},
+		scan:   meter{left: RegexScanBudgetPerRequest},
 		json:   meter{left: JSONRegexBudgetPerRequest},
 		longer: meter{left: JSONRegexBudgetPerRequest},
 	}
 }
 
-// Exhausted reports that a regex condition was left unevaluated.
+// Exhausted reports that a regex condition was left unevaluated, in either reading of its text.
 func (b *RegexBudget) Exhausted() bool {
-	return b.textSpent() || b.bodySpent()
+	return b != nil && (b.textSpent() || b.bodySpent() || b.again.Exhausted())
 }
 
-// textSpent reports that a regex on text of the request went without it.
+// Uncertain reports that the agent may leave a condition unevaluated that was evaluated here.
+func (b *RegexBudget) Uncertain() bool { return b != nil && (b.unsure || b.again.Uncertain()) }
+
+// textSpent reports that a regex on text of the request went without it. What went unread of a second reading is
+// logged and changes no decision, here and in bodySpent.
 func (b *RegexBudget) textSpent() bool { return b != nil && b.text.spent }
 
 // bodySpent reports that a regex on text of a JSON body went without it.
-func (b *RegexBudget) bodySpent() bool { return b != nil && (b.json.spent || b.longer.spent) }
+func (b *RegexBudget) bodySpent() bool {
+	return b != nil && (b.json.spent || b.longer.spent)
+}
 
-// charge takes the worst-case cost of matching a program of insts
-// instructions against n input bytes, or reports that it does not fit.
-func (b *RegexBudget) charge(insts, n int) bool {
-	return b == nil || b.text.take(int64(insts)*int64(max(n, 1)))
+// chargeText pays for matching e against n bytes that are not from a JSON body, as an agent does: the
+// pattern's own matcher while the budget covers instructions × bytes, past that the lazy DFA, whose
+// budget it returns. ownOnly is an agent that has no lazy DFA for such text.
+func (b *RegexBudget) chargeText(e ruleRegexEntry, n int, ownOnly bool) (ok bool, lazy *meter) {
+	if b == nil {
+		return true, nil
+	}
+	n = max(n, 1)
+	if own := int64(e.insts) * int64(n); !b.text.spent && own <= b.text.left {
+		b.text.left -= own
+		return true, nil
+	}
+	if !ownOnly && !e.noDFA && b.takeRead(&b.scan, n) {
+		return true, &b.scan
+	}
+	b.text.spent = true
+	return false, nil
+}
+
+// takeRead takes n bytes read from m. With what the states read before may have cost, the agent may
+// not have them left.
+func (b *RegexBudget) takeRead(m *meter, n int) bool {
+	if !m.takeIfThere(int64(max(n, 1))) {
+		return false
+	}
+	b.unsure = b.unsure || m.states > m.left
+	return true
 }
 
 // chargeJSON takes the cost of matching n bytes of text of a JSON body.
 func (b *RegexBudget) chargeJSON(n int, longer bool) bool {
+	return b == nil || b.takeRead(b.jsonMeter(longer), n)
+}
+
+// chargeJSONRegex is chargeJSON for e, and returns the budget when the lazy DFA reads. A pattern
+// without one has only its own matcher, and only while instructions × bytes are few.
+func (b *RegexBudget) chargeJSONRegex(e ruleRegexEntry, n int, longer bool) (ok bool, lazy *meter) {
 	switch {
 	case b == nil:
-		return true
-	case longer:
-		return b.longer.takeIfThere(int64(max(n, 1)))
+		return true, nil
+	case !e.noDFA:
+		m := b.jsonMeter(longer)
+		return b.takeRead(m, n), m
 	}
-	return b.json.takeIfThere(int64(max(n, 1)))
+	own := int64(e.insts) * int64(max(n, 1))
+	if own > RegexBudgetPerRequest {
+		b.jsonMeter(longer).spent = true
+		return false, nil
+	}
+	return b.takeRead(b.jsonMeter(longer), int(own*jsonOwnUnits)), nil
+}
+
+func (b *RegexBudget) jsonMeter(longer bool) *meter {
+	if longer {
+		return &b.longer
+	}
+	return &b.json
 }
 
 // miss marks the budget for other text as spent, for a condition that went unread for another reason.
@@ -355,6 +437,7 @@ type ruleRegexEntry struct {
 	re    *regexp.Regexp // nil = invalid or over budget: never matches
 	insts int            // program instructions, the per-byte match cost
 	size  int            // estimated bytes held (programBytes)
+	noDFA bool           // hasNoLazyDFA
 }
 
 type ruleRegexGen struct {

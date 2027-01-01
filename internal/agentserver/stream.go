@@ -58,6 +58,7 @@ func (s *Server) Stream(stream agentv1.AgentControl_StreamServer) error {
 	if err != nil {
 		return err
 	}
+	boundHello(hello)
 	who := fmt.Sprintf("credential=%s name=%.100q host=%.100q", credID, hello.GetAgentName(), hello.GetHostname())
 	leaveAgent, ok := s.admit(agentStreamKey(ctx, credID, hello), who, maxStreamsPerAgent, maxConnectsPerAgentMinute, time.Now())
 	if !ok {
@@ -128,7 +129,7 @@ func (s *Server) Stream(stream agentv1.AgentControl_StreamServer) error {
 	revoked := func() bool { return live.isRevoked() || live.hostRevokedNow() }
 	touchLive := func() {
 		s.touchStreamLiveness(projectID, id.ebpfAgentID, hello.GetAgentName())
-		s.noteHostTouch(projectID, id.hostID, every, revoked)
+		s.noteHostTouch(projectID, handle.currentHostID(), every, revoked)
 	}
 	// Heartbeats and liveness are written once per interval for one agent, however many streams.
 	agent := id.ebpfAgentID
@@ -224,7 +225,7 @@ func (s *Server) newStreamHandle(ctx context.Context, stream agentv1.AgentContro
 		s.storeAgentFeatures(projectID, id.agentID, hello.GetFeatures(), bound)
 		s.storeEdgeFeatures(projectID, id.agentID, hello.GetFeatures())
 	}
-	return &streamHandle{
+	h := &streamHandle{
 		agentID:      id.agentID,
 		projectID:    projectID,
 		credentialID: credentialIDFrom(ctx),
@@ -243,6 +244,12 @@ func (s *Server) newStreamHandle(ctx context.Context, stream agentv1.AgentContro
 		peerIP:       peerIP(ctx),
 		open:         func() bool { return ctx.Err() == nil && !live.ending() },
 	}
+	if id.hostID == "" && id.agentID != "" {
+		if linked, _, ok := s.agentHost(ctx, id.agentID); ok {
+			h.linkedHost.Store(&linked)
+		}
+	}
+	return h
 }
 
 // sendInitialBundle sends a WAF agent its routing bundle right after Welcome. welcomedAt is the
@@ -255,11 +262,15 @@ func (s *Server) sendInitialBundle(ctx context.Context, handle *streamHandle, we
 		bundleJSON = nil
 	}
 	if berr == nil && len(bundleJSON) > 0 {
+		bundleJSON = handle.bundleForAgent(bundleJSON)
+		s.noteBundleSize(handle.agentID, len(bundleJSON))
+	}
+	if berr == nil && len(bundleJSON) > 0 && handle.takes(bundleJSON) {
 		initMsg := &agentv1.ServerMessage{
 			Kind: &agentv1.ServerMessage_Bundle{Bundle: &agentv1.BundleUpdate{
 				CommandId:  fmt.Sprintf("init-%d", welcomedAt),
 				Generation: gen,
-				BundleJson: handle.bundleForAgent(bundleJSON),
+				BundleJson: bundleJSON,
 			}},
 		}
 		// Bounded like every push: a stuck initial Send marks the stream
@@ -272,6 +283,7 @@ func (s *Server) sendInitialBundle(ctx context.Context, handle *streamHandle, we
 		}
 	} else if berr != nil {
 		log.Printf("[agentserver] bundle load for project=%s failed: %v", handle.projectID, berr)
+		go s.PushBundleToProject(handle.projectID) // tries until it can be read
 	}
 }
 
@@ -344,6 +356,10 @@ type streamSession struct {
 	beatEvery time.Duration // shortest time between two writes of agentKey
 
 	lastBundleSource string // used by the agent's heartbeat writer only
+	// How often in a row the agent reported an older bundle than the stored one, and how often the
+	// generation resent was sent again. Used by the heartbeat writer only.
+	behind, resends  int
+	resent           int64
 	badPayloadLogged bool
 	hostInfoIgnored  bool // logged once per stream
 	statusIgnored    bool // likewise
@@ -405,6 +421,9 @@ func (ss *streamSession) recvError(err error) error {
 
 func (ss *streamSession) onDecision(dec *agentv1.WAFDecisionEvent) {
 	h := ss.h
+	if h.agentKind != "waf" {
+		return // a host agent decides on no request
+	}
 	ss.s.enrichDecision(h.projectID, dec)
 	rawURI := redactDecisionAtIngest(dec)
 	ss.s.persistDecision(h.projectID, h.agentName, dec)

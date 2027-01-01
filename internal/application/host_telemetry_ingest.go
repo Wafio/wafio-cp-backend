@@ -16,13 +16,15 @@ import (
 )
 
 // HostTelemetryIngest writes one agent telemetry batch, pushed over the agent gRPC stream or the
-// legacy HTTP ingest route, through the domain ports. Every store field is required.
+// legacy HTTP ingest route, through the domain ports. Every store field but Behaviour is required.
 type HostTelemetryIngest struct {
 	Telemetry    domain.HostTelemetryStore
 	Hosts        domain.HostHeartbeatStore
 	Rules        domain.TraceRuleStore
 	Incidents    domain.IncidentStore
 	FirewallHits domain.FirewallRuleHitMerger
+	// Behaviour keeps what each service does and opens the incidents for it; nil judges nothing.
+	Behaviour domain.BehaviourStore
 	// ForwardFilters delivers trace forwarding filters to host agents: the live agent gRPC
 	// server; nil (HTTP ingest) sends none, so those agents send every event.
 	ForwardFilters domain.TraceForwardFilterPusher
@@ -38,6 +40,8 @@ type HostTelemetryIngest struct {
 	// come, was last refused. Past refusedEventsMax the oldest goes, and its update is not held.
 	refusedOnce sync.Once
 	refused     *lru.Cache[time.Time]
+
+	behaviour behaviourCache // behaviour.go
 
 	// repeats is the trace repeat cap's state (trace_repeat_cap.go); nil
 	// uses the state every such service shares.
@@ -514,6 +518,17 @@ func (s *HostTelemetryIngest) storeTraceEvents(ctx context.Context, agentID stri
 	rules.load(ctx, s, agentID)
 	projectID := rules.projectID
 	batch := classifyTraceBatch(p, agentID, projectID, NewTraceRuleEvaluator(rules.rules))
+	// Before storing: what a check reports is stored as high. A batch that was judged and then refused is
+	// judged again when it comes back, without counting twice. One that cannot be judged is sent back once,
+	// for a failure that passes, then stored as it is: a failure that stays must not cost the events.
+	switch err := s.judgeBehaviour(ctx, agentID, rules, p, &batch, progress.Done("behaviour")); {
+	case err == nil:
+		progress.Mark("behaviour")
+	case p.BatchID != "" && !progress.Done("unjudged"): // without an id nothing is sent again
+		progress.Mark("unjudged")
+		s.noteAdmission(agentID, p.BatchID, batch.rows, true)
+		return err
+	}
 
 	// Rule hits and incidents above counted every event; the repeat cap
 	// bounds only what is stored.
@@ -546,6 +561,7 @@ func (s *HostTelemetryIngest) upsertIncidents(ctx context.Context, projectID, ag
 			ProjectID: projectID, AgentID: agentID,
 			TechniqueID: ag.technique, Tactic: ag.tactic, Comm: ag.comm,
 			Severity: ag.severity, SeverityName: ag.sevName, SampleDesc: ag.sample,
+			ExePath: ag.exePath, ExeOnHost: ag.exeOnHost,
 		}
 		if err := s.Incidents.Upsert(ctx, inc, ag.count); err != nil {
 			log.Printf("[ingest] incident upsert error (tech=%s comm=%s): %v", ag.technique, ag.comm, err)
@@ -712,7 +728,7 @@ func applyCorrelation(t *TraceEventPayload, completed []*CorrelationRule) {
 			t.SetCorrelation(r.Technique, r.Tactic)
 		}
 	}
-	t.Description += " [correlation:" + strings.Join(labels, ",") + "]"
+	t.Description += domain.CorrelationMark + strings.Join(labels, ",") + "]"
 }
 
 // incidentMITRE is the technique/tactic an event's incident groups under: a

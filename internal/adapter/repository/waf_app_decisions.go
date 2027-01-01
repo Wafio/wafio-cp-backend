@@ -6,9 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // App decision feed. The feed is always bounded by a recorded_at
@@ -83,11 +86,17 @@ type AppDecisionsFilter struct {
 	Method   string
 	Category string
 	IP       string
-	From     time.Time
-	To       time.Time
-	Cursor   *DecisionCursor
-	Limit    int
-	Offset   int
+	// RequestID is exact. Bot is a number of the bot card (ValidBotKind), Sign a bot sign name, and
+	// SignedIn splits by the session cookie.
+	RequestID string
+	Bot       string
+	Sign      string
+	SignedIn  *bool
+	From      time.Time
+	To        time.Time
+	Cursor    *DecisionCursor
+	Limit     int
+	Offset    int
 }
 
 // AppDecisionsPage is one page of the app decision feed.
@@ -163,6 +172,30 @@ func (r *WAFRepo) ListDecisionsForApp(ctx context.Context, projectID, appID stri
 		args = append(args, "%"+escapeLike(cat)+"%")
 		wheres = append(wheres, fmt.Sprintf("d.categories::text ILIKE $%d", len(args)))
 	}
+	if id := f.RequestID; id != "" {
+		// Found through the index of the ID: a search by app and window reads every chunk of the window.
+		rows, err := r.DecisionsByRequestID(ctx, projectID, id)
+		if err != nil || len(rows) == 0 || !strings.EqualFold(rows[0].AppID, appID) {
+			return page, err
+		}
+		args = append(args, rows[0].ID, rows[0].RecordedAt)
+		wheres = append(wheres, fmt.Sprintf("d.id = $%d AND d.recorded_at = $%d", len(args)-1, len(args)))
+	}
+	if kind, ok := botKinds[f.Bot]; ok {
+		wheres = append(wheres, botRows, kind)
+	}
+	if sign := f.Sign; sign != "" {
+		end := "(:|,|$)"
+		if botPointKinds[f.Bot] {
+			end = ":[1-9]"
+		}
+		args = append(args, "(^|,)"+regexp.QuoteMeta(sign)+end)
+		wheres = append(wheres, fmt.Sprintf("d.bot_signs ~ $%d", len(args)))
+	}
+	if f.SignedIn != nil {
+		args = append(args, *f.SignedIn)
+		wheres = append(wheres, fmt.Sprintf("COALESCE(d.signed_in, false) = $%d", len(args)))
+	}
 	if q := f.Q; q != "" {
 		pat := "%" + escapeLike(q) + "%"
 		args = append(args, pat)
@@ -194,39 +227,15 @@ func (r *WAFRepo) ListDecisionsForApp(ctx context.Context, projectID, appID stri
 	}
 	args = append(args, limit+1, offset)
 	rows, err := r.pool.Query(ctx, `
-		SELECT d.id, d.agent_id, COALESCE(d.app_id::text,''), COALESCE(d.host,''), COALESCE(d.method,''),
-		       COALESCE(d.uri,''), COALESCE(d.remote_addr,''), COALESCE(d.country_code,''), COALESCE(d.user_agent,''),
-		       COALESCE(d.content_type,''),
-		       d.action, d.score, d.categories, COALESCE(d.cwe,''), COALESCE(d.match_detail,''),
-		       COALESCE(d.analyze_method,''), d.body_size, d.latency_us, COALESCE(d.body_preview,''), d.event_time, d.recorded_at,
-		       COALESCE(d.match_source,''), d.request_headers, COALESCE(d.request_body,''), COALESCE(d.query_params,''), COALESCE(d.payload_type,''),
-		       COALESCE(d.coverage,''), COALESCE(d.status,0)
+		SELECT `+appDecisionColumns+`
 		FROM waf_decisions d
 		JOIN agents a ON a.id = d.agent_id AND a.deleted_at IS NULL
 		WHERE `+pageWhere+fmt.Sprintf(" ORDER BY d.recorded_at DESC, d.id DESC LIMIT $%d OFFSET $%d", len(args)-1, len(args)), args...)
 	if err != nil {
 		return page, err
 	}
-	defer rows.Close()
-	out := make([]WAFDecisionRow, 0, limit)
-	for rows.Next() {
-		var d WAFDecisionRow
-		var headersJSON []byte
-		if err := rows.Scan(&d.ID, &d.AgentID, &d.AppID, &d.Host, &d.Method,
-			&d.URI, &d.RemoteAddr, &d.CountryCode, &d.UserAgent, &d.ContentType,
-			&d.Action, &d.Score, &d.Categories, &d.CWE, &d.MatchDetail,
-			&d.AnalyzeMethod, &d.BodySize, &d.LatencyUS, &d.BodyPreview, &d.EventTime, &d.RecordedAt,
-			&d.MatchSource, &headersJSON, &d.RequestBody, &d.QueryParams, &d.PayloadType,
-			&d.Coverage, &d.Status); err != nil {
-			return page, err
-		}
-		if len(headersJSON) > 0 {
-			_ = json.Unmarshal(headersJSON, &d.RequestHeaders)
-		}
-		presentDecisionRow(&d)
-		out = append(out, d)
-	}
-	if err := rows.Err(); err != nil {
+	out, err := scanAppDecisions(rows, limit)
+	if err != nil {
 		return page, err
 	}
 	if len(out) > limit {
@@ -236,4 +245,41 @@ func (r *WAFRepo) ListDecisionsForApp(ctx context.Context, projectID, appID stri
 	}
 	page.Rows = out
 	return page, nil
+}
+
+// appDecisionColumns are the columns of a decision row d that scanAppDecisions reads.
+const appDecisionColumns = `d.id, d.agent_id, COALESCE(d.app_id::text,''), COALESCE(d.host,''), COALESCE(d.method,''),
+	COALESCE(d.uri,''), COALESCE(d.remote_addr,''), COALESCE(d.country_code,''), COALESCE(d.user_agent,''),
+	COALESCE(d.content_type,''),
+	d.action, d.score, d.categories, COALESCE(d.cwe,''), COALESCE(d.match_detail,''),
+	COALESCE(d.analyze_method,''), d.body_size, d.latency_us, COALESCE(d.body_preview,''), d.event_time, d.recorded_at,
+	COALESCE(d.match_source,''), d.request_headers, COALESCE(d.request_body,''), COALESCE(d.query_params,''), COALESCE(d.payload_type,''),
+	COALESCE(d.coverage,''), COALESCE(d.status,0),
+	COALESCE(d.bot_score,0), COALESCE(d.bot_signs,''), COALESCE(d.good_bot,''), COALESCE(d.request_id,''), COALESCE(d.signed_in,false),
+	d.tuning_components, d.tuning_engines`
+
+// scanAppDecisions reads and closes rows of appDecisionColumns.
+func scanAppDecisions(rows pgx.Rows, size int) ([]WAFDecisionRow, error) {
+	defer rows.Close()
+	out := make([]WAFDecisionRow, 0, size)
+	for rows.Next() {
+		var d WAFDecisionRow
+		var headersJSON []byte
+		if err := rows.Scan(&d.ID, &d.AgentID, &d.AppID, &d.Host, &d.Method,
+			&d.URI, &d.RemoteAddr, &d.CountryCode, &d.UserAgent, &d.ContentType,
+			&d.Action, &d.Score, &d.Categories, &d.CWE, &d.MatchDetail,
+			&d.AnalyzeMethod, &d.BodySize, &d.LatencyUS, &d.BodyPreview, &d.EventTime, &d.RecordedAt,
+			&d.MatchSource, &headersJSON, &d.RequestBody, &d.QueryParams, &d.PayloadType,
+			&d.Coverage, &d.Status,
+			&d.BotScore, &d.BotSigns, &d.GoodBot, &d.RequestID, &d.SignedIn,
+			&d.TuningComponents, &d.TuningEngines); err != nil {
+			return nil, err
+		}
+		if len(headersJSON) > 0 {
+			_ = json.Unmarshal(headersJSON, &d.RequestHeaders)
+		}
+		presentDecisionRow(&d)
+		out = append(out, d)
+	}
+	return out, rows.Err()
 }

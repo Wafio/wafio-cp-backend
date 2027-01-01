@@ -31,7 +31,8 @@ func (s *Server) ListenAndServe(ctx context.Context, addr string, tlsCfg *tls.Co
 
 func (s *Server) newGRPCServer(tlsCfg *tls.Config) *grpc.Server {
 	return grpc.NewServer(
-		grpc.Creds(credentials.NewTLS(tlsCfg)),
+		grpc.Creds(newLimitedHandshakes(credentials.NewTLS(tlsCfg))),
+		grpc.ConnectionTimeout(handshakeTime),
 		grpc.ForceServerCodecV2(newExactCodec()),
 		// Recovery first so it also covers auth.
 		grpc.ChainStreamInterceptor(recoveryStreamInterceptor(), s.authStreamInterceptor()),

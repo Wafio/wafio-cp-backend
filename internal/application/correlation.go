@@ -6,6 +6,7 @@ package application
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -119,6 +120,9 @@ func CanonicalBuiltinCorrelationRule(name string) *CorrelationRule {
 type CorrelationRegistry struct {
 	mu      sync.Mutex
 	engines map[string]*CorrelationEngine
+	// reads: per project, an engine of its chains that start at a read, which
+	// is not fed opens the kernel refused.
+	reads map[string]*CorrelationEngine
 	// loaded: LoadAll read the stored rule sets. Before it, only projects
 	// whose rules were set since are known (set).
 	loaded bool
@@ -159,7 +163,7 @@ func (r *CorrelationRegistry) SetRules(projectID string, rules []*CorrelationRul
 		}
 	}
 	r.mu.Lock()
-	r.engines[projectID] = NewCorrelationEngine(enabled...)
+	r.install(projectID, enabled)
 	if r.set == nil {
 		r.set = map[string]bool{}
 	}
@@ -197,19 +201,39 @@ func (r *CorrelationRegistry) LoadAll(ctx context.Context, src CorrelationRuleSo
 func (r *CorrelationRegistry) Reset(projectID string) {
 	r.mu.Lock()
 	delete(r.engines, projectID)
+	delete(r.reads, projectID)
 	r.mu.Unlock()
 	r.changed(projectID)
 }
 
 // Evaluate runs the event through the project's engine (built-ins when unset).
 func (r *CorrelationRegistry) Evaluate(projectID string, ev CorrelationEvent) []string {
-	return r.engine(projectID).Evaluate(ev)
+	var ids []string
+	for _, rule := range r.EvaluateRules(projectID, ev, false) {
+		ids = append(ids, rule.ID)
+	}
+	return ids
 }
 
-// EvaluateRules is Evaluate returning the completed rules themselves.
-func (r *CorrelationRegistry) EvaluateRules(projectID string, ev CorrelationEvent) []*CorrelationRule {
-	return r.engine(projectID).EvaluateRules(ev)
+// EvaluateRules is Evaluate returning the completed rules themselves. refused
+// marks an open the kernel refused: it read nothing, so it is no step of a
+// chain that starts at a read.
+func (r *CorrelationRegistry) EvaluateRules(projectID string, ev CorrelationEvent, refused bool) []*CorrelationRule {
+	all := r.engine(projectID)
+	r.mu.Lock()
+	reads := r.reads[projectID]
+	r.mu.Unlock()
+	completed := slices.DeleteFunc(all.EvaluateRules(ev), startsAtRead)
+	if reads != nil && !refused {
+		completed = append(completed, reads.EvaluateRules(ev)...)
+	}
+	return completed
 }
+
+// startsAtRead picks the built-in credential chain (the only one with T1041).
+// Custom chains keep every event they match, and a chain set to kill is
+// enforced by the agent, so ingest reports what the agent acts on.
+func startsAtRead(r *CorrelationRule) bool { return r.Technique == "T1041" && !r.Kills() }
 
 // Enforcement is the correlation enforcement message for the host agents of
 // a project: its enabled chains with action kill. nil while the stored rule
@@ -228,10 +252,17 @@ func (r *CorrelationRegistry) Enforcement(projectID string) []byte {
 func (r *CorrelationRegistry) engine(projectID string) *CorrelationEngine {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	engine, ok := r.engines[projectID]
-	if !ok {
-		engine = NewCorrelationEngine(BuiltinCorrelationRules()...)
-		r.engines[projectID] = engine
+	if _, ok := r.engines[projectID]; !ok {
+		r.install(projectID, BuiltinCorrelationRules())
 	}
-	return engine
+	return r.engines[projectID]
+}
+
+// install builds a project's engines; r.mu is held.
+func (r *CorrelationRegistry) install(projectID string, rules []*CorrelationRule) {
+	if r.reads == nil {
+		r.reads = map[string]*CorrelationEngine{}
+	}
+	r.engines[projectID] = NewCorrelationEngine(rules...)
+	r.reads[projectID] = NewCorrelationEngine(slices.DeleteFunc(slices.Clone(rules), func(rule *CorrelationRule) bool { return !startsAtRead(rule) })...)
 }

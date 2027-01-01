@@ -20,6 +20,7 @@ import (
 // to agents, bundle generation bookkeeping, decisions, and per-app metrics.
 type WAFRepo struct {
 	pool *pgxpool.Pool
+	gate *bundleGate
 }
 
 type WAFBundleAppRow struct {
@@ -83,6 +84,9 @@ func (r *WAFRepo) AssignApp(ctx context.Context, agentID, appID, mode string) er
 	if _, err := bumpBundle(ctx, tx, appID); err != nil {
 		return err
 	}
+	if err := r.gate.admit(ctx, tx, projectID, appID); err != nil {
+		return err
+	}
 	return tx.Commit(ctx)
 }
 
@@ -130,7 +134,7 @@ func scanBundleRow(rows pgx.Row, row *WAFBundleAppRow) error {
 // joined with app runtime state (domain + internal port) so the caller can
 // build a bundle without a second round-trip.
 func (r *WAFRepo) ListAssignmentsForAgent(ctx context.Context, agentID string) ([]WAFBundleAppRow, error) {
-	rows, err := r.pool.Query(ctx, bundleRowHead+` waa.mode,`+bundleRowTail+`
+	rows, err := bundleReader(ctx, r.pool).Query(ctx, bundleRowHead+` waa.mode,`+bundleRowTail+`
 		FROM waf_agent_apps waa
 		JOIN apps a ON a.id = waa.app_id
 		LEFT JOIN app_configs ac ON ac.app_id = a.id`+bundleRowCertificate+`
@@ -237,24 +241,9 @@ func (r *WAFRepo) ListRoutesForAgent(ctx context.Context, agentID string) ([]Age
 // BumpBundleForApp bumps the bundle generation for every agent that has
 // the given app assigned. Call this after changing app routing (upstream_url,
 // listen_host, listen_port) so agents pick up the new config on their next poll.
+// It is one statement, so that it holds one connection of the pool.
 func (r *WAFRepo) BumpBundleForApp(ctx context.Context, appID string) error {
-	rows, err := r.pool.Query(ctx, `
-		SELECT DISTINCT agent_id FROM waf_agent_apps
-		WHERE app_id = $1 AND enabled = TRUE`, appID)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var agentID string
-		if err := rows.Scan(&agentID); err != nil {
-			return err
-		}
-		if err := r.bumpBundleGeneration(ctx, agentID); err != nil {
-			return err
-		}
-	}
-	return rows.Err()
+	return bumpAppBundle(ctx, r.pool, appID)
 }
 
 // AppConfig is the per-application WAF configuration (migration 000023).
@@ -309,7 +298,7 @@ func (r *WAFRepo) bumpBundleGeneration(ctx context.Context, agentID string) erro
 // GetBundleGeneration returns the current generation for an agent (0 if none).
 func (r *WAFRepo) GetBundleGeneration(ctx context.Context, agentID string) (int64, error) {
 	var gen int64
-	err := r.pool.QueryRow(ctx, `
+	err := bundleReader(ctx, r.pool).QueryRow(ctx, `
 		SELECT COALESCE(generation, 0) FROM waf_agent_bundles WHERE agent_id = $1`,
 		agentID).Scan(&gen)
 	return gen, err
@@ -354,6 +343,17 @@ type WAFDecision struct {
 	// Status: the HTTP status the client received; 0 = not recorded (an
 	// agent that predates the field, or an event without one). Stored NULL.
 	Status int
+	// The bot score of the request (docs/agent-protocol.md, fields 26 to 30). Zero values are stored NULL:
+	// an agent without the score sends none.
+	BotScore  int
+	BotSigns  string
+	GoodBot   string
+	RequestID string
+	SignedIn  bool
+	// The fields of the body an exemption can name and the engines that refuse them (fields 31 and 32).
+	// Empty lists are stored NULL.
+	TuningComponents []string
+	TuningEngines    []string
 }
 
 // decisionCopyColumns is the waf_decisions column list InsertDecisions COPYs,
@@ -364,6 +364,8 @@ var decisionCopyColumns = []string{
 	"match_detail", "analyze_method", "body_size", "latency_us", "body_preview", "event_time",
 	"match_source", "request_headers", "request_body", "query_params", "payload_type",
 	"coverage", "status",
+	"bot_score", "bot_signs", "good_bot", "request_id", "signed_in",
+	"tuning_components", "tuning_engines",
 }
 
 // nullIfEmpty maps "" to SQL NULL for optional text columns.
@@ -385,6 +387,14 @@ func decisionCopyRow(d WAFDecision) []any {
 	if cats == nil {
 		cats = []string{}
 	}
+	var signedIn any
+	if d.SignedIn {
+		signedIn = true
+	}
+	var tuningComponents, tuningEngines any
+	if len(d.TuningComponents) > 0 && len(d.TuningEngines) > 0 {
+		tuningComponents, tuningEngines = d.TuningComponents, d.TuningEngines
+	}
 	var requestHeaders any
 	if len(d.RequestHeaders) > 0 {
 		if b, err := json.Marshal(d.RequestHeaders); err == nil {
@@ -397,6 +407,8 @@ func decisionCopyRow(d WAFDecision) []any {
 		d.MatchDetail, nullIfEmpty(d.AnalyzeMethod), d.BodySize, d.LatencyUS, nullIfEmpty(d.BodyPreview), d.EventTime,
 		nullIfEmpty(d.MatchSource), requestHeaders, nullIfEmpty(d.RequestBody), nullIfEmpty(d.QueryParams), nullIfEmpty(d.PayloadType),
 		nullIfEmpty(d.Coverage), nullIfZero(d.Status),
+		nullIfZero(d.BotScore), nullIfEmpty(d.BotSigns), nullIfEmpty(d.GoodBot), nullIfEmpty(d.RequestID), signedIn,
+		tuningComponents, tuningEngines,
 	}
 }
 
@@ -626,6 +638,17 @@ type WAFDecisionRow struct {
 	EnginesLogOnly []string `json:"engines_log_only"`
 	// Status: the HTTP status the client received; 0 = not recorded.
 	Status int `json:"status"`
+	// BotScore, BotSigns, GoodBot, RequestID and SignedIn: what the bot score of the agent said about the
+	// request (docs/agent-protocol.md); zero values when it sent none.
+	BotScore  int    `json:"bot_score"`
+	BotSigns  string `json:"bot_signs"`
+	GoodBot   string `json:"good_bot"`
+	RequestID string `json:"request_id"`
+	SignedIn  bool   `json:"signed_in"`
+	// TuningComponents and TuningEngines: the fields of the body that an exemption can name and the
+	// engines that refuse them; absent when the agent did not work it out.
+	TuningComponents []string `json:"tuning_components,omitempty"`
+	TuningEngines    []string `json:"tuning_engines,omitempty"`
 	// Strength: "block" for a block or monitor decision and for a LOG that held a blocking detection
 	// back, "weak" for a LOG with a category that would not have blocked, null otherwise.
 	Strength *string `json:"strength"`
@@ -1012,7 +1035,9 @@ func (r *WAFRepo) ListDecisionsForProject(ctx context.Context, projectID, action
 			       COALESCE(d.match_detail,''), d.body_size, d.latency_us,
 			       d.event_time, d.recorded_at,
 			       COALESCE(d.match_source,''), d.request_headers, COALESCE(d.request_body,''), COALESCE(d.query_params,''), COALESCE(d.payload_type,''),
-			       COALESCE(d.coverage,''), COALESCE(d.status,0)
+			       COALESCE(d.coverage,''), COALESCE(d.status,0),
+			       COALESCE(d.bot_score,0), COALESCE(d.bot_signs,''), COALESCE(d.good_bot,''), COALESCE(d.request_id,''), COALESCE(d.signed_in,false),
+			       d.tuning_components, d.tuning_engines
 			FROM waf_decisions d
 			JOIN agents a ON a.id = d.agent_id AND a.deleted_at IS NULL
 			WHERE a.project_id = $1 AND d.action = ANY($2::text[])
@@ -1026,7 +1051,9 @@ func (r *WAFRepo) ListDecisionsForProject(ctx context.Context, projectID, action
 			       COALESCE(d.match_detail,''), d.body_size, d.latency_us,
 			       d.event_time, d.recorded_at,
 			       COALESCE(d.match_source,''), d.request_headers, COALESCE(d.request_body,''), COALESCE(d.query_params,''), COALESCE(d.payload_type,''),
-			       COALESCE(d.coverage,''), COALESCE(d.status,0)
+			       COALESCE(d.coverage,''), COALESCE(d.status,0),
+			       COALESCE(d.bot_score,0), COALESCE(d.bot_signs,''), COALESCE(d.good_bot,''), COALESCE(d.request_id,''), COALESCE(d.signed_in,false),
+			       d.tuning_components, d.tuning_engines
 			FROM waf_decisions d
 			JOIN agents a ON a.id = d.agent_id AND a.deleted_at IS NULL
 			WHERE a.project_id = $1
@@ -1045,7 +1072,9 @@ func (r *WAFRepo) ListDecisionsForProject(ctx context.Context, projectID, action
 			&d.Action, &d.Score, &d.Categories, &d.CWE, &d.MatchDetail,
 			&d.BodySize, &d.LatencyUS, &d.EventTime, &d.RecordedAt,
 			&d.MatchSource, &headersJSON, &d.RequestBody, &d.QueryParams, &d.PayloadType,
-			&d.Coverage, &d.Status); err != nil {
+			&d.Coverage, &d.Status,
+			&d.BotScore, &d.BotSigns, &d.GoodBot, &d.RequestID, &d.SignedIn,
+			&d.TuningComponents, &d.TuningEngines); err != nil {
 			return nil, err
 		}
 		if len(headersJSON) > 0 {

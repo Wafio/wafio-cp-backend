@@ -70,10 +70,7 @@ func startAgentGRPC(runCtx context.Context, cfg *config.Config, repo *repository
 	}
 
 	g.broker = agentserver.NewDecisionBroker()
-	// Start good-bot IP fetcher: fetches Googlebot/Bingbot IP ranges and includes them in agent bundles.
-	goodBotFetcher := agentserver.NewGoodBotFetcher(runCtx)
-	loader := agentserver.NewProjectBundleLoaderWithGoodBot(repo, goodBotFetcher)
-	srv := agentserver.NewServer(repo, loader, g.broker)
+	srv := agentserver.NewServerWithGoodBots(runCtx, repo, g.broker)
 	g.srv = srv
 	// The sealed keys of uploaded certificates open with the same key as the TOTP secrets.
 	srv.KeyCrypto = repo.User.TOTPCrypto
@@ -177,6 +174,7 @@ func wireHostTelemetry(repo *repository.Repository, srv *agentserver.Server) {
 		Hosts:        repo.Host,
 		Rules:        repo.DetectionRules,
 		Incidents:    repo.Incident,
+		Behaviour:    repo.Behaviour,
 		FirewallHits: handlers.NewFirewallRuleHitMerger(repo),
 		// Trace forwarding filters go to host agents over their gRPC streams.
 		ForwardFilters: srv,

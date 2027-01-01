@@ -65,7 +65,7 @@ var (
 	// ErrEnrollAgentNameTaken: the agent name is used in the project by
 	// anything but this identity on this host: an agent row of another host,
 	// of no host, or of the other kind, or an enrolled credential of another
-	// host or kind. Enrolled names are unique per project across kinds, so
+	// host or kind. The agents of a revoked host do not count. Enrolled names are unique per project across kinds, so
 	// the name lookups after Hello resolve to the enrolled agent.
 	ErrEnrollAgentNameTaken = errors.New("agent name is already used in the project")
 	// ErrEnrollUsed: the identity already enrolled during the current window

@@ -1030,7 +1030,7 @@ func registered(t *testing.T, s *Server) *streamHandle {
 func TestSlowDeliveryDoesNotDelayTheReceiveLoop(t *testing.T) {
 	env, f := newCertEnv(t, true)
 	f.store.gate = make(chan struct{})
-	st := connectCertStream(t, env, engine.FeatureTLSCertificates)
+	st := connectCertStream(t, env, engine.FeatureTLSCertificates, engine.FeaturePolicyChoices)
 
 	now := time.Now()
 	env.s.BlockWindow.Record(BlockEntry{ID: "entry", ProjectID: e2eProject, AgentID: e2eAgentID, Key: "ip", UnblockType: "blockpolicy", UnblockKey: "ip",

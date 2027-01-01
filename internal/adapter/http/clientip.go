@@ -6,6 +6,7 @@ import (
 	"net/netip"
 
 	"github.com/gofiber/fiber/v3"
+	"github.com/wafio/wafio-cp-backend/internal/adapter/http/handlers"
 	"github.com/wafio/wafio-cp-backend/internal/config"
 	"github.com/wafio/wafio-cp-backend/internal/domain"
 )
@@ -39,10 +40,14 @@ func clientIPPolicy(cfg *config.Config) *domain.ClientIPPolicy {
 // The peer always comes from the connection itself: fasthttp keeps a remote
 // address set on a request for the next request on the same keep-alive
 // connection, and a proxy multiplexes different clients over one. With no
-// trusted proxy the handler is a no-op and c.IP() stays the peer.
+// trusted proxy c.IP() stays the peer, and the handler only notes a local or
+// private peer that forwards a client address (handlers.ProxyNotTrusted).
 func clientIPMiddleware(p *domain.ClientIPPolicy) fiber.Handler {
 	if !p.Enabled() {
-		return func(c fiber.Ctx) error { return c.Next() }
+		return func(c fiber.Ctx) error {
+			noteUntrustedProxy(c)
+			return c.Next()
+		}
 	}
 	return func(c fiber.Ctx) error {
 		fctx := c.RequestCtx()
@@ -72,5 +77,27 @@ func clientIPMiddleware(p *domain.ClientIPPolicy) fiber.Handler {
 		client := p.ClientIP(peer, xff, xRealIP)
 		fctx.SetRemoteAddr(&net.TCPAddr{IP: net.IP(client.AsSlice()), Port: tcp.Port})
 		return c.Next()
+	}
+}
+
+// noteUntrustedProxy sets handlers.ProxyNotTrusted, and logs once, when a
+// request with a forwarding header comes from a loopback or private address.
+// A public peer does not count, so that nobody outside can raise the warning.
+func noteUntrustedProxy(c fiber.Ctx) {
+	fctx := c.RequestCtx()
+	conn := fctx.Conn()
+	if conn == nil {
+		return
+	}
+	tcp, ok := conn.RemoteAddr().(*net.TCPAddr)
+	if !ok || !(tcp.IP.IsLoopback() || tcp.IP.IsPrivate()) {
+		return
+	}
+	h := &fctx.Request.Header
+	if len(h.Peek(domain.ProxyHeaderForwardedFor)) == 0 && len(h.Peek(domain.ProxyHeaderRealIP)) == 0 {
+		return
+	}
+	if handlers.ProxyNotTrusted.CompareAndSwap(false, true) {
+		log.Printf("[SECURITY] %s forwards a client address but server.trusted_proxies does not list it: every client behind it shares one address", tcp.IP)
 	}
 }

@@ -343,13 +343,19 @@ func (u *UserRepo) ConfirmPendingTOTP(ctx context.Context, id string, verify fun
 // DisableTOTP turns 2FA off, clears both the active and any pending secret,
 // and revokes every token issued so far: a session that could switch
 // the second factor off must not outlive it. It returns the new token
-// version; pgx.ErrNoRows means the user does not exist.
-func (u *UserRepo) DisableTOTP(ctx context.Context, id string) (int, error) {
+// version. With a backup code hash it spends that code in the same statement,
+// so a failure leaves the code usable. pgx.ErrNoRows means that the code is not
+// one of the user's unused ones, or that the user does not exist.
+func (u *UserRepo) DisableTOTP(ctx context.Context, id, backupCodeHash string) (int, error) {
 	var version int
 	err := u.pool.QueryRow(ctx,
-		`UPDATE users SET totp_secret = '', totp_pending_secret = '', totp_enabled = false,
-		 token_version = token_version + 1, updated_at = NOW() WHERE id = $1 RETURNING token_version`,
-		id,
+		`WITH spent AS (
+		   UPDATE totp_backup_codes SET used_at = now()
+		   WHERE user_id = $1 AND code_hash = $2 AND used_at IS NULL RETURNING id)
+		 UPDATE users SET totp_secret = '', totp_pending_secret = '', totp_enabled = false,
+		 token_version = token_version + 1, updated_at = NOW()
+		 WHERE id = $1 AND ($2 = '' OR EXISTS (SELECT 1 FROM spent)) RETURNING token_version`,
+		id, backupCodeHash,
 	).Scan(&version)
 	return version, err
 }

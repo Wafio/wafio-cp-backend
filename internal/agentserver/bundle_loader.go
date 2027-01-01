@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 	"github.com/wafio/wafio-cp-backend/internal/engine"
 )
@@ -36,6 +38,34 @@ type miniBundle struct {
 	RulesJSON    json.RawMessage `json:"rules_json,omitempty"`
 	Sensitivity  int             `json:"sensitivity,omitempty"`
 	GoodBotCIDRs []string        `json:"good_bot_cidrs,omitempty"`
+	// The IPv4 and IPv6 ranges of one crawler each, for the allowlist entry that names it. good_bot_cidrs
+	// stays IPv4 and merged for agents that read nothing else.
+	GooglebotCIDRs []string `json:"googlebot_cidrs,omitempty"`
+	BingbotCIDRs   []string `json:"bingbot_cidrs,omitempty"`
+	// GoodBotRanges holds the published addresses of each ready list a policy of the bundle names.
+	GoodBotRanges map[string][]string `json:"good_bot_ranges,omitempty"`
+	// GoodBotRangesStale names the lists of GoodBotRanges that were not fetched for readyListStale.
+	GoodBotRangesStale []string `json:"good_bot_ranges_stale,omitempty"`
+	// MaxConnections is the connection limit set for the agent; absent = automatic. An agent that
+	// does not know the key ignores it.
+	MaxConnections *int `json:"max_connections,omitempty"`
+}
+
+// knownGoodBots returns the ready lists that the policy names.
+func knownGoodBots(rules json.RawMessage) []string {
+	var doc struct {
+		BotProtection struct {
+			GoodBots []engine.GoodBot `json:"good_bots"`
+		} `json:"bot_protection"`
+	}
+	_ = json.Unmarshal(rules, &doc) // a value of the wrong type leaves the rest decoded
+	var ids []string
+	for _, g := range doc.BotProtection.GoodBots {
+		if g.Known != "" {
+			ids = append(ids, g.Known)
+		}
+	}
+	return ids
 }
 
 type bundleAppLite struct {
@@ -88,23 +118,43 @@ func (l *projectBundleLoader) LoadBundle(ctx context.Context, projectID, agentNa
 	}
 	// An agent that is not registered yet gets the empty bundle.
 	agentID, err := l.repo.EBPF.LookupAgentIDByName(ctx, projectID, agentName)
-	if err != nil {
-		agentID = ""
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, 0, err
 	}
 	return l.build(ctx, projectID, agentID, nil)
 }
 
 // BundleBytes returns the size of the bundle that is sent to the agent: what LoadBundle builds for
-// it, after the rewrite NormalizeBundle makes. edit, when not nil, changes the application rows
-// the bundle is built from, to measure a bundle that does not exist yet. It never changes the
-// database.
+// it, after the rewrite NormalizeBundle makes, in the larger form an agent without bot_score gets.
+// edit, when not nil, changes the application rows the bundle is built from, to measure a bundle that
+// does not exist yet. It never changes the database.
 func (l *projectBundleLoader) BundleBytes(ctx context.Context, projectID, agentID string, edit func([]repository.WAFBundleAppRow) []repository.WAFBundleAppRow) (int, error) {
 	out, _, err := l.build(ctx, projectID, agentID, edit)
 	if err != nil {
 		return 0, err
 	}
 	out, _ = engine.NormalizeBundle(out)
-	return len(out), nil
+	return len(engine.WithCrawlerNames(out, false)), nil
+}
+
+type builtSize struct {
+	size int
+	at   time.Time
+}
+
+// noteBundleSize keeps the size of a bundle built for a connected agent, for KnownBundleSize.
+func (s *Server) noteBundleSize(agentID string, size int) {
+	if agentID != "" {
+		s.builtSizes.Store(agentID, builtSize{size, time.Now()})
+	}
+}
+
+// KnownBundleSize returns the size of the bundle last built for the agent when it connected or a
+// change was pushed to it, and when that was.
+func (s *Server) KnownBundleSize(agentID string) (int, time.Time, bool) {
+	v, ok := s.builtSizes.Load(agentID)
+	b, _ := v.(builtSize)
+	return b.size, b.at, ok
 }
 
 // bundleSizer is the part of a BundleLoader that can measure a bundle.
@@ -138,8 +188,25 @@ func bundleUpstream(upstream string) string {
 func (l *projectBundleLoader) build(ctx context.Context, projectID, agentID string, edit func([]repository.WAFBundleAppRow) []repository.WAFBundleAppRow) ([]byte, int64, error) {
 	mb := miniBundle{ProjectID: projectID}
 
+	// The generation is read before what it counts. A change that is saved while this reads then has a higher
+	// one of its own, and the bundle without it is refused as the older of the two.
+	if agentID != "" {
+		gen, err := l.repo.WAF.GetBundleGeneration(ctx, agentID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, 0, err
+		}
+		mb.Generation = gen
+		if mb.MaxConnections, err = l.repo.WAF.GetAgentConnectionLimit(ctx, projectID, agentID); err != nil {
+			return nil, 0, err
+		}
+	}
+
 	// Project-level config fallback for sensitivity / rules.
-	if pc, err := l.repo.Project.GetConfig(ctx, projectID); err == nil && pc != nil {
+	pc, err := l.repo.Project.GetConfig(ctx, projectID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, 0, err
+	}
+	if pc != nil {
 		if len(pc.RulesJSON) > 0 {
 			mb.RulesJSON = json.RawMessage(pc.RulesJSON)
 		}
@@ -198,23 +265,30 @@ func (l *projectBundleLoader) build(ctx context.Context, projectID, agentID stri
 			app.Cache = json.RawMessage(a.Cache)
 		}
 		app.SessionCookies = repository.BundleSessionCookies(a.Compression, a.Cache)
-		if guiRules, err := l.repo.WafCustomRules.ListGUIRulesRaw(ctx, a.AppID); err == nil && len(guiRules) > 0 {
+		guiRules, err := l.repo.WafCustomRules.ListGUIRulesRaw(ctx, a.AppID)
+		if err != nil {
+			return nil, 0, err
+		}
+		if len(guiRules) > 0 {
 			app.CustomGUIRules = guiRules
 		}
-		if scriptRules, err := l.repo.WafCustomRules.ListScriptRulesRaw(ctx, a.AppID); err == nil && len(scriptRules) > 0 {
+		scriptRules, err := l.repo.WafCustomRules.ListScriptRulesRaw(ctx, a.AppID)
+		if err != nil {
+			return nil, 0, err
+		}
+		if len(scriptRules) > 0 {
 			if allowed := sandboxedScriptRules(a.AppID, scriptRules); len(allowed) > 0 {
 				app.CustomScriptRules = allowed
 			}
 		}
-		if tuningRules, err := l.repo.WafCustomRules.ListTuningRulesRaw(ctx, a.AppID); err == nil && len(tuningRules) > 0 {
+		tuningRules, err := l.repo.WafCustomRules.ListTuningRulesRaw(ctx, a.AppID)
+		if err != nil {
+			return nil, 0, err
+		}
+		if len(tuningRules) > 0 {
 			app.CustomTuningRules = tuningRules
 		}
 		mb.Apps = append(mb.Apps, app)
-	}
-
-	// Set generation from agent's bundle_gen table.
-	if gen, gerr := l.repo.WAF.GetBundleGeneration(ctx, agentID); gerr == nil {
-		mb.Generation = gen
 	}
 
 	// Include good-bot IP ranges fetched by the control plane.
@@ -222,6 +296,19 @@ func (l *projectBundleLoader) build(ctx context.Context, projectID, agentID stri
 	if l.goodBotFetcher != nil {
 		if cidrs := l.goodBotFetcher.GetCIDRs(); len(cidrs) > 0 {
 			mb.GoodBotCIDRs = cidrs
+		}
+		mb.GooglebotCIDRs = l.goodBotFetcher.CrawlerCIDRs("Googlebot")
+		mb.BingbotCIDRs = l.goodBotFetcher.CrawlerCIDRs("Bingbot")
+	}
+	known := knownGoodBots(mb.RulesJSON)
+	for _, app := range mb.Apps {
+		known = append(known, knownGoodBots(app.RulesJSON)...)
+	}
+	if len(known) > 0 {
+		// An agent keeps the bundle it has when this fails: one without the ranges would take the
+		// named programs for strangers.
+		if mb.GoodBotRanges, mb.GoodBotRangesStale, err = l.repo.WAF.GoodBotRanges(ctx, known); err != nil {
+			return nil, 0, err
 		}
 	}
 

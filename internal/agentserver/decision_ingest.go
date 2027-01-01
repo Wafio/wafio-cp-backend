@@ -1,12 +1,17 @@
 package agentserver
 
 import (
+	"bytes"
 	"context"
 	"log"
+	"maps"
 	"net"
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 	"github.com/wafio/wafio-cp-backend/internal/domain"
@@ -116,15 +121,143 @@ func (s *Server) persistDecision(projectID, agentName string, dec *agentv1.WAFDe
 	s.writer.EnqueueOwned(s.projectOwner(projectID), decisionRowFromEvent(projectID, agentID, cc, dec))
 }
 
+// Bounds of the bot fields of a decision (docs/agent-protocol.md).
+const (
+	maxBotSignsBytes = 1024
+	maxGoodBotChars  = 100
+	// Engine keys a decision keeps. No key is longer than 32 bytes: only known ones are kept.
+	maxTuningEngines = 20
+)
+
+// Bounds of the text of a decision (docs/agent-protocol.md). The last decisions of every project stay in memory for the
+// streams of the dashboard, so one message must not be large.
+const (
+	maxDecisionTextBytes    = 4 << 10
+	maxDecisionTargetBytes  = 16 << 10 // the address, its query, the two copies of the body
+	maxDecisionHeaderBytes  = 8 << 10  // one value
+	maxDecisionHeadersBytes = 32 << 10 // all names and values
+	maxDecisionHeaders      = 1024
+	maxDecisionCategories   = 64
+)
+
+// boundDecision cuts every text of a decision to its bound, in place, and drops the fields this version does not know.
+func boundDecision(dec *agentv1.WAFDecisionEvent) {
+	m := dec.ProtoReflect()
+	m.SetUnknown(nil)
+	m.Range(func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
+		if fd.Kind() != protoreflect.StringKind || fd.IsList() || fd.IsMap() {
+			return true
+		}
+		limit := maxDecisionTextBytes
+		switch fd.Name() {
+		case "uri", "query_params", "body_preview", "request_body":
+			limit = maxDecisionTargetBytes
+		}
+		if s := v.String(); len(s) > limit {
+			m.Set(fd, protoreflect.ValueOfString(clipBytes(s, limit)))
+		}
+		return true
+	})
+	if len(dec.Categories) > maxDecisionCategories {
+		dec.Categories = slices.Clone(dec.Categories[:maxDecisionCategories])
+	}
+	for i, c := range dec.Categories {
+		dec.Categories[i] = clipBytes(c, 256)
+	}
+	dec.RequestHeaders = boundHeaders(dec.RequestHeaders, dec.GetMatchSource())
+}
+
+// boundHeaders returns the headers within their bounds, the one the match source names first. It is a new map: one that
+// was large keeps its memory when its entries are deleted.
+func boundHeaders(all map[string]string, source string) map[string]string {
+	if len(all) == 0 || len(all) > maxDecisionHeaders {
+		return nil // no agent takes so many from a request
+	}
+	names := slices.Sorted(maps.Keys(all))
+	slices.SortStableFunc(names, func(a, b string) int {
+		named := func(s string) int {
+			if len(source) > len("header:") && strings.EqualFold(source[len("header:"):], s) {
+				return 0
+			}
+			return 1
+		}
+		return named(a) - named(b)
+	})
+	kept := make(map[string]string, len(all))
+	left := maxDecisionHeadersBytes
+	for _, name := range names {
+		value := clipBytes(all[name], maxDecisionHeaderBytes)
+		if size := len(name) + len(value); size <= left {
+			kept[name], left = value, left-size
+		}
+	}
+	return kept
+}
+
+// clipBytes returns s, or a copy of its first n bytes without a broken character at the end.
+func clipBytes(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return strings.Clone(s[:n])
+}
+
+// capBotFields holds the bot fields of a decision to their bounds, in place.
+func capBotFields(dec *agentv1.WAFDecisionEvent) {
+	dec.BotScore = max(dec.GetBotScore(), 0)
+	if signs := dec.GetBotSigns(); len(signs) > maxBotSignsBytes {
+		// Cut after the last whole sign.
+		dec.BotSigns = signs[:max(strings.LastIndexByte(signs[:maxBotSignsBytes+1], ','), 0)]
+	}
+	if name := []rune(dec.GetGoodBot()); len(name) > maxGoodBotChars {
+		dec.GoodBot = string(name[:maxGoodBotChars])
+	}
+	if !domain.ValidRequestID(dec.GetRequestId()) {
+		dec.RequestId = ""
+	}
+}
+
+// capTuningFields holds the fields of a decision that an exemption can name to their bounds, in place.
+// A name of another form and an unknown engine are dropped; without both there is nothing to exempt.
+func capTuningFields(dec *agentv1.WAFDecisionEvent) {
+	components := keepValid(dec.GetTuningComponents(), engine.MaxExemptComponents,
+		func(c string) bool { return engine.CheckExemptComponent(c) == nil })
+	engines := keepValid(dec.GetTuningEngines(), maxTuningEngines, engine.KnownSemanticEngine)
+	if components == nil || engines == nil {
+		components, engines = nil, nil
+	}
+	dec.TuningComponents, dec.TuningEngines = components, engines
+}
+
+// keepValid returns a new list of the first n different values that ok accepts, nil when there is none.
+func keepValid(values []string, n int, ok func(string) bool) []string {
+	var kept []string
+	for _, v := range values {
+		if len(kept) == n {
+			break
+		}
+		if ok(v) && !slices.Contains(kept, v) {
+			kept = append(kept, v)
+		}
+	}
+	return kept
+}
+
 // redactDecisionAtIngest removes credentials from a decision in place before
 // it is stored, streamed or recorded in the block window: the
 // same redaction a current WAF agent applies, again here for older agents.
-// Idempotent. It returns the URI as received, for the block window's
+// It also holds every text to its bound. Idempotent. It returns the URI before redaction, for the block window's
 // login-scope lookups.
 func redactDecisionAtIngest(dec *agentv1.WAFDecisionEvent) (rawURI string) {
 	if dec == nil {
 		return ""
 	}
+	boundDecision(dec)
+	capBotFields(dec)
+	capTuningFields(dec)
 	rawURI = dec.GetUri()
 	// match_source_exact is unset (false) from agents that predate it: their
 	// match sources are treated as guesses and exempt no secret-named value.
@@ -172,6 +305,14 @@ func decisionRowFromEvent(projectID, agentID, countryCode string, dec *agentv1.W
 		PayloadType:    dec.GetPayloadType(),
 		Coverage:       dec.GetCoverage(),
 		Status:         int(dec.GetStatus()),
+		BotScore:       int(dec.GetBotScore()),
+		BotSigns:       dec.GetBotSigns(),
+		GoodBot:        dec.GetGoodBot(),
+		RequestID:      dec.GetRequestId(),
+		SignedIn:       dec.GetSignedIn(),
+
+		TuningComponents: dec.GetTuningComponents(),
+		TuningEngines:    dec.GetTuningEngines(),
 	}
 }
 
@@ -195,9 +336,9 @@ func (s *Server) StopDecisionWriter() {
 }
 
 // recordBlockWindowEntry is called (in a goroutine) when a block decision
-// arrives from a WAF agent. All block actions are recorded: LoginProtection
-// and BlockPolicy have a persistent unblock mechanism; all other categories
-// (the semantic detections) are recorded as informational-only entries.
+// arrives from a WAF agent. Only a refusal that lasts is recorded, the lockout
+// of a login protection or the block of the block policy: any other request is
+// judged on its own, so its client is not blocked afterwards.
 //
 // rawURI is the URI before ingest redaction: the lockout TTL
 // lookup and an old agent's URI-keyed login scope need it; the entry's Path
@@ -223,6 +364,7 @@ func (s *Server) recordBlockWindowEntry(projectID, agentName string, dec *agentv
 
 	var unblockType, unblockScope, unblockKey, reason string
 	var ttl time.Duration
+	var inKernel bool
 
 	// A body over the size limit is no security event. An agent of v1 names the category body_limit.
 	if slices.Contains(categories, "BodyLimit") || slices.Contains(categories, "body_limit") {
@@ -235,7 +377,7 @@ func (s *Server) recordBlockWindowEntry(projectID, agentName string, dec *agentv
 			reason = "LoginProtection"
 			break
 		}
-		if cat == "BlockPolicy" {
+		if cat == "Policy" || cat == "BlockPolicy" {
 			reason = "BlockPolicy"
 		}
 	}
@@ -250,13 +392,14 @@ func (s *Server) recordBlockWindowEntry(projectID, agentName string, dec *agentv
 		unblockType = "blockpolicy"
 		unblockScope = ""
 		unblockKey = ip
-		ttl = 1 * time.Hour
+		rules := s.lockoutRulesOf(projectID, dec.GetAppId())
+		ttl = rules.blockFor
+		inKernel = rules.blockInKernel
+		if ttl <= 0 {
+			ttl = time.Hour
+		}
 	default:
-		// Semantic block: no persistent agent state.
-		// UnblockType is intentionally empty; Delete handler will only
-		// remove the entry from the list without sending an unblock command.
-		reason = strings.Join(categories, ", ")
-		ttl = 1 * time.Hour
+		return
 	}
 
 	entry := BlockEntry{
@@ -272,6 +415,7 @@ func (s *Server) recordBlockWindowEntry(projectID, agentName string, dec *agentv
 		UnblockType:  unblockType,
 		UnblockScope: unblockScope,
 		UnblockKey:   unblockKey,
+		InKernel:     inKernel,
 	}
 	s.BlockWindow.Record(entry)
 }
@@ -335,24 +479,31 @@ func (s *Server) lookupLoginLockoutTTL(projectID, appID, uri, pattern string) ti
 	if s.Repo == nil {
 		return fallback
 	}
-	key := projectID + "|" + appID
-	now := time.Now()
-	exceptions, cached := s.lockouts.get(key, now)
-	if !cached {
-		exceptions = s.loadLoginExceptions(projectID, appID)
-		s.lockouts.put(key, exceptions, now)
-	}
-	exc := loginLockoutException(exceptions, uri, pattern)
+	exc := loginLockoutException(s.lockoutRulesOf(projectID, appID).exceptions, uri, pattern)
 	if exc == nil || exc.LoginProtection == nil || exc.LoginProtection.LockoutSec <= 0 {
 		return fallback
 	}
 	return time.Duration(exc.LoginProtection.LockoutSec) * time.Second
 }
 
-// loadLoginExceptions reads and parses the path exceptions that apply to an
-// app (its own rules, else the project's). nil on any failure; the caller
-// caches that too, so a broken rules JSON is not re-read per block.
-func (s *Server) loadLoginExceptions(projectID, appID string) []engine.PathExceptionConfig {
+// lockoutRulesOf returns the rules of an app that decide how long a block lasts, from the cache when it has them.
+func (s *Server) lockoutRulesOf(projectID, appID string) lockoutRules {
+	if s.Repo == nil {
+		return lockoutRules{}
+	}
+	key, now := projectID+"|"+appID, time.Now()
+	rules, cached := s.lockouts.get(key, now)
+	if !cached {
+		rules = s.loadLockoutRules(projectID, appID)
+		s.lockouts.put(key, rules, now)
+	}
+	return rules
+}
+
+// loadLockoutRules reads and parses the rules that apply to an app (its own,
+// else the project's). Empty on any failure; the caller caches that too, so a
+// broken rules JSON is not re-read per block.
+func (s *Server) loadLockoutRules(projectID, appID string) lockoutRules {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 
@@ -360,7 +511,7 @@ func (s *Server) loadLoginExceptions(projectID, appID string) []engine.PathExcep
 	// Prefer per-app rules when appID is known: only an app of the agent's
 	// own project; the agent-reported id is not trusted.
 	if appID != "" && s.Repo.WAF != nil {
-		if ac, err := s.Repo.WAF.GetAppConfigForProject(ctx, projectID, appID); err == nil && ac != nil && len(ac.RulesJSON) > 0 {
+		if ac, err := s.Repo.WAF.GetAppConfigForProject(ctx, projectID, appID); err == nil && ac != nil && !replacesNothing(ac.RulesJSON) {
 			rulesJSON = ac.RulesJSON
 		}
 	}
@@ -370,15 +521,32 @@ func (s *Server) loadLoginExceptions(projectID, appID string) []engine.PathExcep
 			rulesJSON = pc.RulesJSON
 		}
 	}
-	if len(rulesJSON) == 0 {
-		return nil
-	}
+	return parseLockoutRules(rulesJSON)
+}
 
+// replacesNothing reports whether an app with these rules of its own runs those of the project, as in the bundle.
+func replacesNothing(rulesJSON []byte) bool {
+	switch string(bytes.TrimSpace(rulesJSON)) {
+	case "", "{}", "[]", "null":
+		return true
+	}
+	return false
+}
+
+func parseLockoutRules(rulesJSON []byte) lockoutRules {
+	if len(rulesJSON) == 0 {
+		return lockoutRules{}
+	}
 	result, err := engine.LoadRuleMapFromJSON(rulesJSON)
 	if err != nil || result == nil {
-		return nil
+		return lockoutRules{}
 	}
-	return result.PathExceptions
+	rules := lockoutRules{exceptions: result.PathExceptions}
+	if bp := result.BlockPolicy; bp != nil {
+		rules.blockFor = time.Duration(bp.BlockDurationSec) * time.Second
+		rules.blockInKernel = bp.Target == engine.BlockTargetKernel
+	}
+	return rules
 }
 
 // UnblockEntry mirrors the type in the agent package so the server can build

@@ -152,7 +152,8 @@ func TestClassCostIsCheckedBeforeParse(t *testing.T) {
 		}
 	}
 	// Names are not regexes, so they cost nothing.
-	if err := ValidateTuningRule(rule("exact", []string{"query:" + half, "form:" + half})); err != nil {
+	named := rule("exact", []string{"query:" + half, "form:" + half})
+	if err := ValidateTuningRuleReplacing(named, NewStoredRule(nil, named.Target)); err != nil {
 		t.Errorf("exact target: %v", err)
 	}
 }

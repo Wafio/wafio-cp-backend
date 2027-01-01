@@ -321,6 +321,15 @@ type liveDecisionDTO struct {
 	CountryCode string `json:"country_code,omitempty"`
 	// Strength: "block", "weak" or null, as on a stored row (domain.DecisionStrength).
 	Strength *string `json:"strength"`
+	// What the bot score said about the request, as on a stored row.
+	BotScore  int32  `json:"bot_score"`
+	BotSigns  string `json:"bot_signs"`
+	GoodBot   string `json:"good_bot"`
+	RequestID string `json:"request_id"`
+	SignedIn  bool   `json:"signed_in"`
+	// The fields an exemption can name, as on a stored row.
+	TuningComponents []string `json:"tuning_components,omitempty"`
+	TuningEngines    []string `json:"tuning_engines,omitempty"`
 }
 
 // liveCountry resolves the client's country for a live decision with the
@@ -370,5 +379,13 @@ func newLiveDecisionDTO(ev *agentv1.WAFDecisionEvent) liveDecisionDTO {
 		EnginesOff:     enginesOff,
 		EnginesLogOnly: enginesLogOnly,
 		Strength:       domain.DecisionStrength(ev.GetAction(), ev.GetCategories(), enginesLogOnly),
+		BotScore:       ev.GetBotScore(),
+		BotSigns:       ev.GetBotSigns(),
+		GoodBot:        ev.GetGoodBot(),
+		RequestID:      ev.GetRequestId(),
+		SignedIn:       ev.GetSignedIn(),
+
+		TuningComponents: ev.GetTuningComponents(),
+		TuningEngines:    ev.GetTuningEngines(),
 	}
 }

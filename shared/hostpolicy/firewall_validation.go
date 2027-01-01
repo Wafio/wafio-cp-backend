@@ -149,6 +149,8 @@ const (
 	WarnOtherProtocolsUnsupported = "OTHER_PROTOCOLS_UNSUPPORTED"
 	// WarnControlPlaneEgressUnsupported is added by the control plane in the same way.
 	WarnControlPlaneEgressUnsupported = "CONTROL_PLANE_EGRESS_UNSUPPORTED"
+	// WarnFirewallNotRunning is added by the control plane: the settings are stored and the agent cannot apply them.
+	WarnFirewallNotRunning = "FIREWALL_NOT_RUNNING"
 	// WarnSSHPortAssumed: ingress Deny All is guarded on 22/tcp because no
 	// sshd listener was detected (socket-activated sshd, dropbear, a
 	// separate PID namespace, or an agent that does not report ssh_ports).

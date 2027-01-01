@@ -25,6 +25,7 @@ type Repository struct {
 	DetectionRules   *DetectionRulesRepo
 	CorrelationRules *CorrelationRulesRepo
 	Incident         *IncidentRepo
+	Behaviour        *BehaviourRepo
 	BackupCodes      *BackupCodeRepo
 	WafCustomRules   *WafCustomRulesRepo
 	HostFleet        *HostFleetRepo
@@ -108,7 +109,8 @@ func applyStatementTimeout(poolCfg *pgxpool.Config, d time.Duration) {
 // FromPool wires every sub-repository to an existing pool. The pool is not
 // pinged; NewWithPool is the constructor that verifies the database.
 func FromPool(pool *pgxpool.Pool) *Repository {
-	projects := &ProjectRepo{pool: pool}
+	gate := &bundleGate{pool: pool}
+	projects := &ProjectRepo{pool: pool, gate: gate}
 	host := &HostRepo{pool: pool}
 	agentGRPC := NewAgentGRPCRepo(pool)
 	return &Repository{
@@ -116,8 +118,8 @@ func FromPool(pool *pgxpool.Pool) *Repository {
 		User:             &UserRepo{pool: pool},
 		Project:          projects,
 		EBPF:             &EBPFRepo{pool: pool, eventCache: newTraceEventCache(), projects: projects},
-		App:              &AppRepo{pool: pool},
-		WAF:              &WAFRepo{pool: pool},
+		App:              &AppRepo{pool: pool, gate: gate},
+		WAF:              &WAFRepo{pool: pool, gate: gate},
 		WAFRollup:        &WAFRollupRepo{pool: pool},
 		Host:             host,
 		Audit:            &AuditRepo{pool: pool},
@@ -128,18 +130,22 @@ func FromPool(pool *pgxpool.Pool) *Repository {
 		DetectionRules:   NewDetectionRulesRepo(pool),
 		CorrelationRules: NewCorrelationRulesRepo(pool),
 		Incident:         &IncidentRepo{pool: pool},
+		Behaviour:        &BehaviourRepo{pool: pool},
 		BackupCodes:      &BackupCodeRepo{pool: pool},
-		WafCustomRules:   &WafCustomRulesRepo{pool: pool},
+		WafCustomRules:   &WafCustomRulesRepo{pool: pool, gate: gate},
 		HostFleet:        &HostFleetRepo{pool: pool},
 		PasswordReset:    &PasswordResetRepo{pool: pool},
 		HostEnroll:       &HostEnrollRepo{pool: pool, host: host, grpc: agentGRPC},
 		Storage:          NewStorageRepo(pool),
-		TLS:              &TLSRepo{pool: pool},
-		Edge:             &EdgeRepo{pool: pool},
+		TLS:              &TLSRepo{pool: pool, gate: gate},
+		Edge:             &EdgeRepo{pool: pool, gate: gate},
 	}
 }
 
 func (r *Repository) Close() {
+	if r.App != nil && r.App.gate != nil && r.App.gate.committed != nil {
+		r.App.gate.committed.Close()
+	}
 	r.DB.Close()
 }
 
@@ -153,6 +159,9 @@ func (s sweeperDeps) PurgeExpiredPrevKeys(ctx context.Context) (int64, error) {
 }
 func (s sweeperDeps) MarkOfflineStale(ctx context.Context) (int64, error) {
 	return s.r.Host.MarkOfflineStale(ctx)
+}
+func (s sweeperDeps) ResolveStaleIncidents(ctx context.Context) (int64, error) {
+	return s.r.Incident.ResolveStale(ctx)
 }
 
 // KeySweeperDeps returns the repo-backed adapter used by RunKeySweeper.

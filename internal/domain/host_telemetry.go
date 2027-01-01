@@ -135,6 +135,10 @@ type TraceEventRow struct {
 	ParentComm      string `json:"parent_comm,omitempty"`
 	GrandparentComm string `json:"grandparent_comm,omitempty"`
 
+	// The path of the program. ExeOnHost: the agent confirmed it on the host (see TraceEventPayload).
+	ExePath   string `json:"exe_path,omitempty"`
+	ExeOnHost bool   `json:"exe_on_host,omitempty"`
+
 	// Container context
 	ContainerID    string `json:"container_id,omitempty"`
 	ContainerImage string `json:"container_image,omitempty"`

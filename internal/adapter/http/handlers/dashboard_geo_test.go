@@ -52,7 +52,7 @@ func TestAppGeoLocationsCapsBeforeEnrichment(t *testing.T) {
 	}
 	defer repo.Close()
 	if _, err := repo.DB.Exec(ctx, `
-		CREATE TABLE projects(id uuid PRIMARY KEY, user_id uuid, name text, code text, description text, created_at timestamptz, updated_at timestamptz);
+		CREATE TABLE projects(id uuid PRIMARY KEY, user_id uuid, name text, code text, description text, incident_auto_close boolean, behaviour_alerts boolean, created_at timestamptz, updated_at timestamptz);
 		CREATE TABLE agents(id uuid PRIMARY KEY, project_id uuid,deleted_at timestamptz);
 		CREATE TABLE waf_decisions(agent_id uuid, app_id uuid, remote_addr text, action text, event_time timestamptz, recorded_at timestamptz);
 		CREATE TABLE waf_rollup_state(covered_from timestamptz, minute_mark timestamptz, hour_mark timestamptz, kept_from timestamptz);
@@ -61,7 +61,7 @@ func TestAppGeoLocationsCapsBeforeEnrichment(t *testing.T) {
 		t.Fatal(err)
 	}
 	projectID, appID, agentID := uuid.NewString(), uuid.NewString(), uuid.NewString()
-	if _, err := repo.DB.Exec(ctx, `INSERT INTO projects VALUES($1,$2,'test','test','',now(),now())`, projectID, uuid.NewString()); err != nil {
+	if _, err := repo.DB.Exec(ctx, `INSERT INTO projects VALUES($1,$2,'test','test','',false,true,now(),now())`, projectID, uuid.NewString()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := repo.DB.Exec(ctx, `INSERT INTO agents VALUES($1,$2)`, agentID, projectID); err != nil {

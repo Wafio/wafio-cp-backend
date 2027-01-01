@@ -115,7 +115,7 @@ func TestPathExceptionRegexProgramBudget(t *testing.T) {
 		}
 	}
 	// A prefix path has no program.
-	if err := ValidateRulesJSONForSave(pathExceptionsDoc(t, "prefix", "a{1000}a{1000}a{47}")); err != nil {
+	if err := ValidateRulesJSONForSave(pathExceptionsDoc(t, "prefix", "/a{1000}a{1000}a{47}")); err != nil {
 		t.Errorf("prefix: %v", err)
 	}
 }

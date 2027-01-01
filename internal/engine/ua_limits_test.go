@@ -159,13 +159,14 @@ func TestTuningTargetLimits(t *testing.T) {
 		components []string
 		want       string
 	}{
-		"count at the limit":  {many(maxTuningComponents), ""},
+		// Only a stored target may name parts of the request, so the next check refuses these.
+		"count at the limit":  {many(maxTuningComponents), "covers the whole request"},
 		"count over":          {many(maxTuningComponents + 1), "max 256 components"},
-		"length at the limit": {long(MaxValueLen), ""},
+		"length at the limit": {long(MaxValueLen), "covers the whole request"},
 		"length over":         {long(MaxValueLen + 1), "components[0] too long"},
 	} {
 		for side, err := range map[string]error{"rule": ValidateTuningRule(rule(tc.components)), "path": ValidateRulesJSONForSave(path(tc.components))} {
-			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("%s, %s: got %v, want %q", side, name, err, tc.want)
 			}
 		}

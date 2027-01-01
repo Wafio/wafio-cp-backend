@@ -27,8 +27,9 @@ import (
 //     this is the second line);
 //   - a presented host_key must verify and belong to that host;
 //   - the agent row is the one of that name and kind on the host, or a new
-//     one there; any other agent of that name in the project (another host,
-//     no host, the other kind) is refused -- nothing is adopted.
+//     one there. Another agent's row of that name is never adopted, and
+//     refuses the credential when the two could be mistaken for each other
+//     (BindEnrolledAgent).
 //
 // So an enrolled credential cannot reconnect under another name, as another
 // kind, or for another host, whatever hostname it reports. Refusals are
@@ -123,16 +124,14 @@ func (s *Server) validateBoundHello(ctx context.Context, projectID string, hello
 	case errors.Is(aerr, repository.ErrAgentNameConflict):
 		s.auditBoundRefusal(ctx, projectID, b, hello, "agent_name_conflict")
 		return "", "", "", status.Errorf(codes.PermissionDenied,
-			"agent name %q is used by another agent of the project (another host, no host or the other kind)", name)
+			"agent name %q is used by another agent of the project (another host or no host)", name)
 	case errors.Is(aerr, repository.ErrHostKeyInvalid):
 		return "", "", "", errHelloHostRevoked
 	case aerr != nil:
 		return "", "", "", registerErr("register enrolled agent", aerr)
 	}
-	s.agentIDMu.Lock()
-	s.agentIDCache[projectID+"|"+name] = aid
-	s.agentIDMu.Unlock()
 	if b.kind == "waf" {
+		s.cacheAgentID(projectID, name, aid)
 		return "waf", "", b.hostID, nil
 	}
 	return "host", aid, b.hostID, nil

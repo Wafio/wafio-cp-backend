@@ -228,7 +228,8 @@ type Hello struct {
 	// same for the response cache, and the agent also accepts CachePurge. Every
 	// build that has the cache sends "edge_cache", also when its cache directory
 	// is unusable (EdgeStatus says so); a missing name reads as an agent that is
-	// too old. Unknown names are ignored.
+	// too old. "bot_score": the WAF agent gives each request a bot score and sends
+	// it in WAFDecisionEvent. Unknown names are ignored.
 	Features      []string `protobuf:"bytes,8,rep,name=features,proto3" json:"features,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -605,8 +606,30 @@ type WAFDecisionEvent struct {
 	// field. Only an exact source keeps a secret-named value;
 	// the control plane redacts again at ingest with it (added in v1.9).
 	MatchSourceExact bool `protobuf:"varint,25,opt,name=match_source_exact,json=matchSourceExact,proto3" json:"match_source_exact,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// Bot protection (added in v2.4). An older agent leaves fields 26 to 30
+	// unset. The score of the request: 0 = no sign counted, or no score.
+	BotScore int32 `protobuf:"varint,26,opt,name=bot_score,json=botScore,proto3" json:"bot_score,omitempty"`
+	// The signs behind the score and what became of the browser check, separated
+	// by commas: <name>[:<points>[:<tool>:<ja4>]]. docs/agent-protocol.md lists
+	// the names.
+	BotSigns string `protobuf:"bytes,27,opt,name=bot_signs,json=botSigns,proto3" json:"bot_signs,omitempty"`
+	// The name of the bot_protection.good_bots entry that matched; "" = none.
+	GoodBot string `protobuf:"bytes,28,opt,name=good_bot,json=goodBot,proto3" json:"good_bot,omitempty"`
+	// The ID on the block or check page and in the X-WAFio-Request-Id header of
+	// that answer: 10 letters and digits; "" = the answer carried none.
+	RequestId string `protobuf:"bytes,29,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	// The request carried a session cookie, judged by the cookie's name only.
+	SignedIn bool `protobuf:"varint,30,opt,name=signed_in,json=signedIn,proto3" json:"signed_in,omitempty"`
+	// The fields of the body that an exemption for a field can name, and the
+	// engines that refuse them (added in v2.4). Both empty: the agent did not
+	// work it out. A component is json:<pointer>, form:<name> or
+	// multipart:<name>; never the value of the field.
+	TuningComponents []string `protobuf:"bytes,31,rep,name=tuning_components,json=tuningComponents,proto3" json:"tuning_components,omitempty"`
+	// Engine keys as in tuning effects ("cmd", "xss"). Every engine here refuses
+	// every component above; empty when tuning_components is empty.
+	TuningEngines []string `protobuf:"bytes,32,rep,name=tuning_engines,json=tuningEngines,proto3" json:"tuning_engines,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *WAFDecisionEvent) Reset() {
@@ -812,6 +835,55 @@ func (x *WAFDecisionEvent) GetMatchSourceExact() bool {
 		return x.MatchSourceExact
 	}
 	return false
+}
+
+func (x *WAFDecisionEvent) GetBotScore() int32 {
+	if x != nil {
+		return x.BotScore
+	}
+	return 0
+}
+
+func (x *WAFDecisionEvent) GetBotSigns() string {
+	if x != nil {
+		return x.BotSigns
+	}
+	return ""
+}
+
+func (x *WAFDecisionEvent) GetGoodBot() string {
+	if x != nil {
+		return x.GoodBot
+	}
+	return ""
+}
+
+func (x *WAFDecisionEvent) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *WAFDecisionEvent) GetSignedIn() bool {
+	if x != nil {
+		return x.SignedIn
+	}
+	return false
+}
+
+func (x *WAFDecisionEvent) GetTuningComponents() []string {
+	if x != nil {
+		return x.TuningComponents
+	}
+	return nil
+}
+
+func (x *WAFDecisionEvent) GetTuningEngines() []string {
+	if x != nil {
+		return x.TuningEngines
+	}
+	return nil
 }
 
 // CommandAck is used by both agents but for different purposes:
@@ -2301,7 +2373,7 @@ const file_agent_v1_agent_control_proto_rawDesc = "" +
 	"\x17_analyze_latency_p95_usB\x19\n" +
 	"\x17_analyze_latency_p99_usB\x1a\n" +
 	"\x18_analyze_latency_samplesB\x1c\n" +
-	"\x1a_regex_rules_dropped_total\"\xf8\x06\n" +
+	"\x1a_regex_rules_dropped_total\"\xdd\b\n" +
 	"\x10WAFDecisionEvent\x12\x17\n" +
 	"\ats_unix\x18\x01 \x01(\x03R\x06tsUnix\x12\x16\n" +
 	"\x06method\x18\x02 \x01(\tR\x06method\x12\x12\n" +
@@ -2332,7 +2404,15 @@ const file_agent_v1_agent_control_proto_rawDesc = "" +
 	"\fquery_params\x18\x16 \x01(\tR\vqueryParams\x12!\n" +
 	"\fpayload_type\x18\x17 \x01(\tR\vpayloadType\x12\x1a\n" +
 	"\bcoverage\x18\x18 \x01(\tR\bcoverage\x12,\n" +
-	"\x12match_source_exact\x18\x19 \x01(\bR\x10matchSourceExact\x1aA\n" +
+	"\x12match_source_exact\x18\x19 \x01(\bR\x10matchSourceExact\x12\x1b\n" +
+	"\tbot_score\x18\x1a \x01(\x05R\bbotScore\x12\x1b\n" +
+	"\tbot_signs\x18\x1b \x01(\tR\bbotSigns\x12\x19\n" +
+	"\bgood_bot\x18\x1c \x01(\tR\agoodBot\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x1d \x01(\tR\trequestId\x12\x1b\n" +
+	"\tsigned_in\x18\x1e \x01(\bR\bsignedIn\x12+\n" +
+	"\x11tuning_components\x18\x1f \x03(\tR\x10tuningComponents\x12%\n" +
+	"\x0etuning_engines\x18  \x03(\tR\rtuningEngines\x1aA\n" +
 	"\x13RequestHeadersEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"k\n" +

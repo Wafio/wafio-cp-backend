@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
@@ -141,6 +142,10 @@ func (h *AuthHandler) Login(c fiber.Ctx) error {
 	})
 }
 
+// ProxyNotTrusted is set once a request came through a local reverse proxy that
+// server.trusted_proxies does not list; GetMe tells administrators.
+var ProxyNotTrusted atomic.Bool
+
 // GetMe returns the current user (requires JWT). Used for profile page.
 func (h *AuthHandler) GetMe(c fiber.Ctx) error {
 	userID := c.Locals(auth.UserIDKey).(string)
@@ -152,14 +157,18 @@ func (h *AuthHandler) GetMe(c fiber.Ctx) error {
 	if user.TOTPEnabled {
 		remaining, _ = h.Repo.BackupCodes.CountUnusedBackupCodes(c.Context(), userID)
 	}
-	return c.JSON(fiber.Map{
+	me := fiber.Map{
 		"id":                     user.ID,
 		"email":                  user.Email,
 		"name":                   user.Name,
 		"role":                   user.Role,
 		"totp_enabled":           user.TOTPEnabled,
 		"backup_codes_remaining": remaining,
-	})
+	}
+	if user.Role == "admin" && ProxyNotTrusted.Load() {
+		me["proxy_not_trusted"] = true
+	}
+	return c.JSON(me)
 }
 
 type UpdateProfileRequest struct {
@@ -450,9 +459,13 @@ func (h *AuthHandler) auditAccount(c fiber.Ctx, user *repository.User, event, ou
 	h.audit2FA(c, user.ID, user.Email, prefix+event, outcome, status)
 }
 
-func (h *AuthHandler) audit2FA(c fiber.Ctx, userID, email, action, outcome string, status int) {
+func (h *AuthHandler) audit2FA(c fiber.Ctx, userID, email, action, outcome string, status int, detail ...string) {
 	if h.Repo.Audit == nil {
 		return
+	}
+	var meta map[string]any
+	if len(detail) == 2 {
+		meta = map[string]any{detail[0]: detail[1]}
 	}
 	if err := h.Repo.Audit.LogSystem(c.Context(), repository.SystemAuditEvent{
 		ActorUserID: userID,
@@ -463,6 +476,7 @@ func (h *AuthHandler) audit2FA(c fiber.Ctx, userID, email, action, outcome strin
 		HTTPStatus:  status,
 		IP:          c.IP(),
 		UserAgent:   string(c.Request().Header.UserAgent()),
+		Metadata:    meta,
 	}); err != nil {
 		log.Printf("audit %s for %s: %v", action, userID, err)
 	}
@@ -716,8 +730,11 @@ func (h *AuthHandler) Enable2FA(c fiber.Ctx) error {
 	return c.JSON(resp)
 }
 
+// Disable2FARequest carries an authenticator code, or a backup code together
+// with the current password.
 type Disable2FARequest struct {
-	Code string `json:"code" validate:"required"`
+	Code     string `json:"code" validate:"required"`
+	Password string `json:"password"`
 }
 
 func (h *AuthHandler) Disable2FA(c fiber.Ctx) error {
@@ -735,16 +752,30 @@ func (h *AuthHandler) Disable2FA(c fiber.Ctx) error {
 	if handled, rerr := h.totpAttempt(c, user, action); handled {
 		return rerr
 	}
-	if handled, rerr := h.checkTOTP(c, user, body.Code, action); handled {
+	// A backup code counts too, with the password: a user who lost the
+	// authenticator needs a way to set up a new one. A password that is sent
+	// is checked in either case, before a backup code is spent.
+	backup := len(strings.TrimSpace(body.Code)) > 6
+	if (backup || body.Password != "") && bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(body.Password)) != nil {
+		return h.totpFailure(c, user, action, fiber.StatusUnauthorized, "Current password is incorrect.", "INVALID_PASSWORD")
+	}
+	codeHash, method := "", "authenticator"
+	if backup {
+		codeHash, method = otp.HashBackupCode(body.Code), "backup_code"
+	} else if handled, rerr := h.checkTOTP(c, user, body.Code, action); handled {
 		return rerr
 	}
 
 	// Disabling bumps token_version: every other session, possibly the one
 	// that prompted the user to remove the second factor, ends. This
 	// session continues with the token returned below.
-	version, err := h.Repo.User.DisableTOTP(c.Context(), userID)
+	version, err := h.Repo.User.DisableTOTP(c.Context(), userID, codeHash)
+	if backup && errors.Is(err, pgx.ErrNoRows) {
+		return h.totpFailure(c, user, action, fiber.StatusBadRequest, "Invalid backup code", "INVALID_TOTP_CODE")
+	}
 	if err != nil {
 		log.Printf("2fa disable for %s: %v", userID, err)
+		h.audit2FA(c, user.ID, user.Email, action, "failure", fiber.StatusInternalServerError)
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to disable 2FA"})
 	}
 	h.UserStates.Invalidate(userID)
@@ -752,7 +783,7 @@ func (h *AuthHandler) Disable2FA(c fiber.Ctx) error {
 	if derr := h.Repo.BackupCodes.DeleteBackupCodes(c.Context(), userID); derr != nil {
 		log.Printf("backup codes delete for %s: %v", userID, derr)
 	}
-	h.audit2FA(c, user.ID, user.Email, "user.2fa_disabled", "success", fiber.StatusOK)
+	h.audit2FA(c, user.ID, user.Email, "user.2fa_disabled", "success", fiber.StatusOK, "method", method)
 
 	token, err := h.sessionToken(user, version)
 	if err != nil {

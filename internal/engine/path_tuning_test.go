@@ -2,6 +2,7 @@ package engine_test
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/wafio/wafio-cp-backend/internal/engine"
@@ -40,6 +41,10 @@ func TestValidatePathTuningConfig(t *testing.T) {
 	}
 	if err := engine.ValidateRulesJSON(pathTuningJSON(valid)); err != nil {
 		t.Fatalf("valid path tuning rejected at validation: %v", err)
+	}
+
+	if err := engine.ValidateRulesJSONForSave(pathTuningJSON(valid)); err == nil || !strings.Contains(err.Error(), "covers the whole request") {
+		t.Errorf("a save with a part of the request as target: %v", err)
 	}
 
 	invalid := map[string]string{

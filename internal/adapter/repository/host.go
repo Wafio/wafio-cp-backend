@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"time"
 
@@ -157,17 +158,53 @@ const revokeHostSQL = `UPDATE hosts SET status = 'revoked', revoked_at = NOW(), 
 // revoke or delete removes.
 type HostCredentialAudit func(cred MTLSCredential) AuditEvent
 
+// HostAgentNameSharedError: the agent of that name is only linked to the host
+// and another agent of the project has the name, so it cannot leave the host.
+type HostAgentNameSharedError struct{ Name string }
+
+func (e *HostAgentNameSharedError) Error() string {
+	return fmt.Sprintf("agent %q linked to the host has the name of another agent of the project", e.Name)
+}
+
+// unlinkHostAgentsInTx takes the link from the agents that are not bound to the
+// host (agents.host_bound); they keep their row and their applications. An agent
+// without a host has a name of its own in the project (uq_agents_project_name),
+// so one whose name is used stays linked, and shared is the first such name.
+func unlinkHostAgentsInTx(ctx context.Context, tx pgx.Tx, projectID, hostID string) (shared string, err error) {
+	if _, err := tx.Exec(ctx, `
+		UPDATE agents a SET host_id = NULL
+		 WHERE a.project_id = $1 AND a.host_id = $2 AND a.deleted_at IS NULL AND a.host_bound IS NOT TRUE
+		   AND NOT EXISTS (SELECT 1 FROM agents o
+		                    WHERE o.project_id = $1 AND o.name = a.name AND o.deleted_at IS NULL
+		                      AND (o.host_id IS NULL
+		                           OR o.host_id = $2 AND o.host_bound IS NOT TRUE AND o.id < a.id))`,
+		projectID, hostID); err != nil {
+		return "", err
+	}
+	err = tx.QueryRow(ctx, `
+		WITH kept AS (
+			UPDATE agents SET host_bound = false
+			 WHERE project_id = $1 AND host_id = $2 AND deleted_at IS NULL AND host_bound IS NOT TRUE
+			RETURNING name)
+		SELECT COALESCE(min(name), '') FROM kept`,
+		projectID, hostID).Scan(&shared)
+	return shared, err
+}
+
 // RevokeWithCredentials revokes the host and deletes every mTLS credential
 // enrolled for it (host_id = the host), one audit row per credential, in one
 // transaction. The caller closes the returned credentials' streams.
 // Project-wide credentials (host_id NULL) are not touched: they are not tied
-// to one machine. An enrollment racing the revoke either commits first (its
-// credential is deleted here) or waits on the host row lock and then finds
-// the host revoked.
+// to one machine; nor are the agents that are only linked to the host. An
+// enrollment racing the revoke either commits first (its credential is deleted
+// here) or waits on the host row lock and then finds the host revoked.
 func (r *HostRepo) RevokeWithCredentials(ctx context.Context, projectID, hostID string, audit HostCredentialAudit) ([]MTLSCredential, error) {
 	var removed []MTLSCredential
 	err := inTx(ctx, r.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, revokeHostSQL, hostID, projectID); err != nil {
+			return err
+		}
+		if _, err := unlinkHostAgentsInTx(ctx, tx, projectID, hostID); err != nil {
 			return err
 		}
 		var err error
@@ -183,7 +220,8 @@ func (r *HostRepo) RevokeWithCredentials(ctx context.Context, projectID, hostID 
 // DeleteWithCredentials deletes the host after deleting, with one audit row
 // each, the credentials enrolled for it (the foreign key would cascade them
 // away unaudited). Same transaction and same caller duty as
-// RevokeWithCredentials.
+// RevokeWithCredentials. The agents bound to the host go with it. When one that
+// is only linked cannot leave, nothing is deleted: HostAgentNameSharedError.
 func (r *HostRepo) DeleteWithCredentials(ctx context.Context, projectID, hostID string, audit HostCredentialAudit) ([]MTLSCredential, error) {
 	var removed []MTLSCredential
 	err := inTx(ctx, r.pool, func(tx pgx.Tx) error {
@@ -192,7 +230,13 @@ func (r *HostRepo) DeleteWithCredentials(ctx context.Context, projectID, hostID 
 		if _, err := tx.Exec(ctx, `SELECT 1 FROM hosts WHERE id = $1 AND project_id = $2 FOR UPDATE`, hostID, projectID); err != nil {
 			return err
 		}
-		var err error
+		shared, err := unlinkHostAgentsInTx(ctx, tx, projectID, hostID)
+		if err != nil {
+			return err
+		}
+		if shared != "" {
+			return &HostAgentNameSharedError{Name: shared}
+		}
 		removed, err = deleteHostCredentialsInTx(ctx, tx, projectID, hostID, audit)
 		if err != nil {
 			return err
@@ -243,30 +287,6 @@ func (r *HostRepo) HostRevoked(ctx context.Context, projectID, hostID string) (b
 		return true, nil
 	}
 	return revoked, err
-}
-
-// RevokedHostNamed reports whether projectID has a revoked host whose name,
-// or reported hostname, is name: an agent of that machine connecting
-// without a host key is refused instead of registering afresh.
-func (r *HostRepo) RevokedHostNamed(ctx context.Context, projectID, name string) (bool, error) {
-	if name == "" {
-		return false, nil
-	}
-	var found bool
-	err := r.pool.QueryRow(ctx, `
-		SELECT EXISTS (SELECT 1 FROM hosts
-		                WHERE project_id = $1 AND revoked_at IS NOT NULL
-		                  AND (name = $2 OR host_info->>'hostname' = $2))`,
-		projectID, name).Scan(&found)
-	return found, err
-}
-
-// Delete removes the host entirely (cascade wipes any dangling agents).
-// Scoped by project_id as the mandatory second isolation layer.
-func (r *HostRepo) Delete(ctx context.Context, projectID, hostID string) error {
-	_, err := r.pool.Exec(ctx,
-		`DELETE FROM hosts WHERE id = $1 AND project_id = $2`, hostID, projectID)
-	return err
 }
 
 // maxKeyCandidates bounds the rows one VerifyKey call reads, and
@@ -609,41 +629,21 @@ func (r *HostRepo) GetByID(ctx context.Context, projectID, hostID string) (*Host
 	return h, nil
 }
 
-// GetByName returns a non-revoked host in the given project whose name matches
-// the supplied hostname string. Returns nil, nil when no row is found.
-func (r *HostRepo) GetByName(ctx context.Context, projectID, name string) (*Host, error) {
-	if projectID == "" || name == "" {
-		return nil, nil
-	}
-	h := &Host{}
-	var labels []byte
+// HostIDForHostname returns the live host that an agent reporting hostname is
+// grouped with: the one of that name and, with reported, the one whose agents
+// report that hostname. "" when none.
+func (r *HostRepo) HostIDForHostname(ctx context.Context, projectID, hostname string, reported bool) (string, error) {
+	var id string
 	err := r.pool.QueryRow(ctx, `
-		SELECT id, user_id, project_id, name, COALESCE(labels,'{}'::jsonb),
-		       host_key_prefix, status,
-		       host_info, COALESCE(host_os,''), COALESCE(host_os_version,''),
-		       COALESCE(host_kernel,''), COALESCE(host_arch,''),
-		       COALESCE(host_cpu_count,0), COALESCE(host_memory,0),
-		       COALESCE(host_virt,''), host_boot_time,
-		       last_seen, created_at, revoked_at, enroll_expires_at
-		  FROM hosts
-		 WHERE project_id = $1 AND (name = $2 OR host_info->>'hostname' = $2) AND revoked_at IS NULL
+		SELECT id::text FROM hosts h
+		 WHERE project_id = $1 AND revoked_at IS NULL
+		   AND (name = $2 OR $3::boolean AND (host_info->>'hostname' = $2 OR EXISTS (
+		        SELECT 1 FROM agents a WHERE a.project_id = $1 AND a.host_id = h.id AND a.hostname = $2 AND a.deleted_at IS NULL)))
+		 ORDER BY name = $2 DESC, host_info->>'hostname' = $2 DESC NULLS LAST, created_at, id
 		 LIMIT 1`,
-		projectID, name,
-	).Scan(
-		&h.ID, &h.UserID, &h.ProjectID, &h.Name, &labels,
-		&h.HostKeyPrefix, &h.Status,
-		&h.HostInfoRaw, &h.HostOS, &h.HostOSVer,
-		&h.HostKernel, &h.HostArch,
-		&h.HostCPUs, &h.HostMemory,
-		&h.HostVirt, &h.HostBoot,
-		&h.LastSeen, &h.CreatedAt, &h.RevokedAt, &h.EnrollExpiresAt,
-	)
+		projectID, hostname, reported).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
+		return "", nil
 	}
-	if err != nil {
-		return nil, err
-	}
-	_ = json.Unmarshal(labels, &h.Labels)
-	return h, nil
+	return id, err
 }

@@ -102,7 +102,7 @@ func (h *HostPolicyHandler) CreatePolicy(c fiber.Ctx) error {
 	if err := json.Unmarshal(c.Body(), &requestedPolicy); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid policy body", "code": "BAD_REQUEST"})
 	}
-	if err := hostpolicy.ValidateEnforcementPolicy(requestedPolicy); err != nil {
+	if err := cmp.Or(errLargeRule(requestedPolicy, nil), hostpolicy.ValidateEnforcementPolicy(requestedPolicy)); err != nil {
 		return invalidInput(c, "BAD_REQUEST", err)
 	}
 	if err := refuseBlockAction(requestedPolicy); err != nil {
@@ -208,8 +208,12 @@ func (h *HostPolicyHandler) UpdatePolicy(c fiber.Ctx) error {
 	if lerr != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to update policy"})
 	}
-	if !hasStoredPolicy(rows, pid) {
+	existing := findStoredPolicy(rows, pid)
+	if existing == nil {
 		return policyNotFound(c)
+	}
+	if err := errLargeRule(requestedPolicy, rowToPolicy(existing)); err != nil {
+		return invalidInput(c, "BAD_REQUEST", err)
 	}
 	pol.ID = clampUint32(pid)
 	pol.UpdatedAt = time.Now().UTC().Format(time.RFC3339)

@@ -108,10 +108,10 @@ func (f *sharedFleet) reaches(t *testing.T, push func(), want ...string) {
 }
 
 // Every kind of push reaches every agent of a shared credential, not only the one that connected last.
-func TestPushReachesEveryStreamOfASharedCredential(t *testing.T) {
+func TestDBPushReachesEveryStreamOfASharedCredential(t *testing.T) {
 	f := newSharedFleet()
 	s := f.s
-	s.BlockWindow.Record(BlockEntry{ID: "entry", ProjectID: e2eProject, AgentID: wafIDA, Key: "ip", UnblockType: "blockpolicy", UnblockKey: "ip", BlockedAt: time.Now(), ExpiresAt: time.Now().Add(time.Minute)})
+	s.BlockWindow.Record(BlockEntry{ID: "entry", ProjectID: e2eProject, AgentID: wafIDA, Key: "ip", UnblockType: "login_scope", UnblockKey: "ip", BlockedAt: time.Now(), ExpiresAt: time.Now().Add(time.Minute)})
 
 	for _, tc := range []struct {
 		name string
@@ -119,6 +119,7 @@ func TestPushReachesEveryStreamOfASharedCredential(t *testing.T) {
 		want []string
 	}{
 		{"waf bundle", func() { s.PushBundleToProject(e2eProject) }, []string{"waf-a", "waf-b"}},
+		{"waf bundle of every project", s.PushBundleToAll, []string{"waf-a", "waf-b"}},
 		{"host firewall state", func() { s.SendEBPFStateViaGRPC(hostIDA, e2eProject, json.RawMessage(`{"_revision":"1"}`)) }, []string{"host-a"}},
 		{"fetch security data", func() { s.BroadcastFetchSecurityData(nil, false) }, []string{"host-a", "host-b", "waf-a", "waf-b"}},
 		{"correlation enforcement", func() { s.PushCorrelationEnforcement(e2eProject) }, []string{"host-a", "host-b"}},

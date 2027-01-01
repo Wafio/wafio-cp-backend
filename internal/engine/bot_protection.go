@@ -25,6 +25,8 @@ type BotProtectionConfig struct {
 	ClientHintsCheck          bool     `json:"client_hints_check"`          // verify Sec-CH-UA consistency and HeadlessChrome
 	BrowserImpersonationCheck bool     `json:"browser_impersonation_check"` // detect tools impersonating browser UA without browser headers
 	BlockAICrawlers           bool     `json:"block_ai_crawlers"`           // block AI scrapers (GPTBot, ClaudeBot, Bytespider, etc.)
+	// GoodBots are read by the bot score, whatever Enabled and Mode say about the checks above.
+	GoodBots []GoodBot `json:"good_bots,omitempty"`
 }
 
 // Limits a save puts on each User-Agent list, far above the built-in blocklist of about 700 short

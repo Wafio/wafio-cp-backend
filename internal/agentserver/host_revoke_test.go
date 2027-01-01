@@ -91,20 +91,20 @@ func TestPeriodicHostRecheckClosesRevokedHostStream(t *testing.T) {
 	}
 }
 
-// A stream whose agent had no host at Hello (a WAF agent linked by hostname
-// in the background) picks the link up at the periodic re-check: it is then
-// re-checked against that host and reachable by DisconnectHost.
+// A stream whose agent had no host at Hello picks one up at the periodic
+// re-check. A link by hostname only groups it; once the agent is bound the
+// stream is re-checked against the host and reachable by DisconnectHost.
 func TestPeriodicRecheckResolvesLateHostLink(t *testing.T) {
 	creds := &credTable{byFP: map[string]*repository.MTLSCredential{"fp-a": {ID: "cred-a", ProjectID: "proj-1"}}}
 	var revoked atomic.Bool
 	s := newHostTestServer(creds, nil, &revoked)
 	s.credentialRecheck = 10 * time.Millisecond
-	var linked atomic.Bool
-	s.agentHostLookup = func(agentID string) string {
+	var linked, bound atomic.Bool
+	s.agentHostLookup = func(agentID string) (string, bool) {
 		if agentID == "agent-1" && linked.Load() {
-			return "host-1"
+			return "host-1", bound.Load()
 		}
-		return ""
+		return "", false
 	}
 	f := newFakeStream(authedCtx("proj-1", "cred-a", "fp-a"))
 	live, untrack := s.trackLive("cred-a", "proj-1")
@@ -118,13 +118,20 @@ func TestPeriodicRecheckResolvesLateHostLink(t *testing.T) {
 	go func() { _, err := rx.recv(); done <- err }()
 
 	linked.Store(true)
+	revoked.Store(true)
+	waitUntil(t, "handle host", func() bool { return handle.currentHostID() == "host-1" })
+	select {
+	case err := <-done:
+		t.Fatalf("a link by hostname ended the stream: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	revoked.Store(false)
+	bound.Store(true)
 	waitUntil(t, "host bound", func() bool {
 		s.liveMu.Lock()
 		defer s.liveMu.Unlock()
 		return live.hostID == "host-1"
 	})
-	// The registered handle learns the link too (trace forwarding filters).
-	waitUntil(t, "handle host", func() bool { return handle.currentHostID() == "host-1" })
 	revoked.Store(true)
 	if err := waitErr(t, done); status.Code(err) != codes.PermissionDenied {
 		t.Fatalf("stream ended with %v, want PermissionDenied", err)
@@ -132,8 +139,8 @@ func TestPeriodicRecheckResolvesLateHostLink(t *testing.T) {
 	f.cancel()
 }
 
-// DisconnectHost also matches by agent id: a WAF agent linked to the host by
-// hostname after its Hello carries no host id on its stream.
+// DisconnectHost also matches by agent id: an agent bound to the host after its
+// Hello carries no host id on its stream.
 func TestDisconnectHostMatchesAgentIDs(t *testing.T) {
 	s := &Server{}
 	a, untrackA := s.trackLive("cred", "proj-1")

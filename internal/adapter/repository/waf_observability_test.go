@@ -230,6 +230,11 @@ CREATE TABLE waf_decisions (
     PRIMARY KEY (id, recorded_at)
 );`
 
+// botDecisionColumns is what 000145 adds to waf_decisions. The migration also alters apps, which these
+// schemas lack; the round-trip test runs the file itself.
+const botDecisionColumns = `ALTER TABLE waf_decisions ADD COLUMN bot_score INTEGER, ADD COLUMN bot_signs TEXT,
+    ADD COLUMN good_bot TEXT, ADD COLUMN request_id TEXT, ADD COLUMN signed_in BOOLEAN`
+
 func readMigration(t *testing.T, name string) string {
 	t.Helper()
 	b, err := os.ReadFile("../../../migrations/" + name)
@@ -333,6 +338,13 @@ func TestWAFObservabilityAgainstPostgres(t *testing.T) {
 			t.Fatalf("000132 up (run %d): %v", i+1, err)
 		}
 	}
+	// 000139 adds rule_long_text, which UpdateAgentFeatures writes too.
+	up139 := readMigration(t, "000139_agent_rule_long_text.up.sql")
+	for i := 0; i < 2; i++ {
+		if _, err := pool.Exec(ctx, up139); err != nil {
+			t.Fatalf("000139 up (run %d): %v", i+1, err)
+		}
+	}
 	// The write of the TLS flag asks whether a credential is bound to the agent row; only the columns it reads exist here.
 	if _, err := pool.Exec(ctx, `CREATE TABLE mtls_credentials (id uuid PRIMARY KEY, project_id uuid, host_id uuid, agent_kind text, agent_name text)`); err != nil {
 		t.Fatalf("credentials table: %v", err)
@@ -344,6 +356,17 @@ func TestWAFObservabilityAgainstPostgres(t *testing.T) {
 		if _, err := pool.Exec(ctx, up117); err != nil {
 			t.Fatalf("000117 up (run %d): %v", i+1, err)
 		}
+	}
+
+	if _, err := pool.Exec(ctx, botDecisionColumns); err != nil {
+		t.Fatalf("bot columns: %v", err)
+	}
+	if _, err := pool.Exec(ctx, readMigration(t, "000150_waf_tuning_field.up.sql")); err != nil {
+		t.Fatalf("000150 up: %v", err)
+	}
+	// ListAgentsForUser reads agents.max_connections.
+	if _, err := pool.Exec(ctx, readMigration(t, "000151_agent_max_connections.up.sql")); err != nil {
+		t.Fatalf("000151 up: %v", err)
 	}
 
 	// The app summary reads the rollup tables.
@@ -425,10 +448,10 @@ func TestWAFObservabilityAgainstPostgres(t *testing.T) {
 		t.Fatalf("an agent that never reported script rules must read NULL: %+v", got)
 	}
 	no := false
-	if err := ebpf.UpdateAgentFeatures(ctx, projectID, wafID, &no, nil, nil, nil, true); err != nil {
+	if err := ebpf.UpdateAgentFeatures(ctx, projectID, wafID, &no, nil, nil, nil, nil, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := ebpf.UpdateAgentFeatures(ctx, otherProject, oldID, &no, nil, nil, nil, true); err != nil {
+	if err := ebpf.UpdateAgentFeatures(ctx, otherProject, oldID, &no, nil, nil, nil, nil, true); err != nil {
 		t.Fatal(err)
 	}
 	if sr, err := ebpf.AgentScriptRules(ctx, wafID); err != nil || sr == nil || *sr {

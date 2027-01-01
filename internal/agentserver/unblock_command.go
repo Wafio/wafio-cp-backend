@@ -4,16 +4,20 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/google/uuid"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
+	"github.com/wafio/wafio-cp-backend/internal/engine"
 	agentv1 "github.com/wafio/wafio-cp-backend/shared/agentpb"
 	"maps"
+	"slices"
 	"time"
 )
 
 var ErrUnblockOffline = errors.New("agent offline; block entry retained")
 var ErrUnblockNotFound = errors.New("block entry not found")
 var ErrUnblockUnsupported = errors.New("entry does not support remote unblocking")
+var errUnblockOldAgent = fmt.Errorf("%w: update the WAF agent to 2.4.0 or later to unblock clients of the block policy", ErrUnblockUnsupported)
 var ErrUnblockBusy = errors.New("unblock queue full; retry later")
 
 const unblockTimeout = 10 * time.Second
@@ -26,10 +30,13 @@ const unblockRetention = 5 * time.Minute
 const unblockCapacity = 1024
 
 type UnblockOperation struct {
-	CommandID                   string    `json:"command_id"`
-	Status                      string    `json:"status"`
-	Error                       string    `json:"error,omitempty"`
-	ExpiresAt                   time.Time `json:"expires_at"`
+	CommandID string    `json:"command_id"`
+	Status    string    `json:"status"`
+	Error     string    `json:"error,omitempty"`
+	ExpiresAt time.Time `json:"expires_at"`
+	// HostFirewall: the block policy also asks the host firewall to drop the client. The WAF agent lifts its own block
+	// and cannot take the address out there.
+	HostFirewall                bool `json:"host_firewall,omitempty"`
 	projectID, agentID, entryID string
 	entry                       BlockEntry
 	waiting                     map[*streamHandle]bool
@@ -55,6 +62,10 @@ func (s *Server) RequestUnblock(projectID, agentID, entryID string) (*UnblockOpe
 	if len(targets) == 0 {
 		return nil, ErrUnblockOffline
 	}
+	// An older agent looks for a block of exactly this key, and the block policy also counts by other fields.
+	if entry.UnblockType == "blockpolicy" && slices.ContainsFunc(targets, func(h *streamHandle) bool { return !slices.Contains(h.features, engine.FeaturePolicyChoices) }) {
+		return nil, errUnblockOldAgent
+	}
 	owner := s.projectOwner(projectID)
 	s.unblockMu.Lock()
 	if s.unblocks == nil {
@@ -76,7 +87,7 @@ func (s *Server) RequestUnblock(projectID, agentID, entryID string) (*UnblockOpe
 		s.unblockMu.Unlock()
 		return nil, ErrUnblockBusy
 	}
-	op := &UnblockOperation{CommandID: "unblock-" + uuid.NewString(), Status: "pending", ExpiresAt: now.Add(unblockTimeout), projectID: projectID, agentID: agentID, entryID: entryID, entry: *entry, waiting: map[*streamHandle]bool{}}
+	op := &UnblockOperation{CommandID: "unblock-" + uuid.NewString(), Status: "pending", ExpiresAt: now.Add(unblockTimeout), projectID: projectID, agentID: agentID, entryID: entryID, entry: *entry, HostFirewall: entry.InKernel, waiting: map[*streamHandle]bool{}}
 	for _, h := range targets {
 		op.waiting[h] = true
 	}

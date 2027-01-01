@@ -41,6 +41,30 @@ var perChunkIndexes = []perChunkIndex{{
     INCLUDE (action, app_id, analyze_method, categories)
     WITH (timescaledb.transaction_per_chunk)
     WHERE action IN ('block', 'log', 'monitor')`,
+}, {
+	sinceVersion: 140, // search engine crawler warnings
+	table:        "waf_decisions",
+	name:         "waf_decisions_crawler_app_recorded_at",
+	create: `CREATE INDEX IF NOT EXISTS waf_decisions_crawler_app_recorded_at
+    ON waf_decisions (app_id, recorded_at DESC)
+    WITH (timescaledb.transaction_per_chunk)
+    WHERE user_agent ~* 'googlebot|bingbot'`,
+}, {
+	sinceVersion: 146, // bot card
+	table:        "waf_decisions",
+	name:         "waf_decisions_bot_app_recorded_at",
+	create: `CREATE INDEX IF NOT EXISTS waf_decisions_bot_app_recorded_at
+    ON waf_decisions (app_id, recorded_at DESC)
+    WITH (timescaledb.transaction_per_chunk)
+    WHERE bot_score >= 50 OR bot_signs LIKE '%check.%' OR good_bot IS NOT NULL`,
+}, {
+	sinceVersion: 146, // search by request ID
+	table:        "waf_decisions",
+	name:         "waf_decisions_request_id",
+	create: `CREATE INDEX IF NOT EXISTS waf_decisions_request_id
+    ON waf_decisions (request_id)
+    WITH (timescaledb.transaction_per_chunk)
+    WHERE request_id IS NOT NULL`,
 }}
 
 // ensurePerChunkIndexesAfter reads the schema version from m and builds the
@@ -58,6 +82,10 @@ func ensurePerChunkIndexesAfter(m *migrate.Migrate, dsn string) error {
 	}
 	return ensurePerChunkIndexes(context.Background(), dsn, version)
 }
+
+// indexBound is how long a build waits for a session that holds the table before the index is left for another run.
+// The control plane works without these indexes, and in an upgrade it is stopped while this waits.
+var indexBound = time.Minute
 
 // ensurePerChunkIndexes builds every per-chunk index whose migration is
 // applied (version >= sinceVersion) on tables that are TimescaleDB
@@ -79,12 +107,56 @@ func ensurePerChunkIndexes(ctx context.Context, dsn string, version uint) error 
 		return err
 	}
 	defer func() { _ = conn.Close(ctx) }()
-	for _, ix := range todo {
-		if err := ensurePerChunkIndex(ctx, conn, ix); err != nil {
-			return fmt.Errorf("index %s: %w", ix.name, err)
+	backend := int(conn.PgConn().PID())
+	exec := func(statement string) func() error {
+		return func() error {
+			_, err := conn.Exec(ctx, statement)
+			return err
 		}
 	}
-	return nil
+	if _, err := conn.Exec(ctx, fmt.Sprintf("SET lock_timeout = %d", lockTimeout.Milliseconds())); err != nil {
+		return err
+	}
+	// The server goes on with the build of a run that was killed, and two builds of one index fail. The lock is
+	// held by the session that builds, so it lasts as long as that build does.
+	who, err := whileLocked(dsn, backend, lockBound, "another run builds indexes",
+		exec("SELECT pg_advisory_lock(hashtext('wafio per-chunk indexes'))"))
+	for i := 0; err == nil && i < len(todo); i++ {
+		ix := todo[i]
+		who, err = whileLocked(dsn, backend, indexBound, "index "+ix.name+" waits", func() error {
+			return ensurePerChunkIndex(ctx, conn, ix)
+		})
+		if err != nil {
+			err = fmt.Errorf("index %s: %w", ix.name, err)
+		}
+	}
+	if lockFailure(err) {
+		log.Printf("migrate: an index is not built yet, the database is still locked, in the way: %s. The control plane works without it, "+
+			"and some pages are slower. Run `wafio migrate up` again to build it.", who)
+		return nil
+	}
+	return err
+}
+
+// whileLocked runs op again for as long as it ends at a lock another session holds, up to bound. It returns who was
+// in the way of the last try.
+func whileLocked(dsn string, backend int, bound time.Duration, what string, op func() error) (string, error) {
+	blockers := watchBlockers(dsn, backend)
+	defer blockers.stop()
+	start := time.Now()
+	for {
+		blockers.reset()
+		err := op()
+		if !lockFailure(err) {
+			return "", err
+		}
+		who, _ := blockers.describe()
+		if time.Since(start) >= bound {
+			return who, err
+		}
+		log.Printf("migrate: %s, in the way: %s; trying again (up to %s)", what, who, bound)
+		time.Sleep(retryPause)
+	}
 }
 
 func ensurePerChunkIndex(ctx context.Context, conn *pgx.Conn, ix perChunkIndex) error {

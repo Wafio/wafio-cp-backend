@@ -4,27 +4,30 @@ package engine
 
 // ChallengeType constants for ChallengeConfig.Type.
 const (
-	ChallengeTypeJS          = "js_challenge" // browser JS execution proof
+	ChallengeTypeJS          = "js_challenge" // the browser check
 	ChallengeTypeTurnstile   = "turnstile"    // Cloudflare Turnstile CAPTCHA
 	ChallengeTypeHCaptcha    = "hcaptcha"     // hCaptcha
-	ChallengeTypeClickPuzzle = "click_puzzle" // self-hosted visual click puzzle
-	ChallengeTypeAdaptive    = "adaptive"     // 2-stage: JS challenge → Click Puzzle
+	ChallengeTypeClickPuzzle = "click_puzzle" // the check with a button; older agents show a click puzzle
+	ChallengeTypeAdaptive    = "adaptive"     // as js_challenge; older agents follow it with a click puzzle
 )
 
 // ChallengeConfig is the "challenge" block in rules_json.
 // CurrentChallengeTemplateVersion is bumped whenever the default HTML/JSON/XML
 // templates change significantly. Missing templates receive current defaults;
 // nonempty stored templates remain operator-owned across version changes.
-const CurrentChallengeTemplateVersion = 3
+const CurrentChallengeTemplateVersion = 4
 
 type ChallengeConfig struct {
 	Enabled      bool   `json:"enabled"`
 	Type         string `json:"type"`           // js_challenge | turnstile | hcaptcha | click_puzzle | adaptive
 	SiteKey      string `json:"site_key"`       // CAPTCHA provider site key (public)
-	SecretKey    string `json:"secret_key"`     // CAPTCHA provider secret key (server-side)
+	SecretKey    string `json:"secret_key"`     // CAPTCHA provider secret; the built-in check signs its cookies with it
 	CookieTTLSec int    `json:"cookie_ttl_sec"` // how long the challenge cookie is valid (default 3600)
 	Trigger      string `json:"trigger"`        // "always" | "on_bot_detect"
 	Simulation   bool   `json:"simulation"`     // always show challenge even if cookie is valid (for testing)
+
+	// PageStatus is the HTTP status of the challenge page, 200 or 403. A document without it answers 200.
+	PageStatus int `json:"page_status,omitempty"`
 
 	// PoWDifficulty is the proof-of-work difficulty bits (default: 12).
 	// 0 = automatic default (12 bits, ~100-200ms). Higher values (14-16) scale CPU cost for bots.
@@ -40,6 +43,10 @@ type ChallengeConfig struct {
 	// false = challenge/block local IPs like any other visitor.
 	// Use a *bool so that absent (nil) in legacy configs means "enabled" (backward-compatible).
 	AllowLocalIPs *bool `json:"allow_local_ips,omitempty"`
+
+	// FollowMode records the challenge instead of answering with it while the application is in Monitor mode.
+	// Absent, as in older documents: the challenge is answered in Monitor mode as well.
+	FollowMode bool `json:"follow_mode,omitempty"`
 
 	// IP Reputation (FireHOL)
 	IPRepEnabled     bool `json:"ip_rep_enabled"`      // enable FireHOL IP reputation checks
@@ -158,8 +165,8 @@ const DefaultCustomJSChallengeHTML = `<!DOCTYPE html>
   .dot:nth-child(2) { animation-delay: .2s; }
   .dot:nth-child(3) { animation-delay: .4s; }
   @keyframes pulse { 0%,80%,100% { opacity: .25; transform: scale(.8); } 40% { opacity: 1; transform: scale(1); } }
-  .status-text { font-size: .8125rem; color: #64748b; }
-  .footer { font-size: .75rem; color: #475569; margin-top: 1.5rem; }
+  .status-text { font-size: .8125rem; color: #94a3b8; }
+  .footer { font-size: .75rem; color: #94a3b8; margin-top: 1.5rem; }
   .footer a { color: #14b8a6; text-decoration: none; }
 </style>
 </head>
@@ -172,18 +179,19 @@ const DefaultCustomJSChallengeHTML = `<!DOCTYPE html>
     </svg>
   </div>
   <h1>Checking Your Browser</h1>
-  <p class="sub">Please wait while we verify your browser is safe.<br>This usually takes just a moment.</p>
+  <p class="sub">We check your browser before the page opens.</p>
   <div class="spinner-row">
     <div class="dot"></div><div class="dot"></div><div class="dot"></div>
     <span class="status-text">Running security checks...</span>
   </div>
   {{WAFIO_INJECT}}
-  <p class="footer">Protected by <a href="https://wafio.cloud">WAFio</a> &mdash; Web Application Firewall</p>
+  <p class="footer">Protected by <a href="https://wafio.cloud">WAFio</a> Web Application Firewall</p>
 </div>
 </body>
 </html>`
 
-// DefaultCustomClickPuzzleHTML is the pre-built WAFio click puzzle page.
+// DefaultCustomClickPuzzleHTML is the pre-built WAFio click puzzle page. Stored projects hold copies of
+// this text, and a changed one would turn those into pages of the customer's own.
 const DefaultCustomClickPuzzleHTML = `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -295,10 +303,10 @@ const DefaultCustomIPRepBlockHTML = `<!DOCTYPE html>
     margin-bottom: 1.25rem;
     font-size: .8125rem;
   }
-  .ip-label { color: #64748b; }
+  .ip-label { color: #94a3b8; }
   .ip-val { color: #fca5a5; font-family: monospace; font-weight: 600; }
-  .ref-box { background: rgba(0,0,0,0.2); border-radius: 8px; padding: .625rem .875rem; font-size: .75rem; color: #475569; margin-bottom: 1.5rem; }
-  .footer { font-size: .75rem; color: #475569; }
+  .ref-box { background: rgba(0,0,0,0.2); border-radius: 8px; padding: .625rem .875rem; font-size: .75rem; color: #94a3b8; margin-bottom: 1.5rem; }
+  .footer { font-size: .75rem; color: #94a3b8; }
   .footer a { color: #ef4444; text-decoration: none; }
 </style>
 </head>
@@ -344,10 +352,10 @@ const DefaultCustomPolicyBlockHTML = `<!DOCTYPE html>
   .row{display:flex;justify-content:space-between;align-items:baseline;padding:.5rem 0;border-bottom:1px solid #151527;gap:1rem}
   .row:last-child{border-bottom:none;padding-bottom:0}
   .row:first-child{padding-top:0}
-  .lbl{font-size:.7rem;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:#475569;flex-shrink:0}
+  .lbl{font-size:.7rem;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:#94a3b8;flex-shrink:0}
   .val{font-size:.82rem;font-weight:600;color:#fbbf24;text-align:right;word-break:break-all}
-  .foot{color:#2a2a4a;font-size:.72rem;margin-top:2rem}
-  .foot a{color:#3a3a5a;text-decoration:none}
+  .foot{color:#94a3b8;font-size:.72rem;margin-top:2rem}
+  .foot a{color:#cbd5e1;text-decoration:none}
   .foot a:hover{color:#14b8a6}
 </style>
 </head>
@@ -385,10 +393,10 @@ const DefaultCustomBlockHTML = `<!DOCTYPE html>
   .row{display:flex;justify-content:space-between;align-items:baseline;padding:.5rem 0;border-bottom:1px solid #151527;gap:1rem}
   .row:last-child{border-bottom:none;padding-bottom:0}
   .row:first-child{padding-top:0}
-  .lbl{font-size:.7rem;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:#475569;flex-shrink:0}
+  .lbl{font-size:.7rem;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:#94a3b8;flex-shrink:0}
   .val{font-size:.82rem;font-weight:600;color:#f87171;text-align:right;word-break:break-all}
-  .foot{color:#2a2a4a;font-size:.72rem;margin-top:2rem}
-  .foot a{color:#3a3a5a;text-decoration:none}
+  .foot{color:#94a3b8;font-size:.72rem;margin-top:2rem}
+  .foot a{color:#cbd5e1;text-decoration:none}
   .foot a:hover{color:#14b8a6}
 </style>
 </head>
@@ -433,10 +441,10 @@ const DefaultCustomGeoBlockHTML = `<!DOCTYPE html>
   .row{display:flex;justify-content:space-between;align-items:baseline;padding:.5rem 0;border-bottom:1px solid #151527;gap:1rem}
   .row:last-child{border-bottom:none;padding-bottom:0}
   .row:first-child{padding-top:0}
-  .lbl{font-size:.7rem;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:#475569;flex-shrink:0}
+  .lbl{font-size:.7rem;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:#94a3b8;flex-shrink:0}
   .val{font-size:.82rem;font-weight:600;color:#60a5fa;text-align:right;word-break:break-all}
-  .foot{color:#2a2a4a;font-size:.72rem;margin-top:2rem}
-  .foot a{color:#3a3a5a;text-decoration:none}
+  .foot{color:#94a3b8;font-size:.72rem;margin-top:2rem}
+  .foot a{color:#cbd5e1;text-decoration:none}
   .foot a:hover{color:#14b8a6}
 </style>
 </head>

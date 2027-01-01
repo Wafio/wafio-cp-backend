@@ -14,6 +14,9 @@ func TestValidateRulesJSONMessages(t *testing.T) {
 		{"log above block", `{"thresholds":{"block":50,"log":60}}`, "thresholds.log must not be greater than thresholds.block"},
 		{"block count", `{"block_policy":{"block_after_n_blocks":1000}}`, "block_policy.block_after_n_blocks must be 1–999"},
 		{"block duration", `{"block_policy":{"block_duration_sec":604801}}`, "block_policy.block_duration_sec must be 1–604800 (max 7 days)"},
+		{"count window short", `{"block_policy":{"count_window_sec":3599}}`, "block_policy.count_window_sec must be 0 or 3600–2592000"},
+		{"count window long", `{"block_policy":{"count_window_sec":2592001}}`, "block_policy.count_window_sec must be 0 or 3600–2592000"},
+		{"count window negative", `{"block_policy":{"count_window_sec":-1}}`, "block_policy.count_window_sec must be 0 or 3600–2592000"},
 		{"block target", `{"block_policy":{"target":"moon"}}`, "block_policy.target must be waf or kernel"},
 		{"block key", `{"block_policy":{"key_fields":["cookie"]}}`, `block_policy.key_fields: field not supported: "cookie"`},
 		{"category score", `{"categories":{"XSS":{"base_score":1000}}}`, "categories.XSS.base_score must be 0–999"},
@@ -84,5 +87,98 @@ func TestValidateRulesJSONAcceptsAGoodDocument(t *testing.T) {
 	}
 	if err := ValidateRulesJSON(nil); err != nil {
 		t.Errorf("an empty document is accepted: %v", err)
+	}
+}
+
+func TestUnknownCountryChoice(t *testing.T) {
+	res, err := LoadRuleMapFromJSON(DefaultRulesJSON())
+	if err != nil || res.Geo == nil || !res.Geo.BlockUnknownCountry {
+		t.Fatalf("new project: %+v, %v", res.Geo, err)
+	}
+	old, err := LoadRuleMapFromJSON([]byte(`{"geo":{"allow_countries":["ID"]}}`))
+	if err != nil || old.Geo.BlockUnknownCountry {
+		t.Fatalf("stored policy: %+v, %v", old.Geo, err)
+	}
+	err = ValidateRulesJSONForSave([]byte(`{"geo":{"block_unknown_country":"yes"}}`))
+	if err == nil || !strings.Contains(err.Error(), "block_unknown_country must be true or false") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// refusedOnlyWhenChanged expects a save to refuse the path exception when it is new, and to take it
+// when the stored config holds it. A stored document loads either way.
+func refusedOnlyWhenChanged(t *testing.T, exception, want string) {
+	t.Helper()
+	doc := []byte(`{"path_exceptions":[` + exception + `]}`)
+	if err := ValidateRulesJSONForSave(doc); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("%s: new: got %v, want %q", exception, err, want)
+	}
+	stored := NewStoredConfig(func() []byte { return doc })
+	if err := ValidateRulesJSONReplacing(doc, stored); err != nil {
+		t.Errorf("%s: stored: %v", exception, err)
+	}
+	if err := ValidateRulesJSON(doc); err != nil {
+		t.Errorf("%s: load: %v", exception, err)
+	}
+}
+
+func TestPathAddressListEntryIsCheckedAtSave(t *testing.T) {
+	for _, entry := range []string{"203.0.113.0/33", "a-b", "203.0.113.009"} {
+		refusedOnlyWhenChanged(t, `{"path":"/a","ip_rules":{"mode":"blocklist","ips":["198.51.100.1","`+entry+`"]}}`, "not a valid IP or CIDR")
+	}
+	ok := `{"path_exceptions":[{"path":"/a","ip_rules":{"mode":"allowlist","ips":[" 198.51.100.1 ","2001:db8::/32"]}}]}`
+	if err := ValidateRulesJSONForSave([]byte(ok)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPathEncryptionKeyIsCheckedAtSave(t *testing.T) {
+	bad := strings.Repeat("zz", 32)
+	refusedOnlyWhenChanged(t, `{"path":"/a","field_rules":[{"field":"card","action":"encrypt_aes","aes_key":"`+bad+`"}]}`, "field_rules[0].aes_key must be 64 hex chars")
+	refusedOnlyWhenChanged(t, `{"path":"/a","response_decrypt_aes":"`+bad+`"}`, "response_decrypt_aes must be 64 hex chars")
+	refusedOnlyWhenChanged(t, `{"path":"/a","response_field_rules":[{"field":"card","action":"decrypt_aes","aes_key":"`+bad+`"}]}`, "response_field_rules[0].aes_key must be 64 hex chars")
+}
+
+func TestPathThatCanNeverMatchIsRefusedAtSave(t *testing.T) {
+	for _, c := range []struct{ match, path, want string }{
+		{"exact", "/admin/", "trailing"},
+		{"exact", "admin", `starts with`},
+		{"prefix", "admin", `starts with`},
+		{"exact", "//admin", "repeated"},
+		{"exact", "/a/./b", "segments are resolved"},
+		{"prefix", "/a/..", "segments are resolved"},
+		{"exact", "/a%20b", "decoded"},
+		{"prefix", "/shop%2Fx", "decoded"},
+		{"prefix", "/a;b", `";"`},
+		{"regex", "^/admin/$", `ends with`},
+	} {
+		exception := `{"path":"` + c.path + `","match":"` + c.match + `","block":{"enabled":true}}`
+		refusedOnlyWhenChanged(t, exception, c.want)
+	}
+	for _, c := range []struct{ match, path string }{
+		{"exact", "/"}, {"prefix", "/"}, {"prefix", "/admin/"}, {"", "/a//"},
+		{"prefix", "/.well-known"}, {"exact", "/a/..b"}, {"exact", "/100%"},
+		{"regex", "/$"}, {"regex", "^/a/?$"}, {"regex", "^/a/$|^/b"}, {"regex", "%2F"},
+	} {
+		doc := `{"path_exceptions":[{"path":"` + c.path + `","match":"` + c.match + `"}]}`
+		if err := ValidateRulesJSONForSave([]byte(doc)); err != nil {
+			t.Errorf("%s %s: %v", c.match, c.path, err)
+		}
+	}
+}
+
+// A path exception without "match" is a prefix: it is checked as one, and a stored one still saves when a client
+// writes the default out, or leaves it out again.
+func TestPathExceptionWithoutMatchIsAPrefix(t *testing.T) {
+	bare := `{"path_exceptions":[{"path":"admin","block":{"enabled":true}}]}`
+	written := `{"path_exceptions":[{"path":"admin","match":"prefix","block":{"enabled":true}}]}`
+	if err := ValidateRulesJSONForSave([]byte(bare)); err == nil || !strings.Contains(err.Error(), "starts with") {
+		t.Errorf("a new path without a match type: %v", err)
+	}
+	for _, c := range [][2]string{{bare, written}, {written, bare}} {
+		stored := NewStoredConfig(func() []byte { return []byte(c[0]) })
+		if err := ValidateRulesJSONReplacing([]byte(c[1]), stored); err != nil {
+			t.Errorf("stored %s, written %s: %v", c[0], c[1], err)
+		}
 	}
 }

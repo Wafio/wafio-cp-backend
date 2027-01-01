@@ -43,7 +43,7 @@ func (r *EBPFRepo) ListAgentsForUser(ctx context.Context, userID, projectID, kin
 	             COALESCE(host_os,''), COALESCE(host_os_version,''), COALESCE(host_kernel,''),
 	             COALESCE(host_arch,''), COALESCE(host_cpu_count,0), COALESCE(host_memory,0),
 	             COALESCE(host_virt,''), host_boot_time, host_updated_at, host_info,
-	             proxy_listen_port,
+	             proxy_listen_port, max_connections,
 	             ` + healthColumns + `
 	        FROM agents WHERE deleted_at IS NULL AND 1=1`
 	if userID != "" {
@@ -76,7 +76,7 @@ func (r *EBPFRepo) ListAgentsForUser(ctx context.Context, userID, projectID, kin
 			&a.HostOS, &a.HostOSVersion, &a.HostKernel,
 			&a.HostArch, &a.HostCPUCount, &a.HostMemory,
 			&a.HostVirt, &a.HostBootTime, &a.HostUpdatedAt, &hi,
-			&a.ProxyListenPort}
+			&a.ProxyListenPort, &a.MaxConnections}
 		err := rows.Scan(append(dest, agentHealthDest(&a)...)...)
 		if err != nil {
 			return nil, err
@@ -196,6 +196,7 @@ func (r *EBPFRepo) ListAgentsByHost(ctx context.Context, hostID string) ([]Agent
 		       COALESCE(host_os,''), COALESCE(host_os_version,''), COALESCE(host_kernel,''),
 		       COALESCE(host_arch,''), COALESCE(host_cpu_count,0), COALESCE(host_memory,0),
 		       COALESCE(host_virt,''), host_boot_time, host_updated_at, host_info,
+		       max_connections,
 		       `+healthColumns+`
 		  FROM agents
 		 WHERE deleted_at IS NULL AND host_id = $1
@@ -213,7 +214,7 @@ func (r *EBPFRepo) ListAgentsByHost(ctx context.Context, hostID string) ([]Agent
 			&a.Hostname, &a.Version,
 			&a.HostOS, &a.HostOSVersion, &a.HostKernel,
 			&a.HostArch, &a.HostCPUCount, &a.HostMemory,
-			&a.HostVirt, &a.HostBootTime, &a.HostUpdatedAt, &hi}
+			&a.HostVirt, &a.HostBootTime, &a.HostUpdatedAt, &hi, &a.MaxConnections}
 		if err := rows.Scan(append(dest, agentHealthDest(&a)...)...); err != nil {
 			return nil, err
 		}

@@ -77,6 +77,8 @@ const (
 	AuditWafAppAssigned      = "waf.app_assigned" //nolint:gosec // audit action name, not a credential
 	AuditWafAppUnassigned    = "waf.app_unassigned"
 	AuditWafAppConfigUpdated = "waf.app_config_updated"
+	// The connection limit of a WAF agent; the metadata has from and to, null for automatic.
+	AuditWafConnectionLimitUpdated = "waf.connection_limit_updated"
 
 	// Agent credentials
 	AuditCredentialProvisioned = "credential.provisioned" //nolint:gosec // audit action name, not a credential
@@ -139,6 +141,10 @@ const (
 	// Incident triage
 	AuditIncidentAcknowledged = "incident.acknowledged"
 	AuditIncidentResolved     = "incident.resolved"
+
+	// What a service may do from now on, and taking that back
+	AuditBehaviourAccepted      = "behaviour.accepted"
+	AuditBehaviourAcceptRemoved = "behaviour.accept_removed"
 
 	// WAF custom rules (GUI + script mode)
 	AuditCustomRuleCreated = "waf.custom_rule_created"

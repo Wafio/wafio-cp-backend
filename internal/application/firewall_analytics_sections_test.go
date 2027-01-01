@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -96,6 +97,13 @@ func TestComputeFirewallAnalyticsFullWindow(t *testing.T) {
 	geo := countryByIP{"1.1.1.1": "US", "1.1.1.2": "US", "2.2.2.2": "GB", "4.4.4.4": "ZZ"}
 	data, rows, loaded := computeAnalytics(t, store, geo, "24h", analyticsAgents(), fakePortPolicies{"a1": 2, "a2": 3})
 	const want = `{"active_rules":5,"agents":[{"id":"a1","name":"one","online":false,"last_seen":null,"registered_at":"0001-01-01T00:00:00Z"},{"id":"a2","name":"two","online":false,"last_seen":null,"registered_at":"0001-01-01T00:00:00Z"}],"attack_origins":[{"code":"US","name":"United States","count":42,"pct":247.05882352941177},{"code":"GB","name":"United Kingdom","count":9,"pct":52.94117647058824},{"code":"XX","name":"Unknown / Private","count":4,"pct":23.52941176470588},{"code":"ZZ","name":"Unknown / Private","count":2,"pct":11.76470588235294}],"countries_count":2,"drops_current":{"blocklist":10,"egress":0,"geo_block":0,"other":2,"port_policy":0,"port_scan":0,"rate_limit":0,"syn_flood":5},"drops_previous":{"blocklist":4,"egress":0,"geo_block":0,"other":0,"port_policy":0,"port_scan":0,"rate_limit":0,"syn_flood":0},"peak_hours":[0,0,0,9,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"range":"24h","since":"2027-01-14T08:00:00Z","total_current":17,"total_previous":4,"unique_ips":7}`
+	var at struct {
+		GeneratedAt time.Time `json:"generated_at"`
+	}
+	if err := json.Unmarshal([]byte(data), &at); err != nil || time.Since(at.GeneratedAt) > time.Minute {
+		t.Errorf("generated_at %s: %v", at.GeneratedAt, err)
+	}
+	data = strings.Replace(data, `"generated_at":"`+at.GeneratedAt.Format(time.RFC3339)+`",`, "", 1)
 	if data != want {
 		t.Errorf("analytics:\n got  %s\n want %s", data, want)
 	}

@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"sync"
 
 	"github.com/jackc/pgx/v5"
 
@@ -27,6 +28,7 @@ func (r *WAFRepo) ReplaceAssignment(ctx context.Context, projectID, appID, agent
 	if err != nil {
 		return err
 	}
+	leave = sync.OnceFunc(leave)
 	defer leave()
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
@@ -78,10 +80,22 @@ func (r *WAFRepo) ReplaceAssignment(ctx context.Context, projectID, appID, agent
 			return err
 		}
 	}
-	if _, err = tx.Exec(ctx, `INSERT INTO waf_agent_bundles(agent_id,generation,updated_at) SELECT agent_id,1,now() FROM waf_agent_apps WHERE app_id=$1 ON CONFLICT(agent_id) DO UPDATE SET generation=waf_agent_bundles.generation+1,updated_at=now()`, appID); err != nil {
+	if _, err = tx.Exec(ctx, `INSERT INTO waf_agent_bundles(agent_id,generation,updated_at) SELECT agent_id,1,now() FROM waf_agent_apps WHERE app_id=$1 ORDER BY agent_id ON CONFLICT(agent_id) DO UPDATE SET generation=waf_agent_bundles.generation+1,updated_at=now()`, appID); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	if agentID != "" { // an unassignment only takes away, so it is not admitted
+		if err := r.gate.admit(ctx, tx, projectID, appID); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	if agentID == "" {
+		leave() // what is measured now needs no place
+		r.gate.warnApp(ctx, projectID, appID)
+	}
+	return nil
 }
 
 func (r *WAFRepo) ResetAppConfig(ctx context.Context, projectID, appID string) error {
@@ -89,6 +103,7 @@ func (r *WAFRepo) ResetAppConfig(ctx context.Context, projectID, appID string) e
 	if err != nil {
 		return err
 	}
+	leave = sync.OnceFunc(leave)
 	defer leave()
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
@@ -105,7 +120,13 @@ func (r *WAFRepo) ResetAppConfig(ctx context.Context, projectID, appID string) e
 	if _, err = tx.Exec(ctx, `INSERT INTO waf_agent_bundles(agent_id,generation,updated_at) SELECT agent_id,1,now() FROM waf_agent_apps WHERE app_id=$1 AND enabled=TRUE ON CONFLICT(agent_id) DO UPDATE SET generation=waf_agent_bundles.generation+1,updated_at=now()`, appID); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	// The application goes back to the policy of the project, which the bundle holds already.
+	leave()
+	r.gate.warnApp(ctx, projectID, appID)
+	return nil
 }
 
 // GetAssignment includes the existing mode so moving a monitored app preserves intent.

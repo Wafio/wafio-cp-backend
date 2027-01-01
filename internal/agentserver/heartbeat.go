@@ -1,6 +1,7 @@
 package agentserver
 
 import (
+	"context"
 	"log"
 	"sync"
 	"time"
@@ -120,7 +121,11 @@ func (ss *streamSession) writeHeartbeat(hostInfo []byte, health *agentv1.Heartbe
 	// When the agent includes a HostInfo snapshot, persist it so
 	// the dashboard's Host Info tab stays current.
 	if len(hostInfo) > 0 {
-		ss.s.storeAgentHostInfo(h.projectID, h.agentName, h.agentKind, hostInfo)
+		agentID := h.ebpfAgentID
+		if agentID == "" {
+			agentID = ss.s.resolveAgentID(h.projectID, h.agentName)
+		}
+		ss.s.storeAgentHostInfo(h.projectID, agentID, h.agentKind, hostInfo)
 		// Here and not on receive: a report that flips in every heartbeat resends once per interval.
 		ss.s.noteFirewallFeatures(h, hostInfo)
 	}
@@ -130,6 +135,7 @@ func (ss *streamSession) writeHeartbeat(hostInfo []byte, health *agentv1.Heartbe
 		return
 	}
 	ss.s.storeWAFHealth(h.projectID, h.agentName, health)
+	ss.catchUp(health.BundleGeneration)
 	// Bundle provenance is stored with the health counters
 	// (migration 000099) and logged when it changes. Only the
 	// sanitized value is logged: the raw field is agent-sent text
@@ -139,4 +145,48 @@ func (ss *streamSession) writeHeartbeat(hostInfo []byte, health *agentv1.Heartbe
 		log.Printf("[agentserver] agent bundle source=%q generation=%d project=%s name=%q",
 			ss.lastBundleSource, health.GetBundleGeneration(), h.projectID, h.agentName)
 	}
+}
+
+// maxResends is how often one generation is sent again, so that an agent that refuses it is not sent
+// it for ever.
+const maxResends = 3
+
+// catchUp sends the bundles of the project again when the agent reports an older generation than the
+// stored one twice in a row: the bundle was lost, or the change was saved by another control plane on
+// this database, which has no stream of the agent.
+func (ss *streamSession) catchUp(applied *int64) {
+	h := ss.h
+	if applied == nil || h.agentKind != "waf" || ss.s.Repo == nil {
+		return
+	}
+	agentID := h.agentID
+	if agentID == "" {
+		agentID = ss.s.resolveAgentID(h.projectID, h.agentName)
+	}
+	if agentID == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	stored, err := ss.s.Repo.WAF.GetBundleGeneration(ctx, agentID)
+	if err != nil || *applied >= stored {
+		ss.behind = 0
+		return
+	}
+	if ss.behind++; ss.behind < 2 {
+		return
+	}
+	ss.behind = 0
+	if ss.resent != stored {
+		ss.resent, ss.resends = stored, 0
+	}
+	if ss.resends++; ss.resends > maxResends {
+		if ss.resends == maxResends+1 {
+			log.Printf("[agentserver] agent=%s stays at bundle generation %d, %d was sent %d times again: not sent again until the next change or connect",
+				h.agentName, *applied, stored, maxResends)
+		}
+		return
+	}
+	log.Printf("[agentserver] agent=%s reports bundle generation %d, sending %d again", h.agentName, *applied, stored)
+	go ss.s.PushBundleToProject(h.projectID)
 }

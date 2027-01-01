@@ -47,8 +47,8 @@ func notePanic(where string, r any) {
 // recoverPanic is deferred directly by a function that must not propagate a
 // panic. recover() only works when called by the deferred function itself,
 // so this must be the deferred call, not wrapped in another closure. Every
-// goroutine agentserver starts, and every method callers start as one
-// (PushBundleToProject and friends), defers it first.
+// goroutine agentserver starts, and every method callers start as one,
+// defers it first or, for a push that is tried again, in each try.
 func recoverPanic(where string) {
 	if r := recover(); r != nil {
 		notePanic(where, r)

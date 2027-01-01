@@ -2,8 +2,11 @@ package agentserver
 
 import (
 	"errors"
+	"github.com/wafio/wafio-cp-backend/internal/engine"
 	agentv1 "github.com/wafio/wafio-cp-backend/shared/agentpb"
 	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -11,7 +14,7 @@ import (
 func unblockFixture() (*Server, *streamHandle) {
 	s := &Server{BlockWindow: NewBlockWindowStore(), streams: map[string]*streamHandle{}}
 	s.BlockWindow.Record(BlockEntry{ID: "entry", ProjectID: "p", AgentID: "a", Key: "ip", UnblockType: "blockpolicy", UnblockKey: "ip", BlockedAt: time.Now(), ExpiresAt: time.Now().Add(time.Minute)})
-	h := &streamHandle{projectID: "p", agentID: "a", agentKind: "waf", send: func(*agentv1.ServerMessage) error { return nil }}
+	h := &streamHandle{projectID: "p", agentID: "a", agentKind: "waf", features: []string{engine.FeaturePolicyChoices}, send: func(*agentv1.ServerMessage) error { return nil }}
 	return s, h
 }
 func TestUnblockOfflineAndSendFailureRetainEntry(t *testing.T) {
@@ -38,7 +41,7 @@ func TestUnblockOfflineAndSendFailureRetainEntry(t *testing.T) {
 func TestUnblockAllStreamsAckTenantAndStaleSafety(t *testing.T) {
 	s, h := unblockFixture()
 	s.streams["h"] = h
-	h2 := &streamHandle{projectID: "p", agentID: "a", agentKind: "waf", hostname: "replica", send: h.send}
+	h2 := &streamHandle{projectID: "p", agentID: "a", agentKind: "waf", features: []string{engine.FeaturePolicyChoices}, hostname: "replica", send: h.send}
 	s.streams["h2"] = h2
 	op, err := s.RequestUnblock("p", "a", "entry")
 	if err != nil {
@@ -91,8 +94,8 @@ func TestUnblockNegativeAckAndTimeoutRetainEntry(t *testing.T) {
 func TestUnblockFloodStaysInFloodingProject(t *testing.T) {
 	s := &Server{BlockWindow: NewBlockWindowStore(), streams: map[string]*streamHandle{}, unblockCapacity: 16}
 	send := func(*agentv1.ServerMessage) error { return nil }
-	s.streams["A"] = &streamHandle{projectID: "A", agentID: "a", agentKind: "waf", send: send}
-	s.streams["B"] = &streamHandle{projectID: "B", agentID: "b", agentKind: "waf", send: send}
+	s.streams["A"] = &streamHandle{projectID: "A", agentID: "a", agentKind: "waf", features: []string{engine.FeaturePolicyChoices}, send: send}
+	s.streams["B"] = &streamHandle{projectID: "B", agentID: "b", agentKind: "waf", features: []string{engine.FeaturePolicyChoices}, send: send}
 	record := func(project, agent, id string) {
 		s.BlockWindow.Record(BlockEntry{ID: id, ProjectID: project, AgentID: agent, Key: id, UnblockType: "blockpolicy", UnblockKey: id, BlockedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour)})
 	}
@@ -131,7 +134,7 @@ func TestUnblockFloodStaysInFloodingProject(t *testing.T) {
 func TestUnblockOneGoodAnswerOfAnAgentIsEnough(t *testing.T) {
 	ask := func() (*Server, *streamHandle, *streamHandle, string) {
 		s, old := unblockFixture()
-		live := &streamHandle{projectID: "p", agentID: "a", agentKind: "waf", peerIP: "new", send: old.send}
+		live := &streamHandle{projectID: "p", agentID: "a", agentKind: "waf", features: []string{engine.FeaturePolicyChoices}, peerIP: "new", send: old.send}
 		s.streams["old"], s.streams["live"] = old, live
 		op, err := s.RequestUnblock("p", "a", "entry")
 		if err != nil {
@@ -153,5 +156,46 @@ func TestUnblockOneGoodAnswerOfAnAgentIsEnough(t *testing.T) {
 	s.recordUnblockAck(live, refused)
 	if got := s.UnblockStatus("p", "a", "entry").Status; got != "failed" || len(s.BlockWindow.ListActive("p", "a")) != 1 {
 		t.Fatalf("every stream refused: %s", got)
+	}
+}
+
+// An agent that does not clear every block of an address is not asked: it would answer done and go on blocking.
+func TestUnblockOfTheBlockPolicyNeedsANewerAgent(t *testing.T) {
+	s, h := unblockFixture()
+	var sent atomic.Int32 // the two streams are written from a goroutine each
+	h.send = func(*agentv1.ServerMessage) error { sent.Add(1); return nil }
+	old := &streamHandle{projectID: "p", agentID: "a", agentKind: "waf", features: []string{engine.FeatureBotScore}, send: h.send}
+	s.streams["new"], s.streams["old"] = h, old
+	if _, err := s.RequestUnblock("p", "a", "entry"); !errors.Is(err, ErrUnblockUnsupported) || !strings.Contains(err.Error(), "2.4.0") {
+		t.Fatalf("with an older agent among the streams: %v", err)
+	}
+	if sent.Load() != 0 || len(s.BlockWindow.ListActive("p", "a")) != 1 {
+		t.Fatalf("sent %d commands", sent.Load())
+	}
+	s.BlockWindow.Record(BlockEntry{ID: "login", ProjectID: "p", AgentID: "a", Key: "ip", Reason: "LoginProtection", UnblockType: "login_scope", BlockedAt: time.Now(), ExpiresAt: time.Now().Add(time.Minute)})
+	if _, err := s.RequestUnblock("p", "a", "login"); err != nil {
+		t.Errorf("a lockout, which every agent clears: %v", err)
+	}
+}
+
+// A block that may also hold at the host firewall is lifted at the agent, and the answer says that the other one can stay.
+// The entry keeps this when another application, whose policy stops at the agent, blocked the client first.
+func TestUnblockNamesTheHostFirewall(t *testing.T) {
+	s, h := unblockFixture()
+	s.streams["h"] = h
+	sent := make(chan struct{}, 1)
+	h.send = func(*agentv1.ServerMessage) error { sent <- struct{}{}; return nil }
+	block := BlockEntry{ID: "both", ProjectID: "p", AgentID: "a", Key: "192.0.2.9", Reason: "BlockPolicy", UnblockType: "blockpolicy", UnblockKey: "192.0.2.9", BlockedAt: time.Now(), ExpiresAt: time.Now().Add(time.Minute)}
+	s.BlockWindow.Record(block)
+	block.ID, block.InKernel = "later", true
+	s.BlockWindow.Record(block)
+	op, err := s.RequestUnblock("p", "a", "both")
+	if err != nil || !op.HostFirewall {
+		t.Fatalf("got %+v, %v", op, err)
+	}
+	select {
+	case <-sent:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no command sent")
 	}
 }

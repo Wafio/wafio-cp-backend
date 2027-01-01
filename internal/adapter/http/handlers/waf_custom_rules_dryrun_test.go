@@ -3,6 +3,7 @@ package handlers
 import (
 	"encoding/json"
 	"fmt"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"testing"
@@ -125,10 +126,15 @@ func TestDryRunBodyWindow(t *testing.T) {
 func TestDryRunRegexBudget(t *testing.T) {
 	sample := map[string]any{"body": strings.Repeat("a", ruleBodyWindow)}
 
-	// About 200 instructions over 4 KiB is past one request's budget, as on an agent.
+	// About 200 instructions over 4 KiB is past one request's budget. An agent reads on with a lazy DFA,
+	// which a pattern with \B that can match no text does not have.
 	status, got := guiDryRun(t, sample, cond("body", "matches", `a{200}`))
+	if status != fiber.StatusOK || got["matched"] != true || budgetLine(got) || got["uncertain"] != nil {
+		t.Errorf("past the budget: %d %v", status, got)
+	}
+	status, got = guiDryRun(t, sample, cond("body", "matches", `a{200}|^\B$`))
 	if status != fiber.StatusOK || got["matched"] != false || !budgetLine(got) {
-		t.Errorf("over the budget: %d %v", status, got)
+		t.Errorf("past the budget without a lazy DFA: %d %v", status, got)
 	}
 
 	// About 100 instructions fits once; the tuning plan reads the scope a second time.
@@ -139,6 +145,27 @@ func TestDryRunRegexBudget(t *testing.T) {
 		if status != fiber.StatusOK || got["matched"] != true || budgetLine(got) {
 			t.Errorf("%s: %d %v", mode, status, got)
 		}
+	}
+}
+
+// Where the agent's lazy DFA may give up on a value, the answer says that it is not certain.
+func TestDryRunNotCertain(t *testing.T) {
+	r := rand.New(rand.NewPCG(1, 2))
+	query := make([]byte, 60<<10)
+	for i := range query {
+		query[i] = "ab"[r.IntN(2)]
+	}
+	sample := map[string]any{"path": "/", "query": string(query)}
+	status, got := guiDryRun(t, sample, cond("uri", "matches", `a[ab]{100}c`))
+	trace, _ := got["trace"].([]any)
+	if status != fiber.StatusOK || got["uncertain"] != true || len(trace) != 3 ||
+		!strings.HasPrefix(fmt.Sprint(trace[0]), "not certain: ") || !strings.HasSuffix(fmt.Sprint(trace[1]), " (not certain)") {
+		t.Errorf("many states: %d %v %v", status, got["uncertain"], trace)
+	}
+	// Few states, the same text: the agent reads it for sure.
+	status, got = guiDryRun(t, sample, cond("uri", "matches", `ab{2}a|ba{2}b|abab`))
+	if status != fiber.StatusOK || got["matched"] != true || got["uncertain"] != nil || budgetLine(got) {
+		t.Errorf("few states: %d %v", status, got)
 	}
 }
 
@@ -333,6 +360,25 @@ func TestDryRunShowsTheLastCookie(t *testing.T) {
 		status, got := guiDryRun(t, sample, cond("cookie:c", "equals", value))
 		if status != fiber.StatusOK || got["matched"] != want {
 			t.Errorf("cookie equals %s: %d %v, want matched %v", value, status, got, want)
+		}
+	}
+}
+
+// A dry run takes a misspelled name as the agent does, says so, and refuses a name that means nothing.
+func TestDryRunMisspelledNames(t *testing.T) {
+	sample := map[string]any{"path": "/ok"}
+	says := func(got map[string]any, want string) bool {
+		trace, _ := got["trace"].([]any)
+		return slices.ContainsFunc(trace, func(line any) bool { return strings.Contains(fmt.Sprint(line), want) })
+	}
+	for _, run := range []func(*testing.T, map[string]any, ...domain.CustomRuleCondition) (int, map[string]any){guiDryRun, tuningDryRun} {
+		status, got := run(t, sample, cond("path", "CONTAINS", "/ok"))
+		if status != fiber.StatusOK || got["matched"] != false || !says(got, `has no effect: operator spelled "CONTAINS"`) {
+			t.Errorf("CONTAINS: %d %v", status, got)
+		}
+		status, got = run(t, sample, cond("path", "containz", "/ok"))
+		if status != fiber.StatusBadRequest {
+			t.Errorf("containz: %d %v", status, got)
 		}
 	}
 }

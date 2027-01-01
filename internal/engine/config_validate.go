@@ -56,6 +56,9 @@ func ValidateRulesJSONReplacing(data []byte, stored *StoredValues) error {
 	if err != nil || res == nil {
 		return err
 	}
+	if err := checkPathSettings(res.PathExceptions, stored); err != nil {
+		return err
+	}
 	if len(res.ignored) > 0 {
 		iv := res.ignored[0]
 		return fmt.Errorf("%s must be %s", iv.key, iv.want)
@@ -181,7 +184,11 @@ func checkPathExceptions(data []byte, save bool, stored *StoredValues) error {
 			}
 		}
 		if e.Tuning != nil {
-			if err := checkTargetSize(e.Tuning.Target, storedPathTarget, &cost, stored); err != nil {
+			err := checkTargetSize(e.Tuning.Target, storedPathTarget, &cost, stored)
+			if err == nil {
+				err = checkTargetIsWhole(e.Tuning.Target, e.Tuning.Effect, stored)
+			}
+			if err != nil {
 				return fmt.Errorf("path_exceptions[%d].tuning: target: %w", i, err)
 			}
 		}
@@ -229,6 +236,9 @@ func validateBlockPolicy(p *BlockPolicyConfig) error {
 	}
 	if p.BlockDurationSec < 1 || p.BlockDurationSec > 604800 {
 		return errors.New("block_policy.block_duration_sec must be 1–604800 (max 7 days)")
+	}
+	if w := p.CountWindowSec; w != 0 && (w < 3600 || w > 2592000) {
+		return errors.New("block_policy.count_window_sec must be 0 or 3600–2592000 (max 30 days)")
 	}
 	if t := p.Target; t != BlockTargetWAF && t != BlockTargetKernel {
 		return errors.New("block_policy.target must be waf or kernel")
@@ -474,6 +484,9 @@ func validatePathFieldRules(i int, exc *PathExceptionConfig) error {
 		}
 		if fr.Action != "mask" && fr.Action != "encrypt_aes" && fr.Action != "decrypt_aes" {
 			return fmt.Errorf("path_exceptions[%d].field_rules[%d].action must be 'mask', 'encrypt_aes', or 'decrypt_aes'", i, j)
+		}
+		if fr.OnFailure != "" && (fr.Action != "encrypt_aes" || fr.OnFailure != "forward" && fr.OnFailure != "refuse") {
+			return fmt.Errorf("path_exceptions[%d].field_rules[%d].on_failure must be 'forward' or 'refuse', with action 'encrypt_aes'", i, j)
 		}
 		if (fr.Action == "encrypt_aes" || fr.Action == "decrypt_aes") && len(fr.AESKey) != 64 {
 			return fmt.Errorf("path_exceptions[%d].field_rules[%d].aes_key must be 64 hex chars (AES-256)", i, j)

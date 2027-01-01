@@ -78,7 +78,7 @@ func (r *DetectionRulesRepo) fetchRules(ctx context.Context, projectID, hostID s
 		        hit_count, last_hit_at, created_at, updated_at
 		 FROM trace_detection_rules
 		 WHERE project_id = $1 AND host_id = $2
-		 ORDER BY priority ASC, created_at ASC`,
+		 ORDER BY priority ASC, created_at ASC, id ASC`,
 		projectID, hostID,
 	)
 	if err != nil {

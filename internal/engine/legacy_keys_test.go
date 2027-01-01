@@ -367,7 +367,7 @@ func TestDashboardShapedDocumentsSaveAndNeedNoRewrite(t *testing.T) {
  "path_exceptions":[
    {"path":"/off","inspection_off":true},
    {"path":"/tune","tuning":{"target":null,"effect":{"skip_semantic":["sql"]}}},
-   {"path":"/tune2","tuning":{"target":{"components":["query:q"],"match":"exact"},"effect":{"skip_semantic":["*"],"action":"log"}}}]}`
+   {"path":"/tune2","tuning":{"target":{"components":["request"],"match":"exact"},"effect":{"skip_semantic":["*"],"action":"log"}}}]}`
 	if err := ValidateRulesJSONForSave([]byte(doc)); err != nil {
 		t.Fatalf("a dashboard document must save: %v", err)
 	}

@@ -254,9 +254,9 @@ func TestExpectedReaderRules(t *testing.T) {
 	// The postgres account belongs to the ssl-cert group on Debian and Ubuntu,
 	// so a completed open of a key under /etc/ssl/private shows only that the
 	// reader is in the group. comm and the parent are names a process the
-	// account starts can take, and a process the postgres account runs is the
-	// one this read has to catch.
-	t.Run("PostgreSQL server key stays an incident", func(t *testing.T) {
+	// account starts can take, so without the server's program path (see
+	// TestPostgreSQLServerKeyReadRule) the read stays an incident.
+	t.Run("PostgreSQL server key without a program path stays an incident", func(t *testing.T) {
 		const snakeoil = "/etc/ssl/private/ssl-cert-snakeoil.key"
 		server := func(comm, parent string, verified bool, file string, ret int) application.TraceEventPayload {
 			return openOf(comm, parent, "pg_ctlcluster", file, 104, verified, ret, 0, 0)
@@ -510,7 +510,7 @@ func TestExpectedReaderRulesSeeded(t *testing.T) {
 	priorities := map[int]string{}
 	byName := map[string]domain.DetectionRule{}
 	for _, r := range builtinRules("p", "h") {
-		if other, dup := priorities[r.Priority]; dup && r.Priority >= 62 {
+		if other, dup := priorities[r.Priority]; dup && r.Priority >= 62 && r.Priority != 80 {
 			t.Errorf("priority %d shared by %s and %s", r.Priority, other, r.Name)
 		}
 		priorities[r.Priority] = r.Name
@@ -733,7 +733,7 @@ func TestExpectedReadersMigrationReplay(t *testing.T) {
 				got.Desc != want.Description || got.Priority != want.Priority {
 				t.Errorf("run %d: %s differs from the seeded library", run, want.Name)
 			}
-			if got.Enabled != !slices.Contains(disabled, want.Name) {
+			if got.Enabled != (want.Enabled && !slices.Contains(disabled, want.Name)) {
 				t.Errorf("run %d: %s enabled=%v", run, want.Name, got.Enabled)
 			}
 		}

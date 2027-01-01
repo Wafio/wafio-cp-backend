@@ -124,6 +124,10 @@ func BuildTraceForwardFilterSized(rules []DetectionRule, chains []*CorrelationRu
 		if !r.Enabled || len(r.Conditions) == 0 {
 			continue
 		}
+		// The control plane alone runs a behaviour check.
+		if _, ok := r.BehaviourCheck(); ok {
+			continue
+		}
 		body.Rules = append(body.Rules, traceForwardRule{ID: r.ID, Action: r.Action, Conditions: r.Conditions, SeverityOverride: r.SeverityOverride})
 	}
 	for _, chain := range chains {
@@ -226,7 +230,9 @@ func (f *TraceForwardFilter) decide(t *TraceEventPayload) (TraceForwardVerdict, 
 	if suppressed {
 		return TraceForwardSuppressed, ruleID
 	}
-	if f.correlates(t) || storeTraceEvent(t, preRuleSeverity) {
+	// A marked event is for the learned list. Only agents that know the mark set it, so events
+	// without it are decided as before under the same revision.
+	if t.FirstSeen || f.correlates(t) || storeTraceEvent(t, preRuleSeverity) {
 		return TraceForwardSend, ""
 	}
 	return TraceForwardUnstored, ruleID

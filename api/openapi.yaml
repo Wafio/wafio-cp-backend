@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: Wafio Control Plane API
   version: 2.0.0
-  description: "HTTP API of the Wafio control plane, used by the dashboard (wafio-cp-frontend) and by scripts. Every route registered in internal/adapter/http/fiber.go is listed here; operationId names the Go handler. Request and response schemas follow the handlers and their Go structs, and the contract tests (internal/apicontract) check handler responses against them.\n\nAuthentication: POST /api/login with email and password returns {\"token\": <JWT>}. When the account has two-factor authentication on, it returns {\"requires_2fa\": true, \"temp_token\": <pre-auth JWT>} instead; POST /api/login/2fa with that token and a TOTP or recovery code returns the session token. Send the session token as Authorization: Bearer <JWT> on every other request. Tokens expire after jwt.expire_hours (default 72). A password change or turning 2FA on or off revokes every older token (401 TOKEN_REVOKED) and returns a replacement token; POST /api/account/logout-all revokes every token, the caller's included, and returns none.\n\nServer-sent event streams cannot send headers from a browser EventSource: call POST /api/projects/{id}/stream-ticket first and open the stream with ?ticket=<ticket>. A ticket is single use, valid for 60 seconds and bound to one user, project and stream. Each stream operation lists its events under x-sse-events (event name and the JSON schema of its data line).\n\nErrors: every 4xx and 5xx response is an Error object {\"error\": <message>, \"code\": <MACHINE_CODE>}. Codes are stable; messages are for people. A resource in another tenant's project answers 404, never 403. 429 answers carry RATE_LIMITED or RATE_LIMIT_EXCEEDED, and some carry Retry-After.\n\nRoles: system roles are admin and user (x-required-system-role). Project roles are viewer < member < owner (x-required-project-role names the minimum). x-rate-limiter names the limiter in front of the route; none means no limiter.\n\nLists: {\"<plural>\": [...], \"total\": <n>}, paged with limit (default 20, at most 100) and offset. Times are UTC, ISO 8601, ending in Z. Field names are snake_case."
+  description: "HTTP API of the Wafio control plane, used by the dashboard (wafio-cp-frontend) and by scripts. Every route registered in internal/adapter/http/fiber.go is listed here; operationId names the Go handler. Request and response schemas follow the handlers and their Go structs, and the contract tests (internal/apicontract) check handler responses against them.\n\nAuthentication: POST /api/login with email and password returns {\"token\": <JWT>}. When the account has two-factor authentication on, it returns {\"requires_2fa\": true, \"temp_token\": <pre-auth JWT>} instead; POST /api/login/2fa with that token and a TOTP or recovery code returns the session token. Send the session token as Authorization: Bearer <JWT> on every other request. Tokens expire after jwt.expire_hours (default 72). A password change or turning 2FA on or off revokes every older token (401 TOKEN_REVOKED) and returns a replacement token; POST /api/account/logout-all revokes every token, the caller's included, and returns none.\n\nServer-sent event streams cannot send headers from a browser EventSource: call POST /api/projects/{id}/stream-ticket first and open the stream with ?ticket=<ticket>. A ticket is single use, valid for 60 seconds and bound to one user, project and stream. Each stream operation lists its events under x-sse-events (event name and the JSON schema of its data line).\n\nErrors: every 4xx and 5xx response is an Error object {\"error\": <message>, \"code\": <MACHINE_CODE>}. Codes are stable; messages are for people. A resource in another tenant's project answers 404, never 403. A query parameter with a NUL byte or invalid UTF-8 answers 400 VALIDATION_FAILED on every route under /api. 429 answers carry RATE_LIMITED or RATE_LIMIT_EXCEEDED, and some carry Retry-After.\n\nRoles: system roles are admin and user (x-required-system-role). Project roles are viewer < member < owner (x-required-project-role names the minimum). x-rate-limiter names the limiter in front of the route; none means no limiter.\n\nLists: {\"<plural>\": [...], \"total\": <n>}, paged with limit (default 20, at most 100) and offset. Times are UTC, ISO 8601, ending in Z. Field names are snake_case."
 servers:
   - url: http://localhost:9087
     description: Local development
@@ -372,7 +372,7 @@ paths:
     post:
       summary: Receive a telemetry batch from a host agent (HTTP path)
       operationId: HostIngestHandler_Ingest
-      description: 'Stores a telemetry batch of a host agent: host info, firewall and tracing status, metrics, firewall events, connections, bandwidth, Runtime Security trace events (classified and matched against the detection rules), enforcement outcomes and rule hit counts. The host key identifies the host; the agent row is created or reused from X-Wafio-Agent-Name (default <host name>@ebpf), and the host is marked seen. gRPC is the primary path; this HTTP path is the fallback.'
+      description: 'Stores a telemetry batch of a host agent: host info, firewall and tracing status, metrics, firewall events, connections, bandwidth, Runtime Security trace events (classified and matched against the detection rules), enforcement outcomes and rule hit counts. The host key identifies the host; the agent row is created or reused from X-Wafio-Agent-Name (default <host name>@ebpf; an agent name belongs to one host of a project), and the host is marked seen. gRPC is the primary path; this HTTP path is the fallback.'
       tags:
         - Agent ingestion
       security:
@@ -430,13 +430,19 @@ paths:
                 status: partial
                 message: some data ingested with errors
         '400':
-          description: Invalid X-Wafio-Agent-Name (VALIDATION_FAILED) or the project reached its agent limit (AGENT_LIMIT_REACHED), or the body is not a valid payload (message "invalid payload", no code).
+          description: Invalid X-Wafio-Agent-Name (VALIDATION_FAILED) or the project reached its agent limit or the host has 4 host agents and the name is new (AGENT_LIMIT_REACHED), or the body is not a valid payload (message "invalid payload", no code).
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
         '401':
           description: 'Host key missing or wrong. Codes: AGENT_AUTH_REQUIRED, AGENT_AUTH_FAILED, AGENT_REVOKED.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: 'AGENT_NAME_TAKEN: the name is new on this host and another agent of the project has it (on another host that is not revoked, without a host, enrolled, or a WAF agent). An agent that reported under the name from this host before is not refused.'
           content:
             application/json:
               schema:
@@ -522,7 +528,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '409':
-          description: 'Codes: ENROLL_LIMIT (the host already has 4 enrolled credentials), ENROLL_USED (the identity enrolled in this window and the CSR has a different public key), AGENT_NAME_TAKEN (name used by another host, an unattached agent, a project-wide credential or the other agent kind).'
+          description: 'Codes: ENROLL_LIMIT (the host already has 4 enrolled credentials), ENROLL_USED (the identity enrolled in this window and the CSR has a different public key), AGENT_NAME_TAKEN (name used by another host that is not revoked, an agent without a host or linked to this one by its hostname only, or the other agent kind; the names of a revoked or deleted host are free. The agent of this server keeps its name and applications when it connects once with the host key and is enrolled after that).'
           content:
             application/json:
               schema:
@@ -1030,7 +1036,7 @@ paths:
     post:
       summary: Turn off two-factor authentication
       operationId: AuthHandler_Disable2FA
-      description: 'Turns two-factor authentication off after a valid TOTP code and deletes the backup codes. Turning it off raises token_version: every earlier token, including the one used for this request, is revoked; the response carries the replacement token in token. Counts toward the per-account limit of 5 failures in 15 minutes. Audit: user.2fa_disabled.'
+      description: 'Turns two-factor authentication off after a valid TOTP code, or after an unused backup code together with the current password, and deletes the backup codes. A password that is sent is always checked. Turning it off raises token_version: every earlier token, including the one used for this request, is revoked; the response carries the replacement token in token. Counts toward the per-account limit of 5 failures in 15 minutes. Audit: user.2fa_disabled.'
       tags:
         - Account
       requestBody:
@@ -1059,7 +1065,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '401':
-          description: 'Missing, malformed, expired or revoked bearer token. Codes: TOKEN_REVOKED (user deleted or token older than the user token_version), TWO_FACTOR_REQUIRED (a pre-auth token was sent). A missing, malformed or expired token answers without a code.'
+          description: 'Missing, malformed, expired or revoked bearer token. Codes: TOKEN_REVOKED (user deleted or token older than the user token_version), TWO_FACTOR_REQUIRED (a pre-auth token was sent), INVALID_PASSWORD (wrong password, or none with a backup code; the token stays valid). A missing, malformed or expired token answers without a code.'
           content:
             application/json:
               schema:
@@ -1535,6 +1541,8 @@ paths:
                     name: Production
                     code: PRJ-3f6c1d8e2a4b4c7d9e0f1a2b3c4d5e6f
                     description: Public sites
+                    incident_auto_close: false
+                    behaviour_alerts: true
                     created_at: '2026-10-19T08:30:00Z'
                     effective_role: owner
                     permissions:
@@ -1607,6 +1615,8 @@ paths:
                 name: Production
                 code: PRJ-3f6c1d8e2a4b4c7d9e0f1a2b3c4d5e6f
                 description: Public sites
+                incident_auto_close: false
+                behaviour_alerts: true
                 created_at: '2026-10-19T08:30:00Z'
         '400':
           description: 'Invalid body. Codes: VALIDATION_FAILED (name missing), none for an unparsable body (message "invalid body").'
@@ -1675,6 +1685,8 @@ paths:
                 name: Production
                 code: PRJ-3f6c1d8e2a4b4c7d9e0f1a2b3c4d5e6f
                 description: Public sites
+                incident_auto_close: false
+                behaviour_alerts: true
                 created_at: '2026-10-19T08:30:00Z'
                 effective_role: viewer
                 permissions:
@@ -1714,7 +1726,7 @@ paths:
     put:
       summary: Rename or re-describe a project
       operationId: ProjectsHandler_Update
-      description: Replaces the project name and description (both are written; an omitted description becomes empty). Writes the audit entry project.updated.
+      description: Replaces the project name and description (both are written; an omitted description becomes empty). incident_auto_close and behaviour_alerts are written only when sent. Writes the audit entry project.updated; a change of either of the two is in its metadata with the old and new value.
       tags:
         - Projects
       parameters:
@@ -1724,7 +1736,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/ProjectWriteRequest'
+              $ref: '#/components/schemas/ProjectUpdateRequest'
             example:
               name: Production EU
               description: ''
@@ -1915,6 +1927,7 @@ paths:
                 webhook_url_set: false
                 challenge_secret_key_set: false
                 aes_keys_set: false
+                own_pages: []
         '401':
           description: 'Missing, invalid or revoked bearer token. Codes: UNAUTHORIZED, TOKEN_REVOKED.'
           content:
@@ -1967,7 +1980,7 @@ paths:
                   $ref: '#/components/schemas/WafRulesJson'
                 sensitivity:
                   type: integer
-                  description: 'Sensitivity level: 1 safe, 2 balanced, 3 aggressive. 0 or absent is stored as 2.'
+                  description: 'Ignored: no engine reads it, and 2 is stored whatever is sent.'
                   minimum: 0
                   maximum: 3
               required:
@@ -2298,6 +2311,15 @@ paths:
               example:
                 error: Request failed
                 code: VALIDATION_FAILED
+        '409':
+          description: 'The certificate authority of the control plane has expired. Code: CA_EXPIRED.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: Request failed
+                code: CA_EXPIRED
         '429':
           description: 'Rate limit exceeded. Codes: RATE_LIMITED, RATE_LIMIT_EXCEEDED. May carry Retry-After.'
           content:
@@ -2572,6 +2594,11 @@ paths:
             engines_log_only: []
             strength: block
             country_code: ID
+            bot_score: 0
+            bot_signs: ''
+            good_bot: ''
+            request_id: ''
+            signed_in: false
         - event: stored
           description: Decisions of the application named by app_id were written to the database (app_id form only). At most one per 2 seconds; signals in between are folded into the next event.
           schema:
@@ -2758,6 +2785,12 @@ paths:
                     user_agent: curl/8.5.0
                     body_injection_fields: ''
                     header_injection_fields: ''
+        '400':
+          description: 'A filter with a NUL byte or invalid UTF-8. Code: VALIDATION_FAILED.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '401':
           description: 'Missing, invalid or revoked bearer token. Codes: UNAUTHORIZED, TOKEN_REVOKED.'
           content:
@@ -3727,7 +3760,7 @@ paths:
     delete:
       summary: Delete a host agent
       operationId: HostPolicyHandler_DeleteAgent
-      description: 'Soft-deletes an agent of this project: it disappears from every read and list, its name can be used again, and decisions it sends afterwards are dropped at ingest. Its telemetry is not removed in the request but ages out with retention. Project members with role member or owner (and system admins) may delete any agent of the project, not only their own. An agent that is online is refused with 409 AGENT_ONLINE and a hint (stop the agent service, or repeat with ?force=1). Closes the agent''s stream and writes the audit entry agent.deleted. A second delete answers 404.'
+      description: 'Soft-deletes an agent of this project: it disappears from every read and list, its name can be used again, and decisions it sends afterwards are dropped at ingest. Its telemetry is not removed in the request but ages out with retention. Project members with role member or owner (and system admins) may delete any agent of the project, not only their own. An agent that is online is refused with 409 AGENT_ONLINE and a hint (stop the agent service, or repeat with ?force=1). Writes the audit entry agent.deleted. The stream of a running agent stays open until the agent reconnects. A second delete answers 404.'
       tags:
         - Hosts
       parameters:
@@ -6346,6 +6379,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/FirewallAnalytics'
               example:
+                generated_at: '2026-10-19T08:30:00Z'
                 range: 24h
                 since: '2026-10-18T08:30:00Z'
                 drops_current:
@@ -6944,7 +6978,7 @@ paths:
     get:
       operationId: IncidentsHandler_List
       summary: List runtime security incidents
-      description: Lists incidents of the project, open first, then by severity and recency. Incidents group critical and high trace events by host agent, MITRE technique and process.
+      description: Lists incidents of the project, open first, then by severity and recency. Incidents group critical and high trace events by host agent, MITRE technique, process name and program path.
       tags:
         - Runtime security
       x-rate-limiter: rateReadByUser
@@ -7223,6 +7257,245 @@ paths:
                 $ref: '#/components/schemas/Error'
         '500':
           description: 'Internal error. Code: INTERNAL_ERROR (some handlers answer without a code).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: 'Missing, invalid or revoked token. Codes: UNAUTHORIZED, TOKEN_REVOKED.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: 'Rate limit exceeded. Codes: RATE_LIMITED, RATE_LIMIT_EXCEEDED.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: 'The caller holds the project role viewer; the route needs member. Code: FORBIDDEN.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/projects/{id}/host/behaviour:
+    get:
+      operationId: BehaviourHandler_List
+      summary: List what the services of the hosts do
+      description: 'What each service of each host starts, writes and connects to, as recorded from its events. The entries of the first seven days of a service are what it normally does (learned, or please_check when it is the kind of thing that should be looked at); what comes later and is not in the list is new. An accept covers exactly one service, question and target. Entries that need a look come first, accepted ones last.'
+      tags:
+        - Runtime security
+      x-rate-limiter: rateReadByUser
+      x-required-project-role: viewer
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - name: host_id
+          in: query
+          required: false
+          description: Only this host. Must belong to the project.
+          schema:
+            type: string
+            format: uuid
+        - name: state
+          in: query
+          required: false
+          description: Only entries in this state.
+          schema:
+            type: string
+            enum:
+              - learned
+              - please_check
+              - new
+              - accepted
+        - name: incident_id
+          in: query
+          required: false
+          description: Only the entries this incident reports.
+          schema:
+            type: string
+            format: uuid
+        - name: limit
+          in: query
+          required: false
+          description: Page size. Default 100; a value below 1 or above 500 falls back to 100.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 100
+        - name: offset
+          in: query
+          required: false
+          description: Rows to skip; negative values count as 0.
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BehaviourPage'
+              example:
+                alerts: false
+                please_check: 1
+                would_report: 1
+                unlisted: []
+                data:
+                  - id: 8d0a3f52-7c1b-4f6e-9a25-1b7d9c4e2f60
+                    host_id: 4f0b9c6a-21d7-4e3b-8c95-7a2e1d5f0b34
+                    service: php8.3-fpm.service
+                    question: start
+                    target: curl
+                    state: please_check
+                    first_seen_at: '2026-10-19T07:00:00Z'
+                    last_seen_at: '2026-10-19T08:10:00Z'
+                    reported_at: '2026-10-19T07:00:00Z'
+                total: 1
+                project_accepts: []
+        '400':
+          description: 'A filter has a wrong value. Code: INVALID_FILTER.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: The host_id is not a host of this project (error "host not found", no code).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: 'Internal error. Code: INTERNAL_ERROR.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: 'Missing, invalid or revoked token. Codes: UNAUTHORIZED, TOKEN_REVOKED.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: 'Rate limit exceeded. Codes: RATE_LIMITED, RATE_LIMIT_EXCEEDED.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/projects/{id}/host/behaviour/accept:
+    post:
+      operationId: BehaviourHandler_Accept
+      summary: Accept what a service does as normal
+      description: 'Accepts exactly the named entries: the same service doing the same thing reports nothing any more, on the host of the entry or, with all_hosts, on every host of the project. An incident whose entries are then all accepted is resolved. Accepting twice changes nothing. Each new accept writes an audit entry (behaviour.accepted), each resolved incident one too (incident.resolved).'
+      tags:
+        - Runtime security
+      x-rate-limiter: rateWriteByUser
+      x-required-project-role: member
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BehaviourAcceptRequest'
+            example:
+              entry_ids:
+                - 8d0a3f52-7c1b-4f6e-9a25-1b7d9c4e2f60
+              all_hosts: false
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BehaviourAcceptResult'
+              example:
+                accepts:
+                  - id: 2c7e9a14-5d3b-4a80-b6f1-9e0c3d8a7b52
+                    host_id: 4f0b9c6a-21d7-4e3b-8c95-7a2e1d5f0b34
+                    service: php8.3-fpm.service
+                    question: start
+                    target: curl
+                    accepted_by: 7b1d4e90-3a6c-4f28-9b57-c2e8a0d1f463
+                    accepted_at: '2026-10-19T09:00:00Z'
+                resolved_incidents:
+                  - 5c1e8d44-2b7a-4f09-8d33-6a0e1b2c3d4e
+        '400':
+          description: 'The body is not a JSON object with 1 to 200 entry ids. Code: BAD_REQUEST.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: 'An id is not an entry of this project; nothing is accepted. Code: NOT_FOUND.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: 'Internal error. Code: INTERNAL_ERROR.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: 'Missing, invalid or revoked token. Codes: UNAUTHORIZED, TOKEN_REVOKED.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: 'Rate limit exceeded. Codes: RATE_LIMITED, RATE_LIMIT_EXCEEDED.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: 'The caller holds the project role viewer; the route needs member. Code: FORBIDDEN.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/projects/{id}/host/behaviour/accepts/{aid}:
+    delete:
+      operationId: BehaviourHandler_TakeBack
+      summary: Take an accept back
+      description: 'Removes the accept. The entry has the state it was recorded with again, so what was new reports again. Writes an audit entry (behaviour.accept_removed).'
+      tags:
+        - Runtime security
+      x-rate-limiter: rateWriteByUser
+      x-required-project-role: member
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - name: aid
+          in: path
+          required: true
+          description: Accept ID.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Ok'
+              example:
+                ok: true
+        '404':
+          description: 'The project has no such accept. Code: NOT_FOUND.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: 'Internal error. Code: INTERNAL_ERROR.'
           content:
             application/json:
               schema:
@@ -8341,6 +8614,7 @@ paths:
         - $ref: '#/components/parameters/ProjectId'
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Offset'
+        - $ref: '#/components/parameters/BotNotices'
       responses:
         '200':
           description: Page of applications.
@@ -8457,6 +8731,9 @@ paths:
                   listen_host: null
                   listen_port: null
                   upstream_url: null
+                  proxy_config:
+                    fingerprint_headers_any_peer: false
+                    verify_crawler_addresses: true
                   fcgi_doc_root: ''
                   fcgi_index: ''
                   fcgi_keep_conn: false
@@ -8517,6 +8794,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/ProjectId'
         - $ref: '#/components/parameters/AppIdPath'
+        - $ref: '#/components/parameters/BotNotices'
       responses:
         '200':
           description: The application.
@@ -8575,6 +8853,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/ProjectId'
         - $ref: '#/components/parameters/AppIdPath'
+        - $ref: '#/components/parameters/BotNotices'
       requestBody:
         required: true
         content:
@@ -8598,6 +8877,8 @@ paths:
                 properties:
                   app:
                     $ref: '#/components/schemas/App'
+                  bundle_warning:
+                    $ref: '#/components/schemas/BundleWarning'
                 required:
                   - app
                 additionalProperties: false
@@ -8681,6 +8962,8 @@ paths:
                   deleted:
                     type: boolean
                     description: Always true.
+                  bundle_warning:
+                    $ref: '#/components/schemas/BundleWarning'
                 required:
                   - deleted
                 additionalProperties: false
@@ -8877,6 +9160,7 @@ paths:
                     created_at: '2026-10-02T09:00:00Z'
                     updated_at: '2026-10-02T09:00:00Z'
                     regex_error: ''
+                    spelling_error: ''
                     hit_count: 12
                     last_hit_at: '2026-10-02T10:30:00Z'
                 total: 1
@@ -8959,6 +9243,7 @@ paths:
                 created_at: '2026-10-02T09:00:00Z'
                 updated_at: '2026-10-02T09:00:00Z'
                 regex_error: ''
+                spelling_error: ''
         '400':
           description: 'Invalid body or rule. Codes: BAD_REQUEST, VALIDATION_FAILED, INVALID_RULE, RULE_LIMIT_REACHED (more than 200 rules in the application), SCRIPT_BUILTIN_FORBIDDEN (the script uses builtins outside the allow list; the body adds ok=false and forbidden), SCRIPT_RULES_UNSUPPORTED (an enabled script rule would be created or enabled while the agent that serves the application reports script_rules false).'
           content:
@@ -8981,6 +9266,21 @@ paths:
                 $ref: '#/components/schemas/Error'
         '404':
           description: 'The project, or the application, does not exist or belongs to another tenant (answer {"error": "not found"} without code for a foreign application). Code APP_NOT_FOUND.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: 'With this rule the configuration of a WAF agent would be larger than the agent can receive. Code: BUNDLE_TOO_LARGE.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: The WAF agent "waf-01" can receive a configuration of at most 4,193,280 bytes; with this change it would be 4,210,000 bytes. Use fewer or shorter rules and lists, or serve some applications from another agent.
+                code: BUNDLE_TOO_LARGE
+        '503':
+          description: 'Other changes to this project were still being saved; nothing is stored. Send the request again. Every change that can make the configuration of a WAF agent larger can answer this. Code: BUNDLE_BUSY.'
           content:
             application/json:
               schema:
@@ -9051,6 +9351,7 @@ paths:
                 created_at: '2026-10-02T09:00:00Z'
                 updated_at: '2026-10-02T09:00:00Z'
                 regex_error: ''
+                spelling_error: ''
         '400':
           description: 'Invalid body or rule. Codes: BAD_REQUEST, VALIDATION_FAILED, INVALID_RULE, RULE_LIMIT_REACHED (more than 200 rules in the application), SCRIPT_BUILTIN_FORBIDDEN (the script uses builtins outside the allow list; the body adds ok=false and forbidden), SCRIPT_RULES_UNSUPPORTED (an enabled script rule would be created or enabled while the agent that serves the application reports script_rules false).'
           content:
@@ -9236,7 +9537,7 @@ paths:
     post:
       operationId: WafCustomRulesHandler_ValidateGUI
       summary: Dry-run rule conditions against a sample request
-      description: 'Evaluates GUI conditions (mode gui or omitted) or a tuning scope (mode tuning) against sample_request without saving anything. Returns whether the rule would fire, the action it would take (empty for tuning or when it does not match) and a readable trace. sample_request keys: method, path, query, ip, country, user_agent, body, headers (map), cookies (map), content_type. The body is at most 1 MiB and the other strings, header and cookie names included, at most 64 KiB together. As on an agent, a body condition reads the first 4 KiB, json conditions read a JSON body up to 1 MiB, form and multipart conditions read the first 64 KiB, and the budgets of one request apply (coverage and the trace say when a condition could not be evaluated). A dry run that would take more than about a second of processor time, counted as regex instructions or wildcard pattern bytes times the bytes read, the rule and its trace together, answers 400; a smaller sample tries the same rule.'
+      description: 'Evaluates GUI conditions (mode gui or omitted) or a tuning scope (mode tuning) against sample_request without saving anything. Returns whether the rule would fire, the action it would take (empty for tuning or when it does not match) and a readable trace. sample_request keys: method, path, query, ip, country, user_agent, body, headers (map), cookies (map), content_type. The body is at most 1 MiB and the other strings, header and cookie names included, at most 64 KiB together. As on an agent, a body condition reads the first 4 KiB, json conditions read a JSON body up to 1 MiB, form and multipart conditions read the first 64 KiB, and the budgets of one request apply (coverage and the trace say when a condition could not be evaluated). The budgets are those of the agent of the app: one that said Hello without rule_long_text matches every regex within 512 Ki instructions times bytes. A current agent reads longer text with a lazy DFA of the pattern, which gives up on a pattern with very many states and pays from the budget for the states it builds. The dry run cannot see either exactly, and answers uncertain when the agent may not read a condition it evaluated. A dry run that would take more than about a second of processor time, counted as regex instructions or wildcard pattern bytes times the bytes read, the rule and its trace together, answers 400; a smaller sample tries the same rule.'
       tags:
         - Applications
         - WAF agents
@@ -9326,6 +9627,9 @@ paths:
                         - regex_budget
                         - rule_body_unread
                         - rule_value_limit
+                  uncertain:
+                    type: boolean
+                    description: 'true when the agent may leave a regex condition unevaluated that the dry run evaluated, so the answer may differ on the agent. The first trace line says so. Left out otherwise.'
                   trace:
                     type: array
                     description: Per-condition results and a summary line.
@@ -10373,11 +10677,420 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /api/projects/{id}/apps/{appId}/bots:
+    get:
+      operationId: WAFBotsHandler_Get
+      summary: Bad bot protection of an application
+      description: 'What the Bad bots card shows: the switch (proxy_config.bot_block), the challenge and the login protection in force, the addresses let in, and for the last 7 days the numbers and the programs. A number opens the decision list with bot set to its name, sign to one of its signs, signed_in to either half and from_ts to from.'
+      tags:
+        - Applications
+        - WAF analytics
+      x-required-project-role: viewer
+      x-rate-limiter: rateReadByUser
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - $ref: '#/components/parameters/AppIdPath'
+      responses:
+        '200':
+          description: The card.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BotProtectionCard'
+              example:
+                bot_block: true
+                challenge:
+                  enabled: true
+                  trigger: on_bot_detect
+                agent_bot_score: true
+                login_protection_paths:
+                  - /login
+                bot_exempt:
+                  - network: 203.0.113.7
+                    until: '2026-12-27T08:00:00Z'
+                new: 1
+                search_engines_missing:
+                  - apple
+                  - duckduckgo
+                from: '2026-12-19T08:00:00Z'
+                numbers:
+                  blocked:
+                    total: 12
+                    signed_in: 0
+                    signs:
+                      - sign: tls.tool
+                        total: 12
+                        signed_in: 0
+                  would_be_blocked:
+                    total: 0
+                    signed_in: 0
+                    signs: []
+                  checked:
+                    total: 3
+                    signed_in: 1
+                    signs:
+                      - sign: hdr.no_metadata
+                        total: 3
+                        signed_in: 1
+                  refused_by_check:
+                    total: 0
+                    signed_in: 0
+                    signs: []
+                  not_shown:
+                    total: 1
+                    signed_in: 0
+                    signs:
+                      - sign: check.not_shown
+                        total: 1
+                        signed_in: 0
+                programs:
+                  - user_agent: python-requests/2.32.3
+                    address: 203.0.113.9
+                    tool: python-requests
+                    method: GET
+                    path: /products
+                    signs: id.attack_tool:100,tls.tool:50:python-requests:t13d1812h1_85036bcba153_b26ce05bbdd6
+                    good_bot: ''
+                    search_engine: ''
+                    refused: true
+                    would_be_refused: false
+                    new: true
+                    last_seen: '2026-12-26T07:58:11Z'
+        '401':
+          description: 'Missing, invalid or revoked token. Codes: UNAUTHORIZED, TOKEN_REVOKED.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: 'The project or the application does not exist or belongs to another tenant.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: 'Rate limit exceeded. Codes: RATE_LIMITED, RATE_LIMIT_EXCEEDED. May carry Retry-After.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: 'Failed to load (message without code).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+    put:
+      operationId: WAFBotsHandler_Put
+      summary: Switch bad bot blocking
+      description: 'Writes proxy_config.bot_block: true refuses bots, false lets the score choose who gets the check without refusing, null removes the key, so that the score only records. A write of the application cannot remove the key. With block true and add_search_engines, the search engines of search_engines_missing are added to bot_protection.good_bots, as a new project holds them, in the policy the application uses: its own rules_json when it has one, else that of the project, which every application without rules of its own shares. That save makes a revision, a history entry and an audit entry as any save of the policy, and raises the config revision of this application too, so that a save from a Config tab opened before gets 409 CONFIG_CONFLICT. Pushes a new bundle and writes an audit entry (waf.bot.block_updated) that names what was added.'
+      tags:
+        - Applications
+        - WAF agents
+      x-required-project-role: member
+      x-rate-limiter: rateWriteByUser
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - $ref: '#/components/parameters/AppIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                block:
+                  type:
+                    - boolean
+                    - 'null'
+                  description: The new value of proxy_config.bot_block; null removes the key.
+                add_search_engines:
+                  type: boolean
+                  default: false
+                  description: With block true, also name the missing search engines as good bots. Left out is the same as false; ignored when block is false or null.
+              required:
+                - block
+              additionalProperties: false
+            example:
+              block: true
+              add_search_engines: true
+      responses:
+        '200':
+          description: The value stored.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  bot_block:
+                    type:
+                      - boolean
+                      - 'null'
+                  bundle_warning:
+                    $ref: '#/components/schemas/BundleWarning'
+                required:
+                  - bot_block
+                additionalProperties: false
+              example:
+                bot_block: true
+        '400':
+          description: 'block is missing or not true, false or null, or add_search_engines is not a boolean. Code: BOT_BLOCK_INVALID.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: 'Missing, invalid or revoked token. Codes: UNAUTHORIZED, TOKEN_REVOKED.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: 'The caller is below member in the project.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: 'The project or the application does not exist or belongs to another tenant.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: 'bot_protection.good_bots has no room for the search engines (100 entries at most); nothing was changed. Code: BOT_GOOD_BOTS_FULL.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: 'Rate limit exceeded. Codes: RATE_LIMITED, RATE_LIMIT_EXCEEDED. May carry Retry-After.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: 'Failed to save (message without code).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/projects/{id}/apps/{appId}/bots/seen:
+    post:
+      operationId: WAFBotsHandler_Seen
+      summary: Mark the refused programs as looked at
+      description: 'The refused programs of the last 7 days raise no BOT_PROGRAMS_REFUSED or BOT_SEARCH_ENGINE_REFUSED warning again. Call it when a member opens the card.'
+      tags:
+        - Applications
+        - WAF analytics
+      x-required-project-role: member
+      x-rate-limiter: rateWriteByUser
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - $ref: '#/components/parameters/AppIdPath'
+      responses:
+        '204':
+          description: Marked.
+        '401':
+          description: 'Missing, invalid or revoked token. Codes: UNAUTHORIZED, TOKEN_REVOKED.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: 'The caller is below member in the project.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: 'The project or the application does not exist or belongs to another tenant.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: 'Rate limit exceeded. Codes: RATE_LIMITED, RATE_LIMIT_EXCEEDED. May carry Retry-After.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: 'Failed to save (message without code).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/projects/{id}/apps/{appId}/bots/exempt:
+    delete:
+      operationId: WAFBotsHandler_EndExempt
+      summary: End an exemption
+      description: 'Takes one entry out of proxy_config.bot_exempt and leaves the others, pushes a new bundle and writes an audit entry (waf.bot.exempt_ended).'
+      tags:
+        - Applications
+        - WAF analytics
+      x-required-project-role: member
+      x-rate-limiter: rateWriteByUser
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - $ref: '#/components/parameters/AppIdPath'
+        - name: network
+          in: query
+          required: true
+          description: network of the entry, as it is stored.
+          schema:
+            type: string
+      responses:
+        '204':
+          description: Ended.
+        '401':
+          description: 'Missing, invalid or revoked token. Codes: UNAUTHORIZED, TOKEN_REVOKED.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: 'The caller is below member in the project.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: 'No entry names this network (code BOT_EXEMPT_NOT_FOUND), or the project or the application does not exist or belongs to another tenant.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: 'Rate limit exceeded. Codes: RATE_LIMITED, RATE_LIMIT_EXCEEDED. May carry Retry-After.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: 'Failed to save (message without code).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/projects/{id}/waf/good-bots:
+    get:
+      operationId: WAFBotsHandler_GoodBots
+      summary: Good bots of a project
+      description: 'The ready list with the age of its addresses, and when each good bot entry was last seen of a project in the last 30 days.'
+      tags:
+        - WAF analytics
+      x-required-project-role: viewer
+      x-rate-limiter: rateReadByUser
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+      responses:
+        '200':
+          description: The ready list, the same for every project, and the last-seen times.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GoodBotsInfo'
+              example:
+                catalog:
+                  - id: bing
+                    name: Bing
+                    page: https://blogs.bing.com/webmaster/2012/08/31/how-to-verify-that-bingbot-is-bingbot
+                    list_fetched_at: '2026-12-26T06:00:00Z'
+                last_seen:
+                  Bing: '2026-12-26T07:58:11Z'
+        '401':
+          description: 'Missing, invalid or revoked token. Codes: UNAUTHORIZED, TOKEN_REVOKED.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: 'The caller has no role in the project.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: 'The project does not exist or belongs to another tenant.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: 'Rate limit exceeded. Codes: RATE_LIMITED, RATE_LIMIT_EXCEEDED. May carry Retry-After.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: 'Failed to load (message without code).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/projects/{id}/apps/{appId}/waf/good-bots:
+    get:
+      operationId: WAFBotsHandler_GoodBotsOfApp
+      summary: Good bots of an application
+      description: 'The ready list with the age of its addresses, and when each good bot entry was last seen of an application in the last 30 days.'
+      tags:
+        - WAF analytics
+      x-required-project-role: viewer
+      x-rate-limiter: rateReadByUser
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - $ref: '#/components/parameters/AppIdPath'
+      responses:
+        '200':
+          description: The ready list, the same for every project, and the last-seen times.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GoodBotsInfo'
+              example:
+                catalog:
+                  - id: bing
+                    name: Bing
+                    page: https://blogs.bing.com/webmaster/2012/08/31/how-to-verify-that-bingbot-is-bingbot
+                    list_fetched_at: '2026-12-26T06:00:00Z'
+                last_seen:
+                  Bing: '2026-12-26T07:58:11Z'
+        '401':
+          description: 'Missing, invalid or revoked token. Codes: UNAUTHORIZED, TOKEN_REVOKED.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: 'The caller has no role in the project.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: 'The project or the application does not exist or belongs to another tenant.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: 'Rate limit exceeded. Codes: RATE_LIMITED, RATE_LIMIT_EXCEEDED. May carry Retry-After.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: 'Failed to load (message without code).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /api/projects/{id}/apps/{appId}/waf-agent:
     get:
       operationId: WAFAgentHandler_GetAppAgent
       summary: Get the WAF agent assigned to an application
-      description: Returns the WAF agent that serves the application, the enforcement mode, script_rules (whether it can run script rules), rule_each_value (whether it applies each_value in custom rules) and body_spool (whether it takes proxy_config.body_spool), each true, false, or null when unknown. Answers 404 WAF_AGENT_NOT_ASSIGNED when no agent is assigned.
+      description: Returns the WAF agent that serves the application, the enforcement mode, script_rules (whether it can run script rules), rule_each_value (whether it applies each_value in custom rules), body_spool (whether it takes proxy_config.body_spool), fingerprint_headers (whether it takes proxy_config.fingerprint_headers_any_peer) crawler_addresses (whether it takes proxy_config.verify_crawler_addresses) and bot_score (whether it gives each request a bot score), each true, false, or null when unknown. Answers 404 WAF_AGENT_NOT_ASSIGNED when no agent is assigned.
       tags:
         - Applications
         - WAF agents
@@ -10399,6 +11112,9 @@ paths:
                 script_rules: true
                 rule_each_value: true
                 body_spool: true
+                fingerprint_headers: true
+                crawler_addresses: true
+                bot_score: true
         '401':
           description: 'Missing, invalid or revoked token. Codes: UNAUTHORIZED, TOKEN_REVOKED.'
           content:
@@ -10474,6 +11190,8 @@ paths:
                     enum:
                       - block
                       - monitor
+                  bundle_warning:
+                    $ref: '#/components/schemas/BundleWarning'
                 required:
                   - agent_id
                   - app_id
@@ -10665,6 +11383,38 @@ paths:
           schema:
             type: string
             maxLength: 64
+        - name: request_id
+          in: query
+          required: false
+          description: The request ID on a block page or check page, 10 letters and digits. Without from_ts the window starts 30 days before to_ts.
+          schema:
+            type: string
+            pattern: ^[A-Za-z0-9]{10}$
+        - name: bot
+          in: query
+          required: false
+          description: 'The requests of a number of the Bad bots card. blocked: with proxy_config.bot_block true, those the score or the check refused; else those with 100 points or more. would_be_blocked: 100 points or more, neither blocked nor answered with the check. checked: answered with the check at 50 points or more. refused_by_check: the check refused, or would have. not_shown: the request could not show the check.'
+          schema:
+            type: string
+            enum:
+              - blocked
+              - would_be_blocked
+              - checked
+              - refused_by_check
+              - not_shown
+        - name: sign
+          in: query
+          required: false
+          description: Requests whose bot_signs hold this sign, for example tls.tool. With bot blocked, would_be_blocked or checked, only those where it had points.
+          schema:
+            type: string
+            pattern: ^[a-z0-9_.]{1,64}$
+        - name: signed_in
+          in: query
+          required: false
+          description: true or false, by the session cookie of the request.
+          schema:
+            type: boolean
       responses:
         '200':
           description: Page of decisions.
@@ -10702,6 +11452,11 @@ paths:
                     engines_log_only: []
                     strength: block
                     status: 403
+                    bot_score: 0
+                    bot_signs: ''
+                    good_bot: ''
+                    request_id: ''
+                    signed_in: false
                 total: 1
                 total_capped: false
                 next_cursor: null
@@ -10710,7 +11465,7 @@ paths:
                 from_ts: '2026-10-01T11:00:02Z'
                 to_ts: '2026-10-02T11:00:02Z'
         '400':
-          description: 'Invalid filter. Codes: WAF_DECISIONS_BAD_SOURCE, WAF_DECISIONS_BAD_QUERY, WAF_DECISIONS_BAD_METHOD, WAF_DECISIONS_BAD_CATEGORY, WAF_DECISIONS_BAD_IP, WAF_DECISIONS_BAD_RANGE (bad from_ts or to_ts, empty or wider than 30 days), WAF_DECISIONS_BAD_OFFSET, WAF_DECISIONS_BAD_CURSOR.'
+          description: 'Invalid filter. Codes: WAF_DECISIONS_BAD_SOURCE, WAF_DECISIONS_BAD_QUERY, WAF_DECISIONS_BAD_METHOD, WAF_DECISIONS_BAD_CATEGORY, WAF_DECISIONS_BAD_IP, WAF_DECISIONS_BAD_RANGE (bad from_ts or to_ts, empty or wider than 30 days), WAF_DECISIONS_BAD_OFFSET, WAF_DECISIONS_BAD_CURSOR, WAF_DECISIONS_BAD_REQUEST_ID, WAF_DECISIONS_BAD_BOT (bot, sign or signed_in).'
           content:
             application/json:
               schema:
@@ -11710,6 +12465,12 @@ paths:
                 ws_messages_blocked: 0
                 ws_messages_logged: 0
                 ws_handshake_rejected: 0
+        '400':
+          description: agent_id is not a UUID (no code).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '401':
           description: 'Missing, invalid or revoked bearer token. Codes: UNAUTHORIZED, TOKEN_REVOKED.'
           content:
@@ -11767,6 +12528,13 @@ paths:
             minimum: 1
             maximum: 500
             default: 100
+        - name: request_id
+          in: query
+          required: false
+          description: 'The request ID on a block page or check page, 10 letters and digits: the decisions of the project that carry it, from everything kept. action and limit do not apply. 400 WAF_DECISIONS_BAD_REQUEST_ID.'
+          schema:
+            type: string
+            pattern: ^[A-Za-z0-9]{10}$
       responses:
         '200':
           description: The decisions.
@@ -11814,6 +12582,11 @@ paths:
                     engines_log_only: []
                     strength: block
                     status: 403
+                    bot_score: 0
+                    bot_signs: ''
+                    good_bot: ''
+                    request_id: ''
+                    signed_in: false
         '400':
           description: Unknown action filter ('invalid action filter'). The body has no code.
           content:
@@ -11891,6 +12664,12 @@ paths:
                     errors: 0
                     logs: 8
                     challenges: 0
+        '400':
+          description: agent_id is not a UUID (no code).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '401':
           description: 'Missing, invalid or revoked bearer token. Codes: UNAUTHORIZED, TOKEN_REVOKED.'
           content:
@@ -12742,7 +13521,7 @@ paths:
     delete:
       summary: Delete a host and its agents
       operationId: HostsHandler_Delete
-      description: Deletes the host and every agent attached to it, plus unattached agents whose hostname equals the host name. The mTLS credentials enrolled for the host are revoked first (deleted, each audited as credential.revoked with via host_delete) and their streams closed, together with the agent streams of the host; project-wide credentials are not touched. Writes the audit entry host.deleted. Owner only.
+      description: Deletes the host and every agent bound to it (by a host key or an enrolled certificate). An agent that only its hostname links to the host loses the link and stays in the project with its applications. The mTLS credentials enrolled for the host are revoked first (deleted, each audited as credential.revoked with via host_delete) and their streams closed, together with the streams of those agents; project-wide credentials are not touched. Writes the audit entry host.deleted. Owner only.
       tags:
         - Hosts
       parameters:
@@ -12772,6 +13551,12 @@ paths:
                 $ref: '#/components/schemas/Error'
         '404':
           description: Project not found, the caller is not a member, or the host is not a host of this project.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: 'An agent that only its hostname links to the host has the name of another agent of the project, so it cannot stay without the host. The error names it. Delete one of the two agents first. Code: HOST_AGENT_NAME_SHARED.'
           content:
             application/json:
               schema:
@@ -12863,7 +13648,7 @@ paths:
     post:
       summary: Revoke a host
       operationId: HostsHandler_Revoke
-      description: Marks the host revoked and keeps the row for audit. Its host key stops verifying, its agents' open gRPC streams are closed at once and their reconnects are refused at Hello. Every mTLS credential enrolled for the host is deleted in the same transaction (one audit entry credential.revoked each, via host_revoke) and its streams closed; project-wide credentials are not touched. Writes the audit entry host.revoked.
+      description: Marks the host revoked and keeps the row for audit. Its host key stops verifying, the open gRPC streams of the agents bound to it (by a host key or an enrolled certificate) are closed at once and their reconnects are refused at Hello. An agent that only its hostname links to the host loses the link and goes on. Every mTLS credential enrolled for the host is deleted in the same transaction (one audit entry credential.revoked each, via host_revoke) and its streams closed; project-wide credentials are not touched. Writes the audit entry host.revoked.
       tags:
         - Hosts
       parameters:
@@ -13091,6 +13876,12 @@ paths:
                 offset: 0
                 page: 1
                 per_page: 20
+        '400':
+          description: 'A filter with a NUL byte or invalid UTF-8. Code: VALIDATION_FAILED.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '401':
           description: 'Missing, invalid or revoked token. Codes: UNAUTHORIZED, TOKEN_REVOKED.'
           content:
@@ -16036,6 +16827,98 @@ paths:
                 $ref: '#/components/schemas/Error'
       x-required-project-role: member
       x-rate-limiter: rateWriteByUser
+  /api/projects/{id}/agents/{agentId}/connection-limit:
+    put:
+      operationId: AgentManagerHandler_PutConnectionLimit
+      summary: Set the connection limit of a WAF agent
+      description: The most connections the agent holds at once, over all its listeners. null returns to automatic, which the agent takes from the memory of its server. The agent gets its new bundle at once; nothing that is open is closed. Audited as waf.connection_limit_updated with from and to.
+      tags:
+        - WAF agents
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - $ref: '#/components/parameters/WafAgentId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                max_connections:
+                  type:
+                    - integer
+                    - 'null'
+                  description: A whole number, or null for automatic. The key must be present.
+                  minimum: 1000
+                  maximum: 262144
+              required:
+                - max_connections
+            example:
+              max_connections: 12000
+      responses:
+        '200':
+          description: Stored.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConnectionLimitSaved'
+              example:
+                ok: true
+                max_connections: 12000
+                exceeds_memory: true
+                automatic: 8000
+        '400':
+          description: 'The number is missing, not a whole number or out of range. Code: INVALID_CONNECTION_LIMIT.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConnectionLimitInvalid'
+              example:
+                error: max_connections must be a whole number from 1000 to 262144, or null for automatic
+                code: INVALID_CONNECTION_LIMIT
+                min: 1000
+                max: 262144
+        '401':
+          description: 'Missing, invalid or revoked bearer token. Codes: UNAUTHORIZED, TOKEN_REVOKED.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: The caller's project role is below the minimum for this route (viewer on a write). The body has no code.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: 'The project does not exist or the caller is not a member of it, or the project has no WAF agent with this id. Code for the agent: AGENT_NOT_FOUND.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: 'The agent is too old for a connection limit (AGENT_TOO_OLD), or with the number its configuration would be larger than it can receive (BUNDLE_TOO_LARGE). Nothing is stored.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: this WAF agent is too old for a connection limit; upgrade it to use this
+                code: AGENT_TOO_OLD
+        '503':
+          description: 'Other changes to this project were still being saved; nothing is stored. Send the request again. Code: BUNDLE_BUSY.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: 'Rate limit exceeded. Codes: RATE_LIMITED, RATE_LIMIT_EXCEEDED. May carry Retry-After.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      x-required-project-role: member
+      x-rate-limiter: rateWriteByUser
   /api/projects/{id}/agents/{agentId}/security-data:
     get:
       operationId: AgentManagerHandler_GetAgentSecurityData
@@ -16109,6 +16992,7 @@ paths:
           schema:
             type: integer
             minimum: 0
+        - $ref: '#/components/parameters/BotNotices'
       responses:
         '200':
           description: A page of routes.
@@ -16254,6 +17138,8 @@ paths:
                 properties:
                   route:
                     $ref: '#/components/schemas/AgentRoute'
+                  bundle_warning:
+                    $ref: '#/components/schemas/BundleWarning'
                 required:
                   - route
                 additionalProperties: false
@@ -16268,6 +17154,8 @@ paths:
                   proxy_config:
                     trust_forwarded: false
                     reject_invalid_path_encoding: true
+                    fingerprint_headers_any_peer: false
+                    verify_crawler_addresses: true
                   fcgi_doc_root: ''
                   fcgi_index: index.php
                   fcgi_keep_conn: false
@@ -16458,6 +17346,8 @@ paths:
                   deleted:
                     type: boolean
                     description: Always true.
+                  bundle_warning:
+                    $ref: '#/components/schemas/BundleWarning'
                 required:
                   - deleted
                 additionalProperties: false
@@ -16554,6 +17444,7 @@ paths:
                 webhook_url_set: false
                 challenge_secret_key_set: false
                 aes_keys_set: false
+                own_pages: []
                 generation: 3
                 updated_at: '2026-10-18T10:00:00Z'
                 source: app
@@ -16903,7 +17794,7 @@ paths:
                   - $ref: '#/components/schemas/Error'
                   - $ref: '#/components/schemas/WafUnblockNotSent'
         '409':
-          description: 'The entry cannot be removed remotely. Code: UNBLOCK_UNSUPPORTED, status not_sent.'
+          description: 'The entry cannot be removed remotely, or it is a block of the block policy and an agent of the credential is older than 2.4.0. Code: UNBLOCK_UNSUPPORTED, status not_sent.'
           content:
             application/json:
               schema:
@@ -18030,6 +18921,8 @@ paths:
                     type: integer
                     description: Revision number of the new current configuration.
                     format: int64
+                  bundle_warning:
+                    $ref: '#/components/schemas/BundleWarning'
                 required:
                   - ok
                   - config_revision
@@ -18081,6 +18974,121 @@ paths:
                 $ref: '#/components/schemas/Error'
         '500':
           description: Failed to restore the configuration (message without code).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/projects/{id}/apps/{appId}/waf/decisions/{decisionId}/let-in:
+    post:
+      operationId: WAFBotsHandler_LetIn
+      summary: This was a real visitor
+      description: 'Stores the verdict false_positive on the decision and adds its client address to proxy_config.bot_exempt for 24 hours, so that the bot score neither checks nor refuses it, or anybody else behind that address. An IPv6 address is let in as its /64. Ended entries and an earlier entry of the same network are dropped; with 50 entries the one that ends first makes room. Pushes a new bundle and writes an audit entry (waf.bot.visitor_let_in).'
+      tags:
+        - Applications
+        - WAF analytics
+      x-required-project-role: member
+      x-rate-limiter: rateWriteByUser
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - $ref: '#/components/parameters/AppIdPath'
+        - $ref: '#/components/parameters/DecisionIdPath'
+        - $ref: '#/components/parameters/DecisionRecordedAtQuery'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                note:
+                  type: string
+                  description: Note of the verdict.
+                  maxLength: 2000
+              additionalProperties: false
+            example:
+              note: A customer of ours.
+      responses:
+        '201':
+          description: The verdict, the new entry and the list.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  feedback:
+                    $ref: '#/components/schemas/WafDecisionFeedback'
+                  network:
+                    type: string
+                    description: The address let in.
+                  until:
+                    type: string
+                    format: date-time
+                  bot_exempt:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/BotExempt'
+                  bundle_warning:
+                    $ref: '#/components/schemas/BundleWarning'
+                required:
+                  - feedback
+                  - network
+                  - until
+                  - bot_exempt
+                additionalProperties: false
+              example:
+                feedback:
+                  id: c4e5f6a7-1b2c-4d3e-8f90-a1b2c3d4e5f6
+                  project_id: 7d3f5a52-1f0b-4a0f-8f43-3a6f2a7f9b11
+                  app_id: 0b6f1c0e-6d1a-4b53-9a7e-0f6f3c2f8a10
+                  decision_id: 48211
+                  decision_recorded_at: '2026-12-26T08:00:02Z'
+                  actor_user_id: 3b9c1d2e-5f60-4a71-8b92-c3d4e5f60718
+                  verdict: false_positive
+                  note: A customer of ours.
+                  created_at: '2026-12-26T08:05:00Z'
+                network: 203.0.113.7
+                until: '2026-12-27T08:05:00Z'
+                bot_exempt:
+                  - network: 203.0.113.7
+                    until: '2026-12-27T08:05:00Z'
+        '400':
+          description: 'Invalid decision ID, recorded_at, body or note (message without code).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: 'Missing, invalid or revoked token. Codes: UNAUTHORIZED, TOKEN_REVOKED.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: 'The caller is below member in the project.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: 'The decision does not exist in this application, or the application belongs to another tenant.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: 'The decision holds no client address. Code: BOT_NO_CLIENT_ADDRESS.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: 'Rate limit exceeded. Codes: RATE_LIMITED, RATE_LIMIT_EXCEEDED. May carry Retry-After.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: 'Failed to save (message without code).'
           content:
             application/json:
               schema:
@@ -18305,6 +19313,13 @@ components:
       name: X-Wafio-Host-Key
       description: Per-host bearer secret, checked against the argon2id hash in hosts.host_key_hash. A revoked host is refused. POST /api/internal/host-enroll accepts only the host's current key, and only while its enrollment window is open; the previous key of a rotation never enrolls.
   parameters:
+    BotNotices:
+      name: bot_notices
+      in: query
+      required: false
+      description: 'true adds the BOT_PROGRAMS_REFUSED and BOT_SEARCH_ENGINE_REFUSED warnings. They read the refused requests of the last 7 days, so a list that does not show them leaves it out.'
+      schema:
+        type: boolean
     AppIdPath:
       name: appId
       in: path
@@ -19843,6 +20858,8 @@ components:
             - 'null'
           format: int64
           description: The bundle generation of the WAF agent after the save; null while no agent serves the application.
+        bundle_warning:
+          $ref: '#/components/schemas/BundleWarning'
       required:
         - cache
         - generation
@@ -20032,6 +21049,8 @@ components:
             - 'null'
           format: int64
           description: The bundle generation of the WAF agent after the save; null while no agent serves the application.
+        bundle_warning:
+          $ref: '#/components/schemas/BundleWarning'
       required:
         - compression
         - generation
@@ -20225,6 +21244,7 @@ components:
             - cache_dir_unusable
             - disk_too_small
             - memory_too_small
+            - listen_refused
             - unknown
         detail:
           type: string
@@ -20295,6 +21315,8 @@ components:
             - 'null'
           format: int64
           description: The bundle generation of the WAF agent after the save; null while no agent serves the application.
+        bundle_warning:
+          $ref: '#/components/schemas/BundleWarning'
       required:
         - static_files
         - generation
@@ -20394,6 +21416,8 @@ components:
         stock_html:
           type: string
           description: The standard page, with the placeholders {{WAFIO_MESSAGE}} and {{WAFIO_END_TIME}}.
+        bundle_warning:
+          $ref: '#/components/schemas/BundleWarning'
       required:
         - maintenance
         - agent_supported
@@ -20444,6 +21468,8 @@ components:
         created_at:
           type: string
           format: date-time
+        bundle_warning:
+          $ref: '#/components/schemas/BundleWarning'
       required:
         - id
         - source
@@ -20624,6 +21650,8 @@ components:
           description: Warnings that follow from what is stored (not_trusted, expires_soon), and in the answer of a save the dns_mismatch hints for the hosts that save looked up. A save looks up the hosts of a switch to gateway mode, or the hosts it added, at most 10 hosts and 2 seconds in all; the other hosts are not checked, and a host that is not checked or that did not resolve in time gives no warning.
           items:
             $ref: '#/components/schemas/AppTLSWarning'
+        bundle_warning:
+          $ref: '#/components/schemas/BundleWarning'
       required:
         - mode
         - hosts
@@ -20796,12 +21824,30 @@ components:
             - boolean
             - 'null'
           description: Whether that agent takes proxy_config.body_spool, as it reported in its last Hello. true = it writes long request bodies to files and leaves those of an application with body_spool false in memory; false = an older agent, which writes none to a file; null = unknown (never connected, or the value could not be read). Always present.
+        fingerprint_headers:
+          type:
+            - boolean
+            - 'null'
+          description: Whether that agent takes proxy_config.fingerprint_headers_any_peer, as it reported in its last Hello. false = an older agent, which reads the JA4 and JA3 headers from any client of an application it does not serve over TLS; null = unknown (never connected, or the value could not be read). Always present.
+        crawler_addresses:
+          type:
+            - boolean
+            - 'null'
+          description: Whether that agent takes proxy_config.verify_crawler_addresses, as it reported in its last Hello. false = an older agent, which lets a crawler of the challenge allowlist through by its User-Agent; null = unknown (never connected, or the value could not be read). Always present.
+        bot_score:
+          type:
+            - boolean
+            - 'null'
+          description: Whether that agent gives each request a bot score, as it reported in its last Hello. false = it does not, so bot_block blocks nothing there; null = unknown (never connected, or the value could not be read). Always present.
       required:
         - agent_id
         - mode
         - script_rules
         - rule_each_value
         - body_spool
+        - fingerprint_headers
+        - crawler_addresses
+        - bot_score
       additionalProperties: false
     AppWafDecisionPage:
       type: object
@@ -21012,6 +22058,404 @@ components:
         items:
           - fingerprint: t13d1516h2_8daaf6152771_e562703ab859
             comment: Python requests / urllib3 (TLS 1.3, h2)
+    BotExempt:
+      type: object
+      description: An address the bot score leaves alone until a time.
+      properties:
+        network:
+          type: string
+          description: IP address or CIDR. A new one is at least /24 for IPv4 or /56 for IPv6.
+        until:
+          type: string
+          description: YYYY-MM-DDTHH:MM:SSZ.
+          format: date-time
+      required:
+        - network
+        - until
+      additionalProperties: false
+    GoodBot:
+      type: object
+      description: One entry of bot_protection.good_bots (Go type engine.GoodBot). A request is the program when everything the entry names holds. It needs known, or any of user_agent, cidrs and header.
+      properties:
+        id:
+          type: string
+          pattern: ^[A-Za-z0-9._-]{1,64}$
+        name:
+          type: string
+          description: Recorded on decisions as good_bot.
+          maxLength: 100
+        known:
+          type: string
+          description: ID of a program of the ready list (catalog of GET /api/projects/{id}/waf/good-bots); takes no user_agent, cidrs or header.
+        user_agent:
+          type: string
+          description: Text the User-Agent holds, ASCII case ignored, 3 to 200 bytes, no space at either end. An entry with nothing else is refused when the text is part of the User-Agent of an ordinary browser.
+        cidrs:
+          type: array
+          description: IP addresses or CIDRs, no wider than /8 for IPv4 or /16 for IPv6.
+          maxItems: 100
+          items:
+            type: string
+        header:
+          type: object
+          description: A secret header.
+          properties:
+            name:
+              type: string
+              description: With token or secret in it, so that decisions hide its value.
+            sha256:
+              type: string
+              description: SHA-256 of the value, 64 lower-case hex digits. Blanked (empty string) for readers below member.
+          required:
+            - name
+            - sha256
+          additionalProperties: false
+        skip:
+          type: array
+          description: rate_limits needs known, cidrs or header.
+          items:
+            type: string
+            enum:
+              - score
+              - challenge
+              - rate_limits
+        skip_page_limits:
+          type: boolean
+          description: For an entry with a user_agent alone and score in skip, also skip the limits on pages.
+      required:
+        - id
+        - name
+        - skip
+      additionalProperties: false
+    KnownGoodBot:
+      type: object
+      description: One program of the ready list, what an entry of bot_protection.good_bots names with known.
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        page:
+          type: string
+          description: The page of the operator about its addresses.
+        list_fetched_at:
+          type:
+            - string
+            - 'null'
+          format: date-time
+          description: When the control plane last fetched its addresses; null before the first fetch.
+      required:
+        - id
+        - name
+        - page
+        - list_fetched_at
+      additionalProperties: false
+    GoodBotsInfo:
+      type: object
+      properties:
+        catalog:
+          type: array
+          items:
+            $ref: '#/components/schemas/KnownGoodBot'
+        last_seen:
+          type: object
+          description: Time of the newest decision of the last 30 days that carries each good bot entry, keyed by the entry name (good_bot). An entry without one has no key.
+          additionalProperties:
+            type: string
+            format: date-time
+      required:
+        - catalog
+        - last_seen
+      additionalProperties: false
+    BotProgram:
+      type: object
+      description: A client (a User-Agent at an address) the score counted against as a program, or refused or would have, in the last 7 days. New ones first, then refused ones, then those that would be, latest first. refused, would_be_refused and good_bot are those of its latest request with 50 points or more, a check sign or a good bot, so one added as a good bot stops showing as refused.
+      properties:
+        user_agent:
+          type: string
+        address:
+          type: string
+        tool:
+          type: string
+          description: The program its TLS handshake belongs to; empty when the score named none.
+        method:
+          type: string
+          description: Method of its latest refused request, else of the latest one the score or the check was against, else of the latest one that put it on this list.
+        path:
+          type: string
+          description: Path of that request, without the query.
+        signs:
+          type: string
+          description: bot_signs of that request.
+        good_bot:
+          type: string
+          description: Good bot entry that matched it; empty when none.
+        search_engine:
+          type: string
+          description: Search engine its User-Agent names (Googlebot, bingbot, Applebot, DuckDuckBot, YandexBot, Baiduspider, Slurp); empty for none or a false one.
+        refused:
+          type: boolean
+          description: That request got a 403 from the score or the check, or the check page in place of the answer.
+        would_be_refused:
+          type: boolean
+          description: That request had 100 points or failed the check, and the bot protection did not refuse it, as where the score only records.
+        new:
+          type: boolean
+          description: Refused, and no member has looked at it.
+        last_seen:
+          type: string
+          format: date-time
+      required:
+        - user_agent
+        - address
+        - tool
+        - method
+        - path
+        - signs
+        - good_bot
+        - search_engine
+        - refused
+        - would_be_refused
+        - new
+        - last_seen
+      additionalProperties: false
+    BotProtectionCard:
+      type: object
+      description: The Bad bots card of an application.
+      properties:
+        bot_block:
+          type:
+            - boolean
+            - 'null'
+          description: proxy_config.bot_block; null = the score only records.
+        challenge:
+          type: object
+          description: The challenge section in force.
+          properties:
+            enabled:
+              type: boolean
+            trigger:
+              type: string
+              description: always or on_bot_detect.
+          required:
+            - enabled
+            - trigger
+          additionalProperties: false
+        agent_bot_score:
+          type:
+            - boolean
+            - 'null'
+          description: Whether the agent of the application scores requests; null = unknown or no agent.
+        login_protection_paths:
+          type: array
+          description: Paths with login protection on. Empty = guessing the password of one account is not stopped.
+          items:
+            type: string
+        bot_exempt:
+          type: array
+          description: Entries of proxy_config.bot_exempt that have not ended.
+          items:
+            $ref: '#/components/schemas/BotExempt'
+        new:
+          type: integer
+          description: What the BOT_ warnings of the application count and no member has looked at, listed programs or not. POST .../bots/seen brings it to 0; 0 while bot_block is absent.
+        search_engines_missing:
+          type: array
+          items:
+            type: string
+            enum:
+              - google
+              - bing
+              - apple
+              - duckduckgo
+          description: The search engines that the policy the application uses has no good bot entry with known for. Where bot_block is true they are judged as any client; PUT .../bots with add_search_engines adds them.
+        from:
+          type: string
+          format: date-time
+          description: Start of the 7 days the numbers and programs cover.
+        numbers:
+          type: object
+          properties:
+            blocked:
+              type: object
+              description: 'With bot_block true, requests the score or the check refused with 403. Else requests with 100 points or more, which would be refused.'
+              properties:
+                total:
+                  type: integer
+                signed_in:
+                  type: integer
+                  description: Of total, from requests with a session cookie.
+                signs:
+                  type: array
+                  description: The same split by the signs that had points in the request, largest first. A request with two signs is in both.
+                  items:
+                    type: object
+                    properties:
+                      sign:
+                        type: string
+                      total:
+                        type: integer
+                      signed_in:
+                        type: integer
+                    required:
+                      - sign
+                      - total
+                      - signed_in
+                    additionalProperties: false
+              required:
+                - total
+                - signed_in
+                - signs
+              additionalProperties: false
+            would_be_blocked:
+              type: object
+              description: 'Requests with 100 points or more that went through, neither blocked (by the score, the check, a rule or an engine) nor answered with the check, whatever bot_block says, as where the route only detects.'
+              properties:
+                total:
+                  type: integer
+                signed_in:
+                  type: integer
+                  description: Of total, from requests with a session cookie.
+                signs:
+                  type: array
+                  description: The same split by the signs that had points in the request, largest first. A request with two signs is in both.
+                  items:
+                    type: object
+                    properties:
+                      sign:
+                        type: string
+                      total:
+                        type: integer
+                      signed_in:
+                        type: integer
+                    required:
+                      - sign
+                      - total
+                      - signed_in
+                    additionalProperties: false
+              required:
+                - total
+                - signed_in
+                - signs
+              additionalProperties: false
+            checked:
+              type: object
+              description: 'Requests answered with the check at 50 points or more.'
+              properties:
+                total:
+                  type: integer
+                signed_in:
+                  type: integer
+                  description: Of total, from requests with a session cookie.
+                signs:
+                  type: array
+                  description: The same split by the signs that had points in the request, largest first. A request with two signs is in both.
+                  items:
+                    type: object
+                    properties:
+                      sign:
+                        type: string
+                      total:
+                        type: integer
+                      signed_in:
+                        type: integer
+                    required:
+                      - sign
+                      - total
+                      - signed_in
+                    additionalProperties: false
+              required:
+                - total
+                - signed_in
+                - signs
+              additionalProperties: false
+            refused_by_check:
+              type: object
+              description: 'Requests the browser check refused, or would have.'
+              properties:
+                total:
+                  type: integer
+                signed_in:
+                  type: integer
+                  description: Of total, from requests with a session cookie.
+                signs:
+                  type: array
+                  description: The same split by sign, largest first. A request with two signs is in both.
+                  items:
+                    type: object
+                    properties:
+                      sign:
+                        type: string
+                      total:
+                        type: integer
+                      signed_in:
+                        type: integer
+                    required:
+                      - sign
+                      - total
+                      - signed_in
+                    additionalProperties: false
+              required:
+                - total
+                - signed_in
+                - signs
+              additionalProperties: false
+            not_shown:
+              type: object
+              description: 'Requests the score asked the check for that could not show it.'
+              properties:
+                total:
+                  type: integer
+                signed_in:
+                  type: integer
+                  description: Of total, from requests with a session cookie.
+                signs:
+                  type: array
+                  description: The same split by sign, largest first. A request with two signs is in both.
+                  items:
+                    type: object
+                    properties:
+                      sign:
+                        type: string
+                      total:
+                        type: integer
+                      signed_in:
+                        type: integer
+                    required:
+                      - sign
+                      - total
+                      - signed_in
+                    additionalProperties: false
+              required:
+                - total
+                - signed_in
+                - signs
+              additionalProperties: false
+          required:
+            - blocked
+            - would_be_blocked
+            - checked
+            - refused_by_check
+            - not_shown
+          additionalProperties: false
+        programs:
+          type: array
+          maxItems: 100
+          description: New ones first, then refused ones, then those that would be, latest first.
+          items:
+            $ref: '#/components/schemas/BotProgram'
+      required:
+        - bot_block
+        - challenge
+        - agent_bot_score
+        - login_protection_paths
+        - bot_exempt
+        - new
+        - search_engines_missing
+        - from
+        - numbers
+        - programs
+      additionalProperties: false
     BotUaBlocklist:
       type: object
       properties:
@@ -21366,6 +22810,9 @@ components:
           type: integer
           minimum: 0
           description: Unused backup codes left. 0 when two-factor authentication is off.
+        proxy_not_trusted:
+          type: boolean
+          description: 'Only for role admin, and only when true: since the control plane started, a request with a forwarding header came from a loopback or private address that `server.trusted_proxies` does not list. All clients behind that proxy share one address, so anyone who knows an administrator''s email can lock that account.'
       required:
         - id
         - email
@@ -21449,9 +22896,17 @@ components:
         regex_error:
           type: string
           description: Why a regex of the rule is invalid or over the 256-instruction budget; empty when all regexes are usable. Agents drop a rule with a regex error when they load the bundle. Also empty for a pattern past what one response checks.
+        spelling_error:
+          type: string
+          description: 'Which field, operator or transform names of the rule the agent does not know; empty when none. A condition with an unknown operator never holds (a negated one always does), one with an unknown field reads an empty value, and an unknown transform is skipped. A full update corrects operator and transform names that differ from a known one in letter case or spaces only, and so does a patch of its conditions, tuning, condition logic or script. Any other unknown name has to be replaced by the caller.'
         each_value_note:
           type: string
           description: Only in the answer to an update, when each_value is off for a condition because it cannot be told which stored condition, if any, it replaces. It names the conditions by number, from 1.
+        spelling_corrected:
+          type: string
+          description: 'Only in the answer to an update that changed a misspelled operator or transform name of the stored rule to the meant one, so that it takes effect. It names each, for example operator "CONTAINS" is now "contains". The audit entry has the same text.'
+        bundle_warning:
+          $ref: '#/components/schemas/BundleWarning'
       required:
         - id
         - app_id
@@ -21467,6 +22922,7 @@ components:
         - created_at
         - updated_at
         - regex_error
+        - spelling_error
       additionalProperties: false
     CustomRuleCondition:
       type: object
@@ -21474,33 +22930,10 @@ components:
       properties:
         field:
           type: string
-          description: 'Matched request part: uri, path, path_ext, query, query:<name>, method, host, header:<name>, cookie:<name>, body, body_size, body_truncated, json, json:<pointer>, form:<field>, multipart:<field>, multipart:filename, multipart:filename:<field>, multipart:content_type, files_count, param:<name>, ip, country or user_agent. query, form, multipart and param names match as apps bind them (case-insensitive, PHP spellings, bracket names by dot path such as items.photo for items[0][photo]) and give every value of a repeated name; param:<name> searches the query string and every body type (JSON by dot path). json:<pointer> keys are case-insensitive and a * segment stands for every array element or object value (/items/*/sku).'
+          description: 'Matched request part: uri, path, path_ext, query, query:<name>, method, host, header:<name>, cookie:<name>, body, body_size, body_truncated, json, json:<pointer>, form:<field>, multipart:<field>, multipart:filename, multipart:filename:<field>, multipart:content_type, files_count, param:<name>, ip, country or user_agent. query, form, multipart and param names match as apps bind them (case-insensitive, PHP spellings, bracket names by dot path such as items.photo for items[0][photo]) and give every value of a repeated name; body is the first 4 KiB of the body; param:<name> searches the query string and every body type (JSON by dot path). json:<pointer> keys are case-insensitive and a * segment stands for every array element or object value (/items/*/sku).'
         operator:
           type: string
-          description: Comparison operator.
-          enum:
-            - contains
-            - not_contains
-            - contains_word
-            - starts_with
-            - ends_with
-            - equals
-            - not_equals
-            - matches
-            - regex
-            - wildcard
-            - in
-            - not_in
-            - cidr
-            - not_cidr
-            - exists
-            - len_eq
-            - len_gt
-            - len_lt
-            - num_gt
-            - num_ge
-            - num_lt
-            - num_le
+          description: 'Comparison operator. A create or update takes one of contains, not_contains, contains_word, starts_with, ends_with, equals, not_equals, matches, regex, wildcard, in, not_in, cidr, not_cidr, exists, len_eq, len_gt, len_lt, num_gt, num_ge, num_lt, num_le. A rule stored by an earlier release can hold another name, which has no effect: its spelling_error says so.'
         value:
           type: string
           description: Operand. Up to 2048 bytes; its syntax depends on the operator (integer for len_*, number for num_*, RE2 regex for matches and regex, CIDR for cidr and not_cidr).
@@ -21510,7 +22943,7 @@ components:
           description: Invert the result. Omitted when false.
         case_sensitive:
           type: boolean
-          description: Compare case-sensitively. Omitted when false.
+          description: 'Compare case-sensitively. Omitted when false. A regex operator does not read it: write (?i) in the pattern.'
         each_value:
           type: boolean
           description: 'In a block, challenge or log rule, also hold when the condition holds for any one value of its target: of a JSON body, a repeated query or form name, a header or a cookie. Off, a condition reads its target as one text. Omitted when false. A create or update that does not send it keeps the value of the stored condition it replaces: the one equal in everything else, or else, when one condition of a field is left on each side and both have the same operator, that one. Where that cannot be told it is off, and each_value_note says for which conditions. false removes it. An agent applies it only when the assignment reports rule_each_value true.'
@@ -21519,35 +22952,7 @@ components:
           description: Transformations applied to the request value before comparing, in order (at most 16). Omitted when none.
           items:
             type: string
-            description: Transform name.
-            enum:
-              - lowercase
-              - uppercase
-              - trim
-              - trim_left
-              - trim_right
-              - url_decode
-              - url_decode_uni
-              - html_entity_decode
-              - js_decode
-              - css_decode
-              - base64_decode
-              - hex_decode
-              - sql_hex_decode
-              - normalize_path
-              - normalize_path_win
-              - compress_whitespace
-              - remove_whitespace
-              - remove_nulls
-              - replace_nulls
-              - remove_comments_char
-              - replace_comments
-              - cmd_line
-              - escape_seq_decode
-              - md5
-              - sha1
-              - sha256
-              - length
+            description: 'Transform name. A create or update takes one of lowercase, uppercase, trim, trim_left, trim_right, url_decode, url_decode_uni, html_entity_decode, js_decode, css_decode, base64_decode, hex_decode, sql_hex_decode, normalize_path, normalize_path_win, compress_whitespace, remove_whitespace, remove_nulls, replace_nulls, remove_comments_char, replace_comments, cmd_line, escape_seq_decode, md5, sha1, sha256, length. A stored one can be spelled otherwise, as operator can.'
           maxItems: 16
         body_scope:
           type: string
@@ -21629,6 +23034,9 @@ components:
         regex_error:
           type: string
           description: Why a regex of the rule is invalid or over the 256-instruction budget; empty when all regexes are usable. Agents drop a rule with a regex error when they load the bundle. Also empty for a pattern past what one response checks.
+        spelling_error:
+          type: string
+          description: 'Which field, operator or transform names of the rule the agent does not know; empty when none. A condition with an unknown operator never holds (a negated one always does), one with an unknown field reads an empty value, and an unknown transform is skipped. A full update corrects operator and transform names that differ from a known one in letter case or spaces only, and so does a patch of its conditions, tuning, condition logic or script. Any other unknown name has to be replaced by the caller.'
         hit_count:
           type: integer
           description: Decisions the rule produced in the last 30 days. Present only when the rule has hits.
@@ -21651,6 +23059,7 @@ components:
         - created_at
         - updated_at
         - regex_error
+        - spelling_error
       additionalProperties: false
     CustomRuleRequest:
       type: object
@@ -21731,13 +23140,13 @@ components:
           additionalProperties: false
         target:
           type: object
-          description: Which request parts the tuning covers.
+          description: The fields that effect.skip_semantic_in_target names. Every other effect covers the whole request, whatever the target says, and takes an empty target.
           properties:
             components:
               type:
                 - array
                 - 'null'
-              description: 'Request parts the tuning covers: request, args, query:<name>, form:<field>, json:<pointer>, header:<name>, cookie:<name>, multipart:filename, multipart:content_type, multipart:<field>, multipart:filename:<field>. A save and a dry run take at most 256, each at most 2048 bytes, and with match regex their character class ranges span at most 4194304 characters in all.'
+              description: 'With effect.skip_semantic_in_target: 1 to 8 fields of the request body, each at most 256 bytes. json:<pointer> is a JSON pointer (RFC 6901) in exact case, where a step * stands for every element of a list, never for a member of an object; form:<name> is the decoded name of a field of an urlencoded form; multipart:<name> is the name of a part without a file name. With any other effect: empty, or request, because the agent applies that effect to the whole request. A save and a dry run refuse a component that names a part of the request then; one that the stored rule already holds is saved again and narrows nothing.'
               items:
                 type: string
                 description: Component selector.
@@ -21768,10 +23177,16 @@ components:
           properties:
             skip_semantic:
               type: array
-              description: 'Semantic engines to skip: sql, xss, cmd, php, python, lfi, ssrf, java, nosql, ssti, xxe, deser, ldap, proto_pollution, jwt, graphql, header_injection, open_redirect, prompt_injection, anomaly, or *. Omitted when none.'
+              description: 'Semantic engines to skip for the whole request: sql, xss, cmd, php, python, lfi, ssrf, java, nosql, ssti, xxe, deser, ldap, proto_pollution, jwt, graphql, header_injection, open_redirect, prompt_injection, anomaly, or *. Omitted when none.'
               items:
                 type: string
                 description: Semantic engine name or *.
+            skip_semantic_in_target:
+              type: array
+              description: 'Engine keys (those of skip_semantic, without *) that read the fields in target.components as empty. They still read the rest of the request: other fields, field names, the address, headers, cookies and uploads. The other engines read the whole request. A rule that holds it has no skip_semantic, scan_mode, action or weaken, its engine is empty or semantic, and target.match is empty or exact. The exemption does not count, and every engine reads everything, when the body does not have the type of its Content-Type, is broken or was not read in full, when the name comes twice, or when another name in the same place differs only by case (in a form also by the characters PHP turns into _). A WAF agent older than 2.4.0 ignores the key and switches nothing off. Omitted when none.'
+              items:
+                type: string
+                description: Semantic engine name.
             scan_mode:
               type: string
               description: 'Switches the engine pipeline inside the scope. Omitted when empty. default and both leave the engines on (both clears skips an earlier rule added); disabled switches inspection off for the matched requests, as does skip_semantic ["*"]. crs_only and semantic_only are still accepted from older clients and stored as default (crs_only used to mean skipping every semantic engine). A skip_crs list sent by an old client is ignored.'
@@ -22404,7 +23819,10 @@ components:
         code:
           type: string
           minLength: 1
-          description: Current six-digit TOTP code (a backup code is not accepted here).
+          description: Current six-digit TOTP code, or one unused backup code, which needs password as well.
+        password:
+          type: string
+          description: Current password. Required with a backup code.
       required:
         - code
       additionalProperties: false
@@ -22909,6 +24327,52 @@ components:
         mitre_tactic: Execution
         tags:
           - shell
+    ConnectionLimitInvalid:
+      type: object
+      properties:
+        error:
+          type: string
+          description: Message for people.
+        code:
+          type: string
+          description: Always INVALID_CONNECTION_LIMIT.
+        min:
+          type: integer
+          description: The smallest number accepted.
+        max:
+          type: integer
+          description: The largest number accepted.
+      required:
+        - error
+        - code
+        - min
+        - max
+      additionalProperties: false
+    ConnectionLimitSaved:
+      type: object
+      properties:
+        ok:
+          type: boolean
+          description: Always true.
+        max_connections:
+          type:
+            - integer
+            - 'null'
+          description: The number stored; null is automatic.
+        exceeds_memory:
+          type: boolean
+          description: True when the number is larger than what automatic gives on the agent's server. False when that is not known.
+        automatic:
+          type:
+            - integer
+            - 'null'
+          description: What automatic gives on the agent's server, as the agent last reported; null when not known.
+      required:
+        - ok
+        - max_connections
+        - exceeds_memory
+        - automatic
+      additionalProperties: false
     Error:
       type: object
       required:
@@ -23241,6 +24705,10 @@ components:
             - 7d
             - 30d
             - all
+        generated_at:
+          type: string
+          format: date-time
+          description: When these figures were computed; a cached answer keeps the time of its computation.
         since:
           type:
             - string
@@ -23290,6 +24758,7 @@ components:
           description: Hosts the figures cover.
       required:
         - range
+        - generated_at
         - since
         - drops_current
         - drops_previous
@@ -24317,7 +25786,7 @@ components:
       additionalProperties: false
     FirewallWarning:
       type: object
-      description: 'Non-blocking finding of the lockout check for an accepted state. Codes: SSH_PORT_ASSUMED, EGRESS_CONTROL_PLANE_RULE_MISSING, EGRESS_CONTROL_PLANE_RULE_OPEN, EGRESS_DNS_RULE_MISSING, EGRESS_WILDCARD_BLOCK, GEO_ALLOW_ACTIVE, GEO_ALLOW_NO_ESCAPE, GEO_ALLOW_REQUESTER_OUTSIDE, GEO_BLOCK_REQUESTER_INSIDE, GEO_ALLOW_ALLOWLIST_REMOVED, OTHER_PROTOCOLS_TUNNEL, OTHER_PROTOCOLS_PING, OTHER_PROTOCOLS_UNSUPPORTED, CONTROL_PLANE_EGRESS_UNSUPPORTED; trace policy writes: ENFORCEMENT_COVERAGE_UNSUPPORTED.'
+      description: 'Non-blocking finding of the lockout check for an accepted state. Codes: SSH_PORT_ASSUMED, EGRESS_CONTROL_PLANE_RULE_MISSING, EGRESS_CONTROL_PLANE_RULE_OPEN, EGRESS_DNS_RULE_MISSING, EGRESS_WILDCARD_BLOCK, GEO_ALLOW_ACTIVE, GEO_ALLOW_NO_ESCAPE, GEO_ALLOW_REQUESTER_OUTSIDE, GEO_BLOCK_REQUESTER_INSIDE, GEO_ALLOW_ALLOWLIST_REMOVED, OTHER_PROTOCOLS_TUNNEL, OTHER_PROTOCOLS_PING, OTHER_PROTOCOLS_UNSUPPORTED, CONTROL_PLANE_EGRESS_UNSUPPORTED, FIREWALL_NOT_RUNNING (the settings are saved, and the agent says why its firewall does not run); trace policy writes: ENFORCEMENT_COVERAGE_UNSUPPORTED.'
       properties:
         code:
           type: string
@@ -24429,6 +25898,13 @@ components:
             - 'null'
           description: Raw host information JSON the agent reported (open object; format in the host agent protocol). Absent when none.
           additionalProperties: true
+        max_connections:
+          type:
+            - integer
+            - 'null'
+          description: The connection limit set for a WAF agent; null is automatic (and for a host agent). Always present.
+          minimum: 1000
+          maximum: 262144
         proxy_listen_port:
           type: integer
           description: Inline-proxy listen port override of a WAF agent; absent when none.
@@ -24521,6 +25997,20 @@ components:
         service_user:
           type: string
           description: Legacy; not set by current code.
+        bundle_over_limit:
+          type: object
+          description: Present on a WAF agent whose configuration is larger than it can receive, so it gets no changes until the configuration is smaller. Measured when the agent is read, at most about 30 seconds old. Absent otherwise.
+          required:
+            - size
+            - limit
+          additionalProperties: false
+          properties:
+            size:
+              type: integer
+              description: Size of the configuration in bytes.
+            limit:
+              type: integer
+              description: The largest configuration an agent can receive, in bytes.
       required:
         - id
         - name
@@ -25018,6 +26508,13 @@ components:
         service_user:
           type: string
           description: Service user from host_info. Omitted when empty.
+        max_connections:
+          type:
+            - integer
+            - 'null'
+          description: The connection limit set for a WAF agent; null is automatic (and for a host agent). Always present.
+          minimum: 1000
+          maximum: 262144
         proxy_listen_port:
           type: integer
           description: WAF agent inline-proxy listen port override. Omitted when none.
@@ -26096,10 +27593,10 @@ components:
           description: Only count would-drop packets, drop nothing.
         log_allowed:
           type: boolean
-          description: Log allowed packets.
+          description: 'Send an event for each packet that an allowlist entry lets in and, from host agent 2.4.0, for each new connection that a port rule with the action log lets through. Other allowed traffic sends none.'
         log_blocked:
           type: boolean
-          description: Log blocked packets.
+          description: 'Send an event for each dropped or would-drop packet, and for SYN flood, rate limit and port scan detections that only log.'
         enable_conntrack:
           type: boolean
           description: Connection tracking on. Required by ingress or egress Deny All and by 0.0.0.0/0 or ::/0 blocklist entries.
@@ -26114,7 +27611,7 @@ components:
           description: Geo filtering on.
         max_payload_bytes:
           type: integer
-          description: Maximum payload bytes captured per event.
+          description: 'Largest inbound packet in bytes, its TCP or UDP header included; a larger one is dropped. 0 = no limit. A save refuses a new value from 1 to 1499, which cuts normal connections, and refuses to start enforcing with a stored one. Networks with jumbo frames and a firewall in generic mode see larger packets: use 0 there.'
           minimum: 0
           maximum: 4294967295
       required:
@@ -26458,7 +27955,7 @@ components:
           maximum: 4294967295
         max_bps:
           type: integer
-          description: Maximum bytes per second per source.
+          description: 'Maximum bytes per second per source; 0 means no limit. A new value must leave room for one packet of 1500 bytes in a window.'
           minimum: 0
           maximum: 4294967295
         max_syn_pps:
@@ -26661,6 +28158,12 @@ components:
         comm:
           type: string
           description: Process name grouping key.
+        exe_path:
+          type: string
+          description: 'Program path of the event the incident shows (the one that sample_description comes from). Part of the grouping key: a program at another path has an incident of its own, and the mark " (deleted)" does not count. Events without a path are grouped by name alone, and their incident stays without one. One agent, technique and process name have at most 20 unresolved incidents with a path; events of further paths join the incident without one. Omitted when the incident has no path.'
+        exe_on_host:
+          type: boolean
+          description: The program is the file at exe_path on the host, runs in the host's own mount namespace, and only root can change the file or a folder on the way. Omitted when false.
         severity:
           type: integer
           description: 'Highest severity seen: 3 high or 4 critical.'
@@ -26671,7 +28174,7 @@ components:
           description: Name of severity (critical or high).
         status:
           type: string
-          description: Triage state. open becomes acknowledged by ack; open or acknowledged becomes resolved by resolve or automatically when an open incident sees no event for a while (resolved_by auto).
+          description: Triage state. open becomes acknowledged by ack; open or acknowledged becomes resolved by resolve. In a project with incident_auto_close on, an open incident with no event for 14 days is resolved automatically (resolved_by auto, audit entry incident.resolved without an actor).
           enum:
             - open
             - acknowledged
@@ -26704,7 +28207,19 @@ components:
           description: User ID that resolved it, or auto for the automatic resolution. Omitted until then.
         sample_description:
           type: string
-          description: Description of a sample event.
+          description: Description of a sample event. For an incident with behaviour it says what the service did and for how long it has been watched.
+        behaviour:
+          type: string
+          description: 'Present on an incident about what a service did: comm is then the service and exe_path the first thing it did. one reports one thing; group reports several new programs of one service, listed in behaviour_entries; overflow reports what does not fit anywhere else and has nothing to accept.'
+          enum:
+            - one
+            - group
+            - overflow
+        behaviour_entries:
+          type: array
+          description: The entries the incident reports, each to accept on its own or all at once. Omitted when there are none.
+          items:
+            $ref: '#/components/schemas/BehaviourRef'
         created_at:
           type: string
           description: Row creation (UTC).
@@ -26730,7 +28245,7 @@ components:
         - sample_description
         - created_at
         - updated_at
-      description: A triage unit grouping critical and high runtime security events by host agent, MITRE technique and process.
+      description: A triage unit grouping critical and high runtime security events by host agent, MITRE technique, process name and program path.
       example:
         id: 5c1e8d44-2b7a-4f09-8d33-6a0e1b2c3d4e
         project_id: prj_demo
@@ -26747,6 +28262,213 @@ components:
         sample_description: Shell spawned by web server process
         created_at: '2026-10-19T07:00:00Z'
         updated_at: '2026-10-19T08:10:00Z'
+    BehaviourRef:
+      type: object
+      description: An entry an incident reports.
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Entry ID, for the accept request.
+        question:
+          $ref: '#/components/schemas/BehaviourQuestion'
+        target:
+          type: string
+          description: What the service started, wrote or connected to.
+        accepted:
+          type: boolean
+          description: An accept covers the entry on this host.
+      required:
+        - id
+        - question
+        - target
+        - accepted
+      additionalProperties: false
+    BehaviourQuestion:
+      type: string
+      description: What the target is.
+      enum:
+        - start
+        - write
+        - connect
+    BehaviourEntry:
+      type: object
+      description: One thing a service of a host does.
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Entry ID.
+        host_id:
+          type: string
+          format: uuid
+          description: Host.
+        service:
+          type: string
+          description: The systemd unit or the container image.
+        question:
+          $ref: '#/components/schemas/BehaviourQuestion'
+        target:
+          type: string
+          description: For start a program or script, "temporary file", "file in memory", "bare sh" or "busybox NAME"; for write a path; for connect an address and port, of a public address the port only.
+        state:
+          type: string
+          description: learned and please_check were seen while the service was learned, new came later, accepted is covered by an accept. Only new ones open an incident on their own.
+          enum:
+            - learned
+            - please_check
+            - new
+            - accepted
+        first_seen_at:
+          type: string
+          format: date-time
+          description: First recorded (UTC).
+        last_seen_at:
+          type: string
+          format: date-time
+          description: Last seen (UTC), updated at most once a day.
+        reported_at:
+          type: string
+          format: date-time
+          description: When it was first something to report, also while the project only records. Omitted when never.
+        accept:
+          $ref: '#/components/schemas/BehaviourAccept'
+      required:
+        - id
+        - host_id
+        - service
+        - question
+        - target
+        - state
+        - first_seen_at
+        - last_seen_at
+      additionalProperties: false
+    BehaviourAccept:
+      type: object
+      description: A person's accept of one thing one service does.
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Accept ID, to take it back.
+        host_id:
+          type:
+            - string
+            - 'null'
+          description: The host it holds for; null for every host of the project.
+        service:
+          type: string
+          description: Service.
+        question:
+          $ref: '#/components/schemas/BehaviourQuestion'
+        target:
+          type: string
+          description: Target.
+        accepted_by:
+          type:
+            - string
+            - 'null'
+          description: User who accepted; null when that user is deleted.
+        accepted_at:
+          type: string
+          format: date-time
+          description: When (UTC).
+      required:
+        - id
+        - host_id
+        - service
+        - question
+        - target
+        - accepted_by
+        - accepted_at
+      additionalProperties: false
+    BehaviourPage:
+      type: object
+      properties:
+        alerts:
+          type: boolean
+          description: The project opens incidents. false only records.
+        please_check:
+          type: integer
+          minimum: 0
+          description: Entries in please_check that no accept covers, of the same host filter. 0 with incident_id, which does not count.
+        would_report:
+          type: integer
+          minimum: 0
+          description: Entries that were something to report and that no accept covers. While alerts is false this is what switching it on would have shown. 0 with incident_id, which does not count.
+        unlisted:
+          type: array
+          description: Services that do too many different things to have a learned list; only the checks watch them. At most 200.
+          items:
+            type: object
+            properties:
+              host_id:
+                type: string
+                format: uuid
+              service:
+                type: string
+            required:
+              - host_id
+              - service
+            additionalProperties: false
+        data:
+          type: array
+          description: The page.
+          items:
+            $ref: '#/components/schemas/BehaviourEntry'
+        total:
+          type: integer
+          minimum: 0
+          description: Entries matching the filter (all pages).
+        project_accepts:
+          type: array
+          description: The accepts that hold for every host, at most 500, newest first.
+          items:
+            $ref: '#/components/schemas/BehaviourAccept'
+      required:
+        - alerts
+        - please_check
+        - would_report
+        - unlisted
+        - data
+        - total
+        - project_accepts
+      additionalProperties: false
+    BehaviourAcceptRequest:
+      type: object
+      properties:
+        entry_ids:
+          type: array
+          minItems: 1
+          maxItems: 200
+          items:
+            type: string
+            format: uuid
+          description: Entries to accept.
+        all_hosts:
+          type: boolean
+          description: Accept for every host of the project, hosts added later included. Omitted means the host of each entry only.
+      required:
+        - entry_ids
+      additionalProperties: false
+    BehaviourAcceptResult:
+      type: object
+      properties:
+        accepts:
+          type: array
+          description: The accepts made now; empty when everything was accepted before.
+          items:
+            $ref: '#/components/schemas/BehaviourAccept'
+        resolved_incidents:
+          type: array
+          description: Incidents resolved because all their entries are accepted.
+          items:
+            type: string
+            format: uuid
+      required:
+        - accepts
+        - resolved_incidents
+      additionalProperties: false
     HostIncidentList:
       type: object
       properties:
@@ -28037,6 +29759,12 @@ components:
         grandparent_comm:
           type: string
           description: Grandparent process name. Omitted when none.
+        exe_path:
+          type: string
+          description: Path of the program the process runs. Omitted when the agent did not send one (an older agent, or a process already gone).
+        exe_on_host:
+          type: boolean
+          description: The program is the file at exe_path on the host, runs in the host's own mount namespace, and only root can change the file or a folder on the way. Omitted when false.
         container_id:
           type: string
           description: Container ID. Omitted when none.
@@ -28280,6 +30008,9 @@ components:
         configured: true
         source: saved
         editable: true
+    BundleWarning:
+      type: string
+      description: Only on the answer to a change that was saved while the configuration of a WAF agent is still larger than the agent can receive. One sentence to show the operator. Absent otherwise.
     Ok:
       type: object
       required:
@@ -28290,6 +30021,8 @@ components:
           type: boolean
           const: true
           description: Always true; failures answer with an Error instead.
+        bundle_warning:
+          $ref: '#/components/schemas/BundleWarning'
       example:
         ok: true
     OverviewAction:
@@ -28975,6 +30708,12 @@ components:
         grandparent_comm:
           type: string
           description: Grandparent process name. Omitted when unknown.
+        exe_path:
+          type: string
+          description: Path of the program the process runs. Omitted when the agent did not send one (an older agent, or a process already gone).
+        exe_on_host:
+          type: boolean
+          description: The program is the file at exe_path on the host, runs in the host's own mount namespace, and only root can change the file or a folder on the way. Omitted when false.
         container_id:
           type: string
           description: Container ID. Omitted outside containers.
@@ -29137,6 +30876,13 @@ components:
         service_user:
           type: string
           description: Service user. Omitted when unknown.
+        max_connections:
+          type:
+            - integer
+            - 'null'
+          description: The connection limit set for a WAF agent; null is automatic (and for a host agent). Always present.
+          minimum: 1000
+          maximum: 262144
         proxy_listen_port:
           type: integer
           description: Inline-proxy listen port override. Omitted when there is none.
@@ -29523,6 +31269,12 @@ components:
         description:
           type: string
           description: Description as stored. Empty string when none.
+        incident_auto_close:
+          type: boolean
+          description: Whether open incidents with no event for 14 days are resolved automatically. false for a new project.
+        behaviour_alerts:
+          type: boolean
+          description: 'Open incidents for what services do that they should not. false only records it. true for a new project; a project that existed before this setting has false until it is switched on.'
         created_at:
           type: string
           format: date-time
@@ -29532,6 +31284,8 @@ components:
         - name
         - code
         - description
+        - incident_auto_close
+        - behaviour_alerts
         - created_at
       additionalProperties: false
       example:
@@ -29539,6 +31293,8 @@ components:
         name: Production
         code: PRJ-3f6c1d8e2a4b4c7d9e0f1a2b3c4d5e6f
         description: Public sites
+        incident_auto_close: false
+        behaviour_alerts: true
         created_at: '2026-10-19T08:30:00Z'
     ProjectInviteCreated:
       type: object
@@ -29945,6 +31701,12 @@ components:
         description:
           type: string
           description: Free-text description. Empty string when none.
+        incident_auto_close:
+          type: boolean
+          description: Whether open incidents with no event for 14 days are resolved automatically.
+        behaviour_alerts:
+          type: boolean
+          description: 'Open incidents for what services do that they should not. false only records it. true for a new project; a project that existed before this setting has false until it is switched on.'
         created_at:
           type: string
           format: date-time
@@ -29963,6 +31725,8 @@ components:
         - name
         - code
         - description
+        - incident_auto_close
+        - behaviour_alerts
         - created_at
         - effective_role
         - permissions
@@ -29972,6 +31736,8 @@ components:
         name: Production
         code: PRJ-3f6c1d8e2a4b4c7d9e0f1a2b3c4d5e6f
         description: Public sites
+        incident_auto_close: false
+        behaviour_alerts: true
         created_at: '2026-10-19T08:30:00Z'
         effective_role: owner
         permissions:
@@ -29981,7 +31747,7 @@ components:
           delete_project: true
     ProjectWriteRequest:
       type: object
-      description: Body of create and update. Unknown fields are ignored.
+      description: Body of create. Unknown fields are ignored.
       properties:
         name:
           type: string
@@ -29996,6 +31762,30 @@ components:
       example:
         name: Production
         description: Public sites
+    ProjectUpdateRequest:
+      type: object
+      description: Body of update. Unknown fields are ignored.
+      properties:
+        name:
+          type: string
+          minLength: 1
+          description: Project name. Required and not empty.
+        description:
+          type: string
+          description: Free-text description. Omitted means empty.
+        incident_auto_close:
+          type: boolean
+          description: Resolve open (not acknowledged) incidents that had no event for 14 days. Omitted keeps the stored value. Switching it off reopens nothing.
+        behaviour_alerts:
+          type: boolean
+          description: Open incidents for what services do that they should not; false only records it. Omitted keeps the stored value.
+      required:
+        - name
+      additionalProperties: false
+      example:
+        name: Production
+        description: Public sites
+        incident_auto_close: true
     ProxyConfig:
       type: object
       description: Reverse-proxy configuration of an application (stored in apps.proxy_config, Go type domain.ProxyConfig). The server validates it on write (400 INVALID_PROXY_CONFIG) and passes it on to the WAF agent as sent; unknown keys are accepted and ignored. Fields the server fills with defaults on read are not added to the stored document.
@@ -30116,6 +31906,24 @@ components:
         body_spool:
           type: boolean
           description: 'Whether the WAF agent may write long request bodies of the application to temporary files. Absent or null = true. With false they stay in its memory, with the same limits and answers; many long uploads at once then take much more memory. A write of proxy_config without the key (or with null) keeps the stored value, so send true to turn the files on again. An agent without the Hello feature body_spool writes no body to a file, whatever the value.'
+        fingerprint_headers_any_peer:
+          type: boolean
+          description: 'Whether the WAF agent reads the JA4 and JA3 request headers (CF-JA4, X-JA4 and the like) from any client. It decides alone, with trust_forwarded on or off: with false they are read from trusted_proxies only (trust_forwarded on), and with true a client can name its own fingerprint. An application the agent serves over TLS takes the fingerprint of its own handshake and reads headers from trusted_proxies only. When the headers of one request disagree, a JA4 or JA3 block list matches if any value is on it and an allow list only if every value is. Absent or null = true, as for an application stored before the key; a new application is created with false. A write of proxy_config without the key (or with null) keeps the stored value. An agent without the Hello feature fingerprint_headers reads them from any client, whatever the value.'
+        verify_crawler_addresses:
+          type: boolean
+          description: 'Whether an entry of the challenge allowlist that names Googlebot or Bingbot passes only from that crawler''s published addresses. The agent enforces it for each host name on its own: while the application has had that crawler from one of those addresses, with the same Host, within the last 7 days; until then, and after an agent restart, the crawler passes by name on that host name. Behind a CDN or proxy, turn on trust_forwarded and list it in trusted_proxies, or the check never starts. Absent or null = false, as for an application stored before the key; a new application is created with true. A write of proxy_config without the key (or with null) keeps the stored value. An agent without the Hello feature crawler_addresses passes crawlers by their User-Agent, whatever the value.'
+        block_details:
+          type: boolean
+          description: 'Whether the block page of the application says what was found: score, categories, detection method, match detail and CWE. Absent or null = true. A new application is created with false. A write of proxy_config without the key (or with null) keeps the stored value. A WAF agent older than 2.4.0 always shows them.'
+        bot_block:
+          type: boolean
+          description: 'The bot score of the WAF agent. Absent: it only records, and the challenge treats visitors as without it. false: it decides who gets the check. true: it also refuses from 100 points. A new application is created with true. A write of proxy_config without the key (or with null) keeps the stored value; PUT .../apps/{appId}/bots removes it. An agent without the Hello feature bot_score scores nothing.'
+        bot_exempt:
+          type: array
+          maxItems: 50
+          description: 'Addresses the bot score neither checks nor refuses until a time. POST .../let-in adds one. A write of proxy_config without the key (or with null) keeps the stored list, and an empty list clears it. An entry that the stored list does not hold ends at most 24 hours ahead and is no wider than /24 for IPv4 or /56 for IPv6 (400 INVALID_PROXY_CONFIG); a stored one may stay. Two entries for one network are stored as one, with the later end. An entry that has ended is accepted and ignored.'
+          items:
+            $ref: '#/components/schemas/BotExempt'
         strip_path_prefix:
           type: string
           maxLength: 256
@@ -30160,19 +31968,28 @@ components:
       additionalProperties: true
     ProxyWarning:
       type: object
-      description: Warning derived from proxy_config. Returned as proxy_warnings on applications and agent routes; the key is absent when nothing is flagged.
+      description: Warning about the proxy settings of an application. Returned as proxy_warnings on applications and agent routes; the key is absent when nothing is flagged. The BOT_ codes only with bot_notices=true.
       properties:
         code:
           type: string
-          description: 'TRUSTED_PROXIES_UNSET: trust_forwarded is true and trusted_proxies is empty, so forwarded headers are trusted from any private peer. TRUSTED_PROXIES_IGNORED: trusted_proxies is set but trust_forwarded is false, so the list has no effect.'
+          description: 'TRUSTED_PROXIES_UNSET: trust_forwarded is true and trusted_proxies is empty, so forwarded headers are trusted from loopback and private peers only; a proxy with a public address, such as a CDN, is not trusted until it is listed. TRUSTED_PROXIES_IGNORED: trusted_proxies is set but trust_forwarded is false, so the list has no effect. CHALLENGE_SKIPPED_BEHIND_PROXY: the challenge is on and skips local clients, trust_forwarded is false, and requests of the last day reached the agent from a local address with forwarded headers, so nobody is challenged; this one depends on traffic, and only the app, the app list, the app update and the agent routes return it. CLIENTS_SHARE_ONE_ADDRESS: trust_forwarded is false and requests of the last day came through a proxy (from a local address with forwarded headers, or all of at least 20 with such headers), so all clients have one address for rate limits, lockouts and blocks; CHALLENGE_SKIPPED_BEHIND_PROXY stands in for it. CRAWLERS_FROM_OTHER_ADDRESSES: verify_crawler_addresses and the challenge are on, and on the host name that gets most recent requests naming Googlebot or Bingbot, all of them come from outside the published addresses and none was challenged for it, so they pass by name there; the message names that host name. The agent checks each host name on its own. CRAWLERS_CHALLENGED_BY_ADDRESS: with the same two settings on, requests of the last 24 hours that name Googlebot or Bingbot were challenged because they came from outside its published addresses, and no request of that crawler from a published address came after the last of them; the message has their number. Both depend on traffic in the same way. BOT_PROGRAMS_REFUSED: the bot score or the check refused programs (a User-Agent at an address) in the last 7 days that no member has looked at; the message has their number. BOT_SEARCH_ENGINE_REFUSED: the same for a request whose User-Agent names a search engine, one warning for each engine. Both go once POST .../apps/{appId}/bots/seen is called, and only apps with proxy_config.bot_block have them. SETTINGS_REFUSED: the WAF agent did not take the newest settings of the application and runs the ones before, and later changes of the application wait too, or it serves the application on the address before because it cannot listen on the new one, with all other settings applied; the message has the cause. APP_NOT_SERVED: the same, and the agent has no settings before them. POLICY_NEEDS_NEWER_AGENT: the agent is older than 2.4.0 and ignores choices that the policy or the custom tuning rules of the application hold, such as an exemption for a field; the message names them.'
           maxLength: 64
           enum:
             - TRUSTED_PROXIES_UNSET
             - TRUSTED_PROXIES_IGNORED
+            - CHALLENGE_SKIPPED_BEHIND_PROXY
+            - CLIENTS_SHARE_ONE_ADDRESS
+            - CRAWLERS_FROM_OTHER_ADDRESSES
+            - CRAWLERS_CHALLENGED_BY_ADDRESS
+            - BOT_PROGRAMS_REFUSED
+            - BOT_SEARCH_ENGINE_REFUSED
+            - SETTINGS_REFUSED
+            - APP_NOT_SERVED
+            - POLICY_NEEDS_NEWER_AGENT
         message:
           type: string
           description: English sentence ready to display.
-          maxLength: 512
+          maxLength: 1024
       required:
         - code
         - message
@@ -30336,7 +32153,7 @@ components:
       properties:
         field:
           type: string
-          description: 'Event field to test. Numeric fields: severity (0..4), port (0..65535), uid, gid, addr_family, flags, detail, ret_val (non-negative integers; ret_val is the syscall result, which exit events, enforcement and an open whose agent records the result set; an open without a recorded result carries 0, so ret_val gte 0 drops only an open reported as failed). Boolean fields: is_container, exe_verified (true when the kernel saw the process in the agent-verified protected set; use it instead of comm to drop events safely). All others are strings; args is the destination of a rename, cleaned like filename; a rule with a condition on it must also have event_name eq rename, or it is refused.'
+          description: 'Event field to test. Numeric fields: severity (0..4), port (0..65535), uid, gid, addr_family, flags, detail, ret_val (non-negative integers; ret_val is the syscall result, which exit events, enforcement and an open whose agent records the result set; an open without a recorded result carries 0, so ret_val gte 0 drops only an open reported as failed). Boolean fields: is_container, exe_verified (true when the kernel saw the process in the agent-verified protected set; use it instead of comm to drop events safely). All others are strings; exe_path (the path of the program) matches only an event whose agent confirmed that the program is the file at that path on the host, runs in the host''s own mount namespace, and that only root can change it (exe_on_host): an event without that matches no operator, neq and not_in included; args is the destination of a rename, cleaned like filename; a rule with a condition on it must also have event_name eq rename, or it is refused. behaviour names a check of what a service does (login_service, server_start, script_host, temporary_start, made_permanent); only the built-in rules use it, and a rule of your own with it is refused.'
           enum:
             - comm
             - parent_comm
@@ -30356,8 +32173,10 @@ components:
             - ret_val
             - is_container
             - exe_verified
+            - exe_path
             - container_image
             - container_name
+            - behaviour
         op:
           type: string
           description: 'Operator. eq, neq: any field. in, not_in: non-empty array of values of the field type. gte, lte: numeric fields. bit_and, bit_none: only flags and detail. contains, starts_with, glob: string fields only (glob uses path.Match syntax). starts_with_any: string fields only, a non-empty array of prefixes; matches when the field starts with any of them.'
@@ -32004,6 +33823,12 @@ components:
         grandparent_comm:
           type: string
           description: Grandparent process name.
+        exe_path:
+          type: string
+          description: Path of the program the process runs. Omitted when the agent did not send one (an older agent, or a process already gone).
+        exe_on_host:
+          type: boolean
+          description: The program is the file at exe_path on the host, runs in the host's own mount namespace, and only root can change the file or a folder on the way. Omitted when false.
         container_id:
           type: string
           description: Container ID, when the process runs in a container.
@@ -32547,6 +34372,11 @@ components:
         - history
         - total
       additionalProperties: false
+    OwnPages:
+      type: array
+      description: The keys of rules_json.challenge (custom_js_challenge_html, custom_click_puzzle_html, custom_block_html and the other custom_* templates) whose text is the customer's own, sorted. A template that is empty or holds a built-in text of any release, whitespace at the ends ignored, is not among them. A read fills an empty template with the built-in text, so the document alone does not say. Beside rules_json, never inside it. Answered by the reads and the saves (PUT), not by rollback or reset.
+      items:
+        type: string
     WafConfigRead:
       type: object
       description: Read of a WAF configuration, project-wide (GET /config) or of one application (GET .../routes/{appId}/config). Readers below member receive rules_json with credential values blanked (siem.webhook_url, challenge.secret_key, aes_key and response_decrypt_aes in path exceptions); the *_set flags show which values exist. generation, updated_at and source appear on the application read only.
@@ -32575,6 +34405,8 @@ components:
         aes_keys_set:
           type: boolean
           description: A path exception holds an aes_key or response_decrypt_aes.
+        own_pages:
+          $ref: '#/components/schemas/OwnPages'
         generation:
           type: integer
           description: Bundle generation of the per-app configuration row (0 when the app inherits the project).
@@ -32597,6 +34429,7 @@ components:
         - webhook_url_set
         - challenge_secret_key_set
         - aes_keys_set
+        - own_pages
       additionalProperties: false
     WafConfigReset:
       type: object
@@ -32614,6 +34447,8 @@ components:
           type: integer
           description: The new revision of the application configuration.
           format: int64
+        bundle_warning:
+          $ref: '#/components/schemas/BundleWarning'
       required:
         - ok
         - source
@@ -32630,6 +34465,10 @@ components:
           type: integer
           description: The new revision of the configuration.
           format: int64
+        own_pages:
+          $ref: '#/components/schemas/OwnPages'
+        bundle_warning:
+          $ref: '#/components/schemas/BundleWarning'
       required:
         - ok
         - config_revision
@@ -32750,6 +34589,35 @@ components:
             - weak
             - null
           description: 'How strong the detection behind the decision was, derived on read and never stored. block: the action is block or monitor, or engines_log_only is not empty (a blocking detection held back as LOG). weak: a LOG with a category and no engine in engines_log_only. null: no detection stands behind the decision (an allow, a challenge, a LOG without a category).'
+        bot_score:
+          type: integer
+          description: Points the bot score gave the request; 100 and more counts as a bot. 0 when no sign counted or the agent has no score.
+        bot_signs:
+          type: string
+          description: 'The signs of the request, comma separated, each name, name:points or tls.tool:points:tool:ja4 (docs/agent-protocol.md). check.name is what the browser check saw, check.refused that it refused the visitor or would have, check.not_shown that the request could not show the check and passed.'
+        good_bot:
+          type: string
+          description: Name of the good bot entry that matched; empty when none.
+        request_id:
+          type: string
+          description: The ID on the block page or check page of the request; empty when the answer carried none.
+        signed_in:
+          type: boolean
+          description: The request carried a session cookie.
+        tuning_components:
+          type: array
+          description: 'The fields of the request body that an exemption for a field (tuning effect skip_semantic_in_target) can name: json:<pointer>, form:<name> or multipart:<name>. The place of the field only, never its value. The name comes from the sender of the request: show it as text. Absent when the WAF agent did not work it out.'
+          maxItems: 8
+          items:
+            type: string
+            maxLength: 256
+        tuning_engines:
+          type: array
+          description: The engine keys that refuse those fields. Absent when tuning_components is absent.
+          maxItems: 20
+          items:
+            type: string
+            maxLength: 32
       required:
         - id
         - agent_id
@@ -32778,6 +34646,11 @@ components:
         - engines_log_only
         - status
         - strength
+        - bot_score
+        - bot_signs
+        - good_bot
+        - request_id
+        - signed_in
       additionalProperties: false
     WafDecisionEvent:
       type: object
@@ -32888,6 +34761,35 @@ components:
             - weak
             - null
           description: 'How strong the detection behind the decision was: block, weak or null, as on a stored row (see WafDecision).'
+        bot_score:
+          type: integer
+          description: Points the bot score gave the request; 100 and more counts as a bot. 0 when no sign counted or the agent has no score.
+        bot_signs:
+          type: string
+          description: 'The signs of the request, comma separated, each name, name:points or tls.tool:points:tool:ja4 (docs/agent-protocol.md). check.name is what the browser check saw, check.refused that it refused the visitor or would have, check.not_shown that the request could not show the check and passed.'
+        good_bot:
+          type: string
+          description: Name of the good bot entry that matched; empty when none.
+        request_id:
+          type: string
+          description: The ID on the block page or check page of the request; empty when the answer carried none.
+        signed_in:
+          type: boolean
+          description: The request carried a session cookie.
+        tuning_components:
+          type: array
+          description: 'The fields of the request body that an exemption for a field (tuning effect skip_semantic_in_target) can name: json:<pointer>, form:<name> or multipart:<name>. The place of the field only, never its value. The name comes from the sender of the request: show it as text. Absent when the WAF agent did not work it out.'
+          maxItems: 8
+          items:
+            type: string
+            maxLength: 256
+        tuning_engines:
+          type: array
+          description: The engine keys that refuse those fields. Absent when tuning_components is absent.
+          maxItems: 20
+          items:
+            type: string
+            maxLength: 32
       required:
         - ts_unix
         - method
@@ -32901,6 +34803,11 @@ components:
         - engines_off
         - engines_log_only
         - strength
+        - bot_score
+        - bot_signs
+        - good_bot
+        - request_id
+        - signed_in
       additionalProperties: false
     WafDecisionFeedback:
       type: object
@@ -33075,6 +34982,12 @@ components:
           type: string
           enum: [waf, kernel]
           description: '`waf` (default, also when missing or empty) blocks in WAFio only; `kernel` also drops every packet from the client address at the host firewall (all ports, SSH included) until the block ends. Behind a CDN or a proxy on another machine only the WAFio block applies. Save rejects other values.'
+        ipv6_network:
+          type: boolean
+          description: Count and block an IPv6 client by its /64 network. Absent or false = by its full address.
+        count_window_sec:
+          type: integer
+          description: The count of blocked requests of a client starts again when this many seconds have passed since it began. Save requires 0 or 3600-2592000. Absent or 0 = it never starts again. A new project starts with 86400. An agent before 2.4.0 ignores it.
       additionalProperties: true
     WafRulesBotProtection:
       type: object
@@ -33145,7 +35058,13 @@ components:
           description: Detect tools that send a browser User-Agent without browser headers.
         block_ai_crawlers:
           type: boolean
-          description: Block AI scrapers (GPTBot, ClaudeBot, Bytespider and others).
+          description: 'Block AI scrapers (GPTBot, ClaudeBot, Bytespider and others). When false, a name on the built-in User-Agent list, such as GPTBot, still counts as a bot; ua_allowlist lets it through.'
+        good_bots:
+          type: array
+          maxItems: 100
+          description: 'Programs let through the bot score, the browser check and, where chosen, the rate limits. Read by an agent with bot_score, whether enabled is true or not. A save refuses a key an entry does not have. A save without the key keeps the stored list; send [] to clear it.'
+          items:
+            $ref: '#/components/schemas/GoodBot'
       additionalProperties: true
     WafRulesCategory:
       type: object
@@ -33201,23 +35120,74 @@ components:
         template_version:
           type: integer
           description: Version of the built-in block and challenge pages last applied; set by the control plane on save.
+        page_status:
+          type: integer
+          description: HTTP status of the challenge page; absent = 200. A save without the key keeps the stored value; send 200 to go back.
+          enum:
+            - 200
+            - 403
         allow_local_ips:
           type: boolean
           description: false challenges private and loopback addresses like any other client; absent or true lets them bypass.
+        follow_mode:
+          type: boolean
+          description: When true, an application in Monitor mode records the challenge and forwards the request. Absent or false answers with the challenge page in Monitor mode as well. New projects have true.
         ip_rep_enabled:
           type: boolean
           description: Enable FireHOL IP reputation checks.
         ip_rep_block_level1:
           type: boolean
-          description: Block level 1 addresses (default true); false challenges instead.
+          description: true blocks level 1 addresses. Absent or false challenges them; new projects have true.
         ip_rep_block_level2:
           type: boolean
           description: Block level 2 addresses; false (default) challenges instead.
         good_bot_allowlist:
           type: array
-          description: 'User-Agent patterns of known crawlers that skip the challenge. A save takes at most 2000 entries of 1024 bytes.'
+          description: 'User-Agent patterns of known crawlers that skip the challenge. For an application with proxy_config.verify_crawler_addresses, an entry that names Googlebot or Bingbot also needs the crawler''s published address. A save takes at most 2000 entries of 1024 bytes.'
           items:
             type: string
+        custom_js_challenge_html:
+          type: string
+          description: 'HTML of the browser check page. Empty means the built-in page. Placeholders such as {{WAFIO_MESSAGE}} are filled in by the agent.'
+        custom_click_puzzle_html:
+          type: string
+          description: 'HTML of the click check page. Empty means the built-in page. Placeholders such as {{WAFIO_MESSAGE}} are filled in by the agent.'
+        custom_ip_rep_block_html:
+          type: string
+          description: 'HTML of the IP reputation block page. Empty means the built-in page. Placeholders such as {{WAFIO_MESSAGE}} are filled in by the agent.'
+        custom_block_html:
+          type: string
+          description: 'HTML of the WAF block page. Empty means the built-in page. Placeholders such as {{WAFIO_MESSAGE}} are filled in by the agent.'
+        custom_policy_block_html:
+          type: string
+          description: 'HTML of the policy block page. Empty means the built-in page. Placeholders such as {{WAFIO_MESSAGE}} are filled in by the agent.'
+        custom_geo_block_html:
+          type: string
+          description: 'HTML of the country block page. Empty means the built-in page. Placeholders such as {{WAFIO_MESSAGE}} are filled in by the agent.'
+        custom_waf_block_json:
+          type: string
+          description: Body of the WAF block answer, used when waf_block_format is json. Empty means the built-in answer.
+        custom_policy_block_json:
+          type: string
+          description: Body of the policy block answer, used when policy_block_format is json. Empty means the built-in answer.
+        custom_geo_block_json:
+          type: string
+          description: Body of the country block answer, used when geo_block_format is json. Empty means the built-in answer.
+        custom_ip_rep_block_json:
+          type: string
+          description: Body of the IP reputation block answer, used when ip_rep_block_format is json. Empty means the built-in answer.
+        custom_waf_block_xml:
+          type: string
+          description: Body of the WAF block answer, used when waf_block_format is xml. Empty means the built-in answer.
+        custom_policy_block_xml:
+          type: string
+          description: Body of the policy block answer, used when policy_block_format is xml. Empty means the built-in answer.
+        custom_geo_block_xml:
+          type: string
+          description: Body of the country block answer, used when geo_block_format is xml. Empty means the built-in answer.
+        custom_ip_rep_block_xml:
+          type: string
+          description: Body of the IP reputation block answer, used when ip_rep_block_format is xml. Empty means the built-in answer.
         waf_block_format:
           type: string
           description: Response format of the WAF block page.
@@ -33315,10 +35285,13 @@ components:
           description: IP addresses or CIDRs that bypass the country rules.
           items:
             type: string
+        block_unknown_country:
+          type: boolean
+          description: 'Refuse a public client address the country database has no country for, while allow_countries is not empty. A save without the key keeps the stored value: a stored document without it stays without it, which means false. A policy with nothing stored gets true, as a new project does. A WAF agent older than 2.4.0 ignores it.'
       additionalProperties: true
     WafRulesJson:
       type: object
-      description: 'The WAF configuration document (Go parser engine.parseRuleMapJSON, defaults engine.DefaultRulesJSON). Every top-level key is optional: an absent key, field or threshold means the shipped default, never off; a detector turns off only through an explicit disabled: true. A detection is strong (it blocks) or weak (it logs): the document holds no score thresholds and no base scores. Saves go through the strict validator engine.ValidateRulesJSONForSave; the WAF agent applies engine.ValidateRulesJSON, which drops out-of-range stored values with a log line instead of rejecting the bundle. Both reject an object with two keys that differ only in letter case. Deeper parts of the document stay open (additionalProperties true); the Go types named in each description are the reference. WAFio v2 ships the Rust WAF agent only. A document stored by v1 loads, displays and saves: its legacy keys are accepted on every read and save, never refused, and rewritten when the document is saved, when it is read for the editor and in every bundle (the stored document is not rewritten): request_body_in_memory_limit and response_body_limit are removed; semantic_policies.skip_coraza_when_clean is removed whatever it holds; disable_semantic and disable_rule_based, in semantic_policies and in each path exception, are replaced by one key, inspection_off (a true disable_semantic, alone or with disable_rule_based, becomes inspection_off true; a disable_rule_based alone is removed); thresholds is removed (when its effective log value is not below its block value, semantic_policies.record_weak_detections becomes false; in bot protection score mode its block value becomes bot_protection.score_threshold); base_score is removed from every engine of semantic_policies and of a path semantic_override and from every category (a base_score of 0 on an engine becomes disabled: true on that engine, and a category base_score of 0 does the same on each engine that falls back to the category and has no base_score of its own); a category left empty is removed, and categories with it when nothing else is in it; path_exceptions[].rule_override is removed; path_exceptions[].tuning.effect.skip_crs is removed; weaken is removed from the effect of path tuning and of custom tuning rules (a weaken that lowered scores, with a multiplier below 1, or raised the block threshold, with a positive block delta, becomes effect.action: log; any other weaken is dropped). The default document and a new project carry none of these keys. Accepted and ignored without being rewritten: the categories RFI, Method, Generic, Scanner, Protocol, Multipart and SessionFixation, and sensitivity, confidence and disabled of every category (they lose their base_score like the others). A tuning rule scoped to the engine crs is left out of the bundle, scan_mode crs_only and semantic_only are read as default (stored as default), skip_semantic ["*"] and scan_mode disabled switch inspection off for the matched requests. A save also refuses an unknown key under semantic_policies and an engine field that has no effect (see WafRulesSemanticPolicies). The engine switches stay: semantic_policies.<engine>.disabled, a path semantic_override.<engine>.disabled and tuning skip_semantic accept the twenty engine keys sql, xss, cmd, php, python, lfi, ssrf, java, nosql, ssti, xxe, deser, ldap, proto_pollution, jwt, graphql, header_injection, open_redirect, prompt_injection and anomaly; "*" covers all of them (the key is disabled, there is no enabled key). The same keys take action: block (default) or log, which turns a blocking detection of that engine into a LOG decision (see WafRulesSemanticPolicy); a save rejects any other value naming the key.'
+      description: 'The WAF configuration document (Go parser engine.parseRuleMapJSON, defaults engine.DefaultRulesJSON). Every top-level key is optional: an absent key, field or threshold means the shipped default, never off (geo.block_unknown_country is the exception, see WafRulesGeo); a detector turns off only through an explicit disabled: true. A detection is strong (it blocks) or weak (it logs): the document holds no score thresholds and no base scores. Saves go through the strict validator engine.ValidateRulesJSONForSave; the WAF agent applies engine.ValidateRulesJSON, which drops out-of-range stored values with a log line instead of rejecting the bundle. Both reject an object with two keys that differ only in letter case. Deeper parts of the document stay open (additionalProperties true); the Go types named in each description are the reference. WAFio v2 ships the Rust WAF agent only. A document stored by v1 loads, displays and saves: its legacy keys are accepted on every read and save, never refused, and rewritten when the document is saved, when it is read for the editor and in every bundle (the stored document is not rewritten): request_body_in_memory_limit and response_body_limit are removed; semantic_policies.skip_coraza_when_clean is removed whatever it holds; disable_semantic and disable_rule_based, in semantic_policies and in each path exception, are replaced by one key, inspection_off (a true disable_semantic, alone or with disable_rule_based, becomes inspection_off true; a disable_rule_based alone is removed); thresholds is removed (when its effective log value is not below its block value, semantic_policies.record_weak_detections becomes false; in bot protection score mode its block value becomes bot_protection.score_threshold); base_score is removed from every engine of semantic_policies and of a path semantic_override and from every category (a base_score of 0 on an engine becomes disabled: true on that engine, and a category base_score of 0 does the same on each engine that falls back to the category and has no base_score of its own); a category left empty is removed, and categories with it when nothing else is in it; path_exceptions[].rule_override is removed; path_exceptions[].tuning.effect.skip_crs is removed; weaken is removed from the effect of path tuning and of custom tuning rules (a weaken that lowered scores, with a multiplier below 1, or raised the block threshold, with a positive block delta, becomes effect.action: log; any other weaken is dropped). The default document and a new project carry none of these keys. Accepted and ignored without being rewritten: the categories RFI, Method, Generic, Scanner, Protocol, Multipart and SessionFixation, and sensitivity, confidence and disabled of every category (they lose their base_score like the others). A tuning rule scoped to the engine crs is left out of the bundle, scan_mode crs_only and semantic_only are read as default (stored as default), skip_semantic ["*"] and scan_mode disabled switch inspection off for the matched requests. A save also refuses an unknown key under semantic_policies and an engine field that has no effect (see WafRulesSemanticPolicies). The engine switches stay: semantic_policies.<engine>.disabled, a path semantic_override.<engine>.disabled and tuning skip_semantic accept the twenty engine keys sql, xss, cmd, php, python, lfi, ssrf, java, nosql, ssti, xxe, deser, ldap, proto_pollution, jwt, graphql, header_injection, open_redirect, prompt_injection and anomaly; "*" covers all of them (the key is disabled, there is no enabled key). The same keys take action: block (default) or log, which turns a blocking detection of that engine into a LOG decision (see WafRulesSemanticPolicy); a save rejects any other value naming the key.'
       properties:
         thresholds:
           $ref: '#/components/schemas/WafRulesThresholds'
@@ -33349,7 +35322,7 @@ components:
           $ref: '#/components/schemas/WafRulesWebSocket'
         path_exceptions:
           type: array
-          description: 'Per-path exceptions, at most 50. Evaluated by specificity: exact, then longer prefixes, then regex.'
+          description: 'Per-path exceptions, at most 50. Evaluated by specificity: exact paths first, then prefixes and regular expressions together, the longer text first. The first match decides alone about block, ip_rules, inspection, engine overrides and tuning: what a less specific exception says about them does not hold there, unless that exception has access_below (block and ip_rules only). rate_limit, body_size_limit and field_rules come from the first match that has one; login_protection of every match holds.'
           items:
             $ref: '#/components/schemas/WafRulesPathException'
           maxItems: 50
@@ -33379,9 +35352,17 @@ components:
         max_requests:
           type: integer
           description: Requests per window. Save requires 1-100000 when enabled.
+        max_requests_per_address:
+          type: integer
+          minimum: 0
+          maximum: 1000000
+          description: A second limit that counts by client address alone, with the same window, allow_ips and switch; absent or 0 = none. A save without the key keeps the stored value; send 0 to clear it.
         window_sec:
           type: integer
           description: Window length in seconds. Save requires 1-86400 when enabled.
+        ipv6_network:
+          type: boolean
+          description: Count an IPv6 client by its /64 network. Absent or false = by its full address.
         key_fields:
           type: array
           description: 'Composite key fields (AND): remote_addr, user_agent, host, request_id or header:Header-Name. Save rejects other values.'
@@ -33449,11 +35430,11 @@ components:
               type:
                 - object
                 - 'null'
-              description: Request components the tuning applies to. null or absent means the whole request.
+              description: The fields that effect.skip_semantic_in_target names, as in a custom tuning rule. With any other effect it is kept in storage and not applied, and the effect covers the whole request.
               properties:
                 components:
                   type: array
-                  description: 'Request components the effect is limited to; empty = whole request. A save takes at most 256, each at most 2048 bytes.'
+                  description: 'With effect.skip_semantic_in_target: 1 to 8 names, each json:<pointer>, form:<name> or multipart:<name> of at most 256 bytes. With any other effect: empty, or request.'
                   items:
                     type: string
                 match:
@@ -33466,7 +35447,12 @@ components:
               properties:
                 skip_semantic:
                   type: array
-                  description: Semantic engine names to skip, or *.
+                  description: Semantic engine names to skip for the whole request, or *.
+                  items:
+                    type: string
+                skip_semantic_in_target:
+                  type: array
+                  description: Engine keys that read the fields in target.components as empty, as in a custom tuning rule. A tuning that holds it has no skip_semantic, action or weaken. A WAF agent older than 2.4.0 switches nothing off for it.
                   items:
                     type: string
                 action:
@@ -33546,6 +35532,15 @@ components:
               description: Reason shown in logs, at most 200 characters.
               maxLength: 200
           additionalProperties: true
+        access_below:
+          type: boolean
+          description: 'true: block and ip_rules of this exception also hold on a path that a more specific exception decides, unless that one brings the same setting itself or has access_open. Absent or false: they hold only where this exception decides, as before v2.4.0. A WAF agent older than v2.4.0 ignores the key.'
+        access_open:
+          type: boolean
+          description: 'true: block and ip_rules of less specific exceptions with access_below do not hold on this path, for example for a health check or a webhook below a blocked path.'
+        match_script:
+          type: boolean
+          description: 'true: on a FastCGI application, an exemption whose match is regex and whose pattern ends in a file ending (\.css$, \.jpe?g$, \.(css|js)$) holds only when the path of the script that runs matches it too, and not when the agent cannot tell that script. Rules with block or ip_rules, other patterns and HTTP backends are not affected. Absent or false: the request path alone decides, as before v2.4.0. A WAF agent older than v2.4.0 ignores the key.'
         rate_limit:
           type: object
           description: Fixed-window per-client rate limit (429).
@@ -33560,6 +35555,9 @@ components:
               description: Window in seconds, 1-86400.
               minimum: 1
               maximum: 86400
+            ipv6_network:
+              type: boolean
+              description: Count an IPv6 client by its /64 network. Absent or false = by its full address.
           additionalProperties: true
         field_rules:
           type: array
@@ -33573,7 +35571,7 @@ components:
                 description: JSON dot path (user.email; keys case-insensitive, arrays walked at any level; encrypt_aes encrypts a named array or object as one value, decrypt_aes decrypts each element), or a form/multipart field name (case-insensitive, PHP spellings, field[] elements) or its dot path through bracket names (employees.photo matches employees[0][photo]).
               source:
                 type: string
-                description: Request body type, matched on Content-Type — body.json (application/json), urlencoded (application/x-www-form-urlencoded), multipart (multipart/form-data), form (urlencoded or multipart) or any (all three). query and header are accepted but not applied by the agent.
+                description: Request body type, matched on Content-Type — body.json (application/json), urlencoded (application/x-www-form-urlencoded), multipart (multipart/form-data), form (urlencoded or multipart) or any (all three). The agent applies a rule with another source to nothing, so a save refuses a new one.
               action:
                 type: string
                 description: mask, encrypt_aes or decrypt_aes.
@@ -33589,6 +35587,13 @@ components:
                 description: HTTP methods the rule applies to; empty = all.
                 items:
                   type: string
+              on_failure:
+                type: string
+                description: 'For encrypt_aes: what happens to a request whose field cannot be encrypted, for example a compressed or unreadable body, or JSON or a form that holds the field under another content type. forward (default) sends it on as it came; refuse refuses it in Block mode and records it in Monitor mode. A WAF agent older than v2.4.0 always forwards.'
+                enum:
+                  - ''
+                  - forward
+                  - refuse
             additionalProperties: true
         response_decrypt_aes:
           type: string
@@ -33639,7 +35644,14 @@ components:
           description: 'Default true: a weak detection (one that logs, with a category) is recorded as a LOG decision. false lets it through without a decision row. A save refuses any other value, naming the key. A v1 document whose effective thresholds.log is not below thresholds.block gets false when it is saved or sent to an agent. The Rust WAF agent applies it.'
         on_uninspected:
           type: string
-          description: 'What a request gets when part of it was inspected by no engine: log (default, an allow becomes LOG) or block (an allow or LOG becomes BLOCK, except load-induced gaps and operator choices, which stay LOG). Save rejects other values.'
+          description: 'What a request gets when part of it was inspected by no engine: log (default, an allow becomes LOG) or block (an allow or LOG becomes BLOCK, except load-induced gaps and operator choices, which stay LOG). Long honest requests can be refused too. Save rejects other values.'
+          enum:
+            - ''
+            - log
+            - block
+        on_decompress_limit:
+          type: string
+          description: 'What a compressed request body gets when unpacking it stops at a limit that depends on the request alone: more than 256 KiB and more than 100 times its size on the wire, more than 8 MiB or max_body_bytes of the application when that is smaller, or more than 3 stacked codings. log (default, it is forwarded with the coverage note body_decompress_limit) or block. The shared memory budget, which depends on the load, is not covered, and a path that is not inspected neither, nor a body of a binary content type whose unpacked start is no text. In Monitor mode nothing is refused. Save rejects other values. A WAF agent older than v2.4.0 ignores the key.'
           enum:
             - ''
             - log
@@ -33789,11 +35801,15 @@ components:
               minimum: 0
             max_binary_bytes:
               type: integer
-              description: Largest binary frame in bytes; 0 = default.
+              description: Largest binary frame in bytes; 0 = default. A binary frame that holds text, such as JSON, is held to max_text_bytes.
               minimum: 0
             max_messages_per_min:
               type: integer
               description: Messages per minute per connection; 0 = default.
+              minimum: 0
+            max_connections:
+              type: integer
+              description: Most WebSocket connections of the application open at once; absent or 0 = no limit. A handshake over it is answered 503. A WAF agent older than 2.4.0 has no such limit. max_conns of proxy_config does not count WebSocket connections.
               minimum: 0
           additionalProperties: true
       additionalProperties: true
@@ -33926,6 +35942,9 @@ components:
           type: string
           description: When the request stops waiting for acknowledgements.
           format: date-time
+        host_firewall:
+          type: boolean
+          description: Present and true when the block policy also drops clients at the host firewall (block_policy.target kernel). The WAF agent lifts its own block. The host firewall can go on dropping the address until the block ends, unless the address is on its Allowlist.
       required:
         - command_id
         - status

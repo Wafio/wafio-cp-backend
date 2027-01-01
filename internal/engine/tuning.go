@@ -82,7 +82,9 @@ func matchTuningScope(s *TuningScope, ctx *WAFRuleContext) bool {
 		return true
 	}
 	or := strings.ToLower(strings.TrimSpace(s.Logic)) == "or"
-	held, _ := conditionsHold(s.Conditions, or, ctx, func(c *RuleCondition) bool { return evalCondition(c, ctx) })
+	held, _ := holdInRuns(ctx, false, or && len(s.Conditions) > 1, func(ctx *WAFRuleContext) (bool, bool) {
+		return conditionsHold(s.Conditions, or, ctx, func(c *RuleCondition) bool { return evalCondition(c, ctx) })
+	})
 	// A tuning rule exempts: not on the body after a budget of it ran out.
 	return held && !ctx.bodyBudgetSpent(s.Conditions)
 }

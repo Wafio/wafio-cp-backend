@@ -73,7 +73,7 @@ func TestDBAgentScriptRulesInAgentReads(t *testing.T) {
 		{"no script rules", &no, "false"},
 		{"replaced by an old agent", nil, "null"},
 	} {
-		if err := f.repo.EBPF.UpdateAgentFeatures(ctx, f.project, agentID, tc.store, nil, nil, nil, true); err != nil {
+		if err := f.repo.EBPF.UpdateAgentFeatures(ctx, f.project, agentID, tc.store, nil, nil, nil, nil, true); err != nil {
 			t.Fatal(err)
 		}
 		for read, got := range reads() {
@@ -121,7 +121,7 @@ func (c *capsFixture) fresh(t *testing.T) map[string]any {
 
 func (c *capsFixture) setScripts(t *testing.T, v *bool) {
 	t.Helper()
-	if err := c.repo.EBPF.UpdateAgentFeatures(context.Background(), c.project, c.agentID, v, nil, nil, nil, true); err != nil {
+	if err := c.repo.EBPF.UpdateAgentFeatures(context.Background(), c.project, c.agentID, v, nil, nil, nil, nil, true); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -283,6 +283,7 @@ func TestDBDashboardShapedConfigSaves(t *testing.T) {
 			map[string]any{"path": "/engine", "match": "exact", "semantic_override": map[string]any{
 				"cmd": map[string]any{"disabled": true}, "open_redirect": map[string]any{"disabled": true}}},
 		},
+		"geo": map[string]any{"block_unknown_country": true},
 	}
 	wantStatus(t, "project, no sensitivity", c.putProjectBody(t, map[string]any{"rules_json": r}), fiber.StatusOK, "")
 	stored := c.storedProjectRules(t)
@@ -325,30 +326,52 @@ func keyPaths(v any) []string {
 	return slices.Compact(out)
 }
 
-// A new project stores the default document, and saving it unchanged is a no-op, the challenge template
-// version included (TestDefaultChallengeTemplateVersionIsCurrent).
-func TestDBNewProjectStoresTheDefaultKeySet(t *testing.T) {
+// A new project stores the document for new projects with a signing secret of its own, and saving it
+// unchanged is a no-op, the challenge template version included.
+func TestDBNewProjectStoresTheNewProjectDocument(t *testing.T) {
 	f := newDBFixture(t)
-	created := call(t, f.app, http.MethodPost, "/api/projects", f.tokens["owner"], map[string]any{"name": "default-" + uuid.NewString()[:8]})
-	wantStatus(t, "create project", created, fiber.StatusCreated, "")
-	id, _ := created.body["id"].(string)
-	t.Cleanup(func() { _ = f.repo.Project.DeleteByID(context.Background(), id) })
+	secrets := map[any]bool{}
+	for range 2 {
+		created := call(t, f.app, http.MethodPost, "/api/projects", f.tokens["owner"], map[string]any{"name": "new-" + uuid.NewString()[:8]})
+		wantStatus(t, "create project", created, fiber.StatusCreated, "")
+		id, _ := created.body["id"].(string)
+		t.Cleanup(func() { _ = f.repo.Project.DeleteByID(context.Background(), id) })
 
-	var def any
-	if err := json.Unmarshal(engine.DefaultRulesJSON(), &def); err != nil {
-		t.Fatal(err)
+		var want map[string]any
+		if err := json.Unmarshal(engine.NewProjectRulesJSON(), &want); err != nil {
+			t.Fatal(err)
+		}
+		url := "/api/projects/" + id + "/config"
+		got := call(t, f.app, http.MethodGet, url, f.tokens["owner"], nil)
+		doc, _ := got.body["rules_json"].(map[string]any)
+		challenge, _ := doc["challenge"].(map[string]any)
+		secret, _ := challenge["secret_key"].(string)
+		if len(secret) < 26 {
+			t.Fatalf("challenge.secret_key is %d characters", len(secret))
+		}
+		secrets[secret] = true
+		want["challenge"].(map[string]any)["secret_key"] = secret
+		if !reflect.DeepEqual(doc, want) {
+			t.Fatalf("stored document:\n got  %v\n want %v", keyPaths(doc), keyPaths(want))
+		}
+		wantStatus(t, "save unchanged", call(t, f.app, http.MethodPut, url, f.tokens["owner"], map[string]any{
+			"expected_revision": got.body["config_revision"], "rules_json": doc,
+		}), fiber.StatusOK, "")
+		again := call(t, f.app, http.MethodGet, url, f.tokens["owner"], nil)
+		if !reflect.DeepEqual(again.body["rules_json"], any(want)) {
+			t.Fatalf("saving unchanged changed it:\n got  %v\n want %v", keyPaths(again.body["rules_json"]), keyPaths(want))
+		}
+		var rows, leaked int
+		if err := f.repo.DB.QueryRow(context.Background(), `SELECT count(*), count(*) FILTER (WHERE strpos(metadata::text, $2) > 0)
+			FROM agent_audit WHERE project_id = $1`, id, secret).Scan(&rows, &leaked); err != nil {
+			t.Fatal(err)
+		}
+		if rows == 0 || leaked != 0 {
+			t.Errorf("%d of %d audit rows hold the signing secret", leaked, rows)
+		}
 	}
-	url := "/api/projects/" + id + "/config"
-	got := call(t, f.app, http.MethodGet, url, f.tokens["owner"], nil)
-	if !reflect.DeepEqual(got.body["rules_json"], def) {
-		t.Fatalf("a new project must store the default document:\n got  %v\n want %v", keyPaths(got.body["rules_json"]), keyPaths(def))
-	}
-	wantStatus(t, "save the unchanged default", call(t, f.app, http.MethodPut, url, f.tokens["owner"], map[string]any{
-		"expected_revision": got.body["config_revision"], "rules_json": got.body["rules_json"],
-	}), fiber.StatusOK, "")
-	again := call(t, f.app, http.MethodGet, url, f.tokens["owner"], nil)
-	if !reflect.DeepEqual(again.body["rules_json"], def) {
-		t.Fatalf("saving the unchanged default changed it:\n got  %v\n want %v", keyPaths(again.body["rules_json"]), keyPaths(def))
+	if len(secrets) != 2 {
+		t.Error("two projects got the same signing secret")
 	}
 }
 

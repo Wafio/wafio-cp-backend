@@ -4,7 +4,8 @@
       "allow_ips": [],
       "block_ips": [],
       "allow_countries": [],
-      "block_countries": []
+      "block_countries": [],
+      "block_unknown_country": true
     },
     "siem": {
       "enabled": false,

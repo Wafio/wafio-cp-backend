@@ -39,6 +39,7 @@ func ValidateWebSocketRulesJSON(data []byte) error {
 			MaxTextBytes   int `json:"max_text_bytes"`
 			MaxBinaryBytes int `json:"max_binary_bytes"`
 			MaxMsgsPerMin  int `json:"max_messages_per_min"`
+			MaxConnections int `json:"max_connections"` // open at once; 0 = no limit
 		} `json:"limits"`
 	}
 	if err := json.Unmarshal(raw, &cfg); err != nil {
@@ -77,10 +78,10 @@ func ValidateWebSocketRulesJSON(data []byte) error {
 	if cfg.Limits != nil {
 		var limitFields map[string]json.RawMessage
 		_ = json.Unmarshal(fields["limits"], &limitFields)
-		if err := rejectWebSocketNulls("websocket.limits", limitFields, "max_text_bytes", "max_binary_bytes", "max_messages_per_min"); err != nil {
+		if err := rejectWebSocketNulls("websocket.limits", limitFields, "max_text_bytes", "max_binary_bytes", "max_messages_per_min", "max_connections"); err != nil {
 			return err
 		}
-		for name, value := range map[string]int{"max_text_bytes": cfg.Limits.MaxTextBytes, "max_binary_bytes": cfg.Limits.MaxBinaryBytes, "max_messages_per_min": cfg.Limits.MaxMsgsPerMin} {
+		for name, value := range map[string]int{"max_text_bytes": cfg.Limits.MaxTextBytes, "max_binary_bytes": cfg.Limits.MaxBinaryBytes, "max_messages_per_min": cfg.Limits.MaxMsgsPerMin, "max_connections": cfg.Limits.MaxConnections} {
 			if value < 0 {
 				return fmt.Errorf("websocket.limits.%s must be >= 0", name)
 			}

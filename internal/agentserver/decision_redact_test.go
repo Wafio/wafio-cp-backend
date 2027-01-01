@@ -31,7 +31,7 @@ func TestIngestRedactsOldAgentDecisionSecrets(t *testing.T) {
 	if err := st.Send(&agentv1.AgentMessage{Kind: &agentv1.AgentMessage_Decision{Decision: &agentv1.WAFDecisionEvent{
 		TsUnix: time.Now().Unix(), AppId: "static", Host: "shop.example:443", Method: "GET",
 		Uri: "/search?q=' OR 1=1--&api_key=sk_live_1", RemoteIp: "203.0.113.9", Action: "block", Score: 180,
-		Categories: []string{"SQLi"}, MatchSource: "query:q",
+		Categories: []string{"SQLi", "Policy"}, MatchSource: "query:q",
 		QueryParams: "q=' OR 1=1--&api_key=sk_live_1",
 		RequestHeaders: map[string]string{
 			"X-Api-Key": "sk_live_2", "Authorization": "Basic dXNlcjpwYXNz",

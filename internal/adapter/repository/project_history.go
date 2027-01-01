@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/wafio/wafio-cp-backend/internal/domain"
 	"github.com/wafio/wafio-cp-backend/internal/engine"
 )
@@ -15,8 +16,18 @@ func (p *ProjectRepo) ConfigRevision(ctx context.Context, projectID string) (int
 
 // SaveConfigRevision commits desired defaults, immutable history and bundle
 // generations together. Project row serialization also orders app snapshots.
-func (p *ProjectRepo) SaveConfigRevision(ctx context.Context, projectID, actor string, expected int64, rules []byte, sensitivity int, rollback *int64) (int64, error) {
-	tx, err := p.pool.Begin(ctx)
+func (p *ProjectRepo) SaveConfigRevision(ctx context.Context, projectID, actor string, expected int64, rules []byte, sensitivity int, rollback *int64) (revision int64, err error) {
+	// Every application without rules of its own follows these, so every bundle may change.
+	err = admitted(ctx, p.pool, p.gate, projectID, "", func(tx pgx.Tx) error {
+		revision, err = saveConfigRevision(ctx, tx, projectID, actor, expected, rules, sensitivity, rollback)
+		return err
+	})
+	return revision, err
+}
+
+// saveConfigRevision is SaveConfigRevision on the pool, or as a part of the transaction db.
+func saveConfigRevision(ctx context.Context, db txStarter, projectID, actor string, expected int64, rules []byte, sensitivity int, rollback *int64) (int64, error) {
+	tx, err := db.Begin(ctx)
 	if err != nil {
 		return 0, err
 	}
@@ -55,7 +66,7 @@ func (p *ProjectRepo) SaveConfigRevision(ctx context.Context, projectID, actor s
 	if _, err := tx.Exec(ctx, `INSERT INTO waf_project_config_history(project_id,revision,rules_json,sensitivity,actor_user_id) VALUES($1,$2,$3,$4,$5)`, projectID, current, rules, sensitivity, actor); err != nil {
 		return 0, err
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO waf_agent_bundles(agent_id,generation,updated_at) SELECT id,1,now() FROM agents WHERE deleted_at IS NULL AND project_id=$1 AND kind='waf' ON CONFLICT(agent_id) DO UPDATE SET generation=waf_agent_bundles.generation+1,updated_at=now()`, projectID); err != nil {
+	if _, err := tx.Exec(ctx, `INSERT INTO waf_agent_bundles(agent_id,generation,updated_at) SELECT id,1,now() FROM agents WHERE deleted_at IS NULL AND project_id=$1 AND kind='waf' ORDER BY id ON CONFLICT(agent_id) DO UPDATE SET generation=waf_agent_bundles.generation+1,updated_at=now()`, projectID); err != nil {
 		return 0, err
 	}
 	return current, tx.Commit(ctx)

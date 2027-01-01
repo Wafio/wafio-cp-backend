@@ -99,7 +99,7 @@ func TestDBCustomRuleEachValue(t *testing.T) {
 		if b, ok := support.(bool); ok {
 			v = &b
 		}
-		if err := f.repo.EBPF.UpdateAgentFeatures(ctx, f.project, agentID, nil, nil, nil, v, true); err != nil {
+		if err := f.repo.EBPF.UpdateAgentFeatures(ctx, f.project, agentID, nil, nil, nil, v, nil, true); err != nil {
 			t.Fatal(err)
 		}
 		r := call(t, f.app, http.MethodGet, appURL+"/waf-agent", tok, nil)

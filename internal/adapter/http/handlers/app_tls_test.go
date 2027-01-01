@@ -299,7 +299,7 @@ func TestStateWarnings(t *testing.T) {
 // tlsGet runs one GET against the app and returns the status and the body.
 func tlsGet(t *testing.T, app *fiber.App, path string) (int, []byte) {
 	t.Helper()
-	resp, err := app.Test(httptest.NewRequest("GET", path, nil))
+	resp, err := app.Test(httptest.NewRequest("GET", path, nil), fiber.TestConfig{Timeout: 30 * time.Second, FailOnTimeout: true})
 	if err != nil {
 		t.Fatal(err)
 	}

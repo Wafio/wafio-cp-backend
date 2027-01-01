@@ -1,0 +1,161 @@
+{
+  "by_name": {
+    "action": "downgrade",
+    "conditions": [
+      { "field": "comm", "op": "eq", "value": "useradd" },
+      { "field": "event_name", "op": "in", "value": ["openat"] },
+      { "field": "flags", "op": "bit_none", "value": 579 },
+      { "field": "filename", "op": "not_in", "value": ["/etc/shadow", "/etc/gshadow", "/etc/master.passwd"] }
+    ],
+    "severity_override": 1,
+    "priority": 100
+  },
+  "by_name_setuid": {
+    "action": "downgrade",
+    "conditions": [
+      { "field": "comm", "op": "eq", "value": "sh" },
+      { "field": "event_name", "op": "in", "value": ["setgid", "setuid"] },
+      { "field": "filename", "op": "not_in", "value": ["/etc/shadow", "/etc/gshadow", "/etc/master.passwd"] }
+    ],
+    "severity_override": 1,
+    "priority": 100
+  },
+  "explore": {
+    "action": "suppress",
+    "conditions": [
+      { "field": "comm", "op": "eq", "value": "nginx" },
+      { "field": "event_name", "op": "eq", "value": "openat" }
+    ],
+    "priority": 100
+  },
+  "by_path": [
+    {
+      "comm": "python3",
+      "path": "/usr/bin/python3.12",
+      "technique_id": "T1083",
+      "tactic": "Discovery",
+      "rule": {
+        "action": "downgrade",
+        "conditions": [
+          { "field": "comm", "op": "eq", "value": "python3" },
+          { "field": "exe_path", "op": "eq", "value": "/usr/bin/python3.12" },
+          { "field": "event_name", "op": "in", "value": ["openat"] },
+          { "field": "flags", "op": "bit_none", "value": 579 },
+          { "field": "filename", "op": "not_in", "value": ["/etc/shadow", "/etc/gshadow", "/etc/master.passwd"] }
+        ],
+        "severity_override": 1,
+        "priority": 100
+      }
+    },
+    {
+      "comm": "python",
+      "path": "/opt/venv/bin/python",
+      "technique_id": "T1083",
+      "tactic": "Discovery",
+      "rule": {
+        "action": "downgrade",
+        "conditions": [
+          { "field": "comm", "op": "eq", "value": "python" },
+          { "field": "exe_path", "op": "eq", "value": "/opt/venv/bin/python" },
+          { "field": "event_name", "op": "in", "value": ["openat"] },
+          { "field": "flags", "op": "bit_none", "value": 579 },
+          { "field": "filename", "op": "not_in", "value": ["/etc/shadow", "/etc/gshadow", "/etc/master.passwd"] }
+        ],
+        "severity_override": 1,
+        "priority": 100
+      }
+    },
+    {
+      "comm": "nginx",
+      "path": "/usr/local/nginx/sbin/nginx",
+      "technique_id": "T1083",
+      "tactic": "Discovery",
+      "rule": {
+        "action": "downgrade",
+        "conditions": [
+          { "field": "comm", "op": "eq", "value": "nginx" },
+          { "field": "exe_path", "op": "eq", "value": "/usr/local/nginx/sbin/nginx" },
+          { "field": "event_name", "op": "in", "value": ["openat"] },
+          { "field": "flags", "op": "bit_none", "value": 579 },
+          { "field": "filename", "op": "not_in", "value": ["/etc/shadow", "/etc/gshadow", "/etc/master.passwd"] }
+        ],
+        "severity_override": 1,
+        "priority": 100
+      }
+    },
+    {
+      "comm": "cat",
+      "path": "/usr/bin/cat",
+      "technique_id": "T1083",
+      "tactic": "Discovery",
+      "rule": {
+        "action": "downgrade",
+        "conditions": [
+          { "field": "comm", "op": "eq", "value": "cat" },
+          { "field": "exe_path", "op": "eq", "value": "/usr/bin/cat" },
+          { "field": "event_name", "op": "in", "value": ["openat"] },
+          { "field": "flags", "op": "bit_none", "value": 579 },
+          { "field": "filename", "op": "not_in", "value": ["/etc/shadow", "/etc/gshadow", "/etc/master.passwd"] }
+        ],
+        "severity_override": 1,
+        "priority": 100
+      }
+    },
+    {
+      "comm": "YDService",
+      "path": "/usr/local/qcloud/YunJing/YDEyes/YDService",
+      "technique_id": "T1083",
+      "tactic": "Discovery",
+      "rule": {
+        "action": "downgrade",
+        "conditions": [
+          { "field": "comm", "op": "eq", "value": "YDService" },
+          { "field": "exe_path", "op": "eq", "value": "/usr/local/qcloud/YunJing/YDEyes/YDService" },
+          { "field": "uid", "op": "eq", "value": 0 },
+          { "field": "event_name", "op": "in", "value": ["openat"] },
+          { "field": "flags", "op": "bit_none", "value": 579 },
+          { "field": "filename", "op": "not_in", "value": ["/etc/shadow", "/etc/gshadow", "/etc/master.passwd"] }
+        ],
+        "severity_override": 1,
+        "priority": 1
+      }
+    },
+    {
+      "comm": "agent",
+      "path": "/opt/vendor/agent",
+      "technique_id": "T1083",
+      "tactic": "Discovery",
+      "rule": {
+        "action": "downgrade",
+        "conditions": [
+          { "field": "comm", "op": "eq", "value": "agent" },
+          { "field": "exe_path", "op": "eq", "value": "/opt/vendor/agent" },
+          { "field": "uid", "op": "eq", "value": 0 },
+          { "field": "event_name", "op": "in", "value": ["openat"] },
+          { "field": "flags", "op": "bit_none", "value": 579 },
+          { "field": "filename", "op": "not_in", "value": ["/etc/shadow", "/etc/gshadow", "/etc/master.passwd"] }
+        ],
+        "severity_override": 1,
+        "priority": 1
+      }
+    },
+    {
+      "comm": "bash",
+      "path": "/usr/bin/bash",
+      "technique_id": "T1548.001",
+      "tactic": "Privilege Escalation",
+      "rule": {
+        "action": "downgrade",
+        "conditions": [
+          { "field": "comm", "op": "eq", "value": "bash" },
+          { "field": "exe_path", "op": "eq", "value": "/usr/bin/bash" },
+          { "field": "event_name", "op": "in", "value": ["setgid", "setuid"] },
+          { "field": "filename", "op": "not_in", "value": ["/etc/shadow", "/etc/gshadow", "/etc/master.passwd"] }
+        ],
+        "severity_override": 1,
+        "priority": 100
+      }
+    }
+  ],
+  "program_names": ["apache2", "bash", "caddy", "dash", "httpd", "ksh", "lighttpd", "lua", "nginx", "perl", "php", "python", "python3", "ruby", "sh", "zsh"]
+}

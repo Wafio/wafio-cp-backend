@@ -154,7 +154,7 @@ func TestRedactDecisionBody(t *testing.T) {
 			"--XB\r\nContent-Disposition: form-data; name=\"password\"\r\n\r\n" + red},
 		{"raw multipart exact field", "--XB\r\nContent-Disposition: form-data; name=\"password\"\r\n\r\n|id\r\n--XB--", "multipart/form-data; boundary=XB", exactMatch("body:password", "RCE"),
 			"--XB\r\nContent-Disposition: form-data; name=\"password\"\r\n\r\n|id\r\n--XB--"},
-		{"XML is left as is", "<login><password>x</password></login>", "xml", none, "<login><password>x</password></login>"},
+		{"XML element text", "<login><password>x</password></login>", "xml", none, "<login><password>" + red + "</password></login>"},
 		{"plain text without '='", "hello password", "text", none, "hello password"},
 		{"no secret: unchanged", `{"q":"<script>","page":2}`, "json", none, `{"q":"<script>","page":2}`},
 	}

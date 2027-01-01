@@ -63,7 +63,7 @@ Security data (GeoIP databases, IP lists) is not in the repository: `wafio fetch
 
 ## Configuration
 
-`config/config.example.yaml` documents every key. Order of precedence: `config/config.yaml`, then `WAFIO_*` environment variables (`server.http_addr` is `WAFIO_SERVER_HTTP_ADDR`), then command line flags. `Config.Validate()` in `internal/config/validate.go` stops the boot on an empty `database.name`, an empty `server.http_addr`, a `jwt.secret` that is empty, too short, a shipped placeholder or previously published, a non-positive `jwt.expire_hours`, wildcard CORS origins with credentials, an empty or malformed `totp.enc_key`, an invalid or too broad `server.trusted_proxies`, agent receive budgets out of range, and a `log.level` other than debug, info, warn or error. Never commit `config/config.yaml`.
+`config/config.example.yaml` documents every key. Order of precedence: `config/config.yaml`, then `WAFIO_*` environment variables (`server.http_addr` is `WAFIO_SERVER_HTTP_ADDR`), then command line flags. `Config.Validate()` in `internal/config/validate.go` stops the boot on an empty `database.name`, an empty `server.http_addr`, a `jwt.secret` that is empty, too short, a shipped placeholder or previously published, wildcard CORS origins with credentials, an empty or malformed `totp.enc_key`, an invalid or too broad `server.trusted_proxies`, agent receive budgets out of range, and a `log.level` other than debug, info, warn or error. A `jwt.expire_hours` of 0 or less does not stop the boot: 72 is used instead. Never commit `config/config.yaml`.
 
 ## Release
 
@@ -85,7 +85,7 @@ internal/                 adapter, agentserver, apicontract, application, certut
                           dashboard, domain, engine, fairshare, fsstat, installertest, keyauth, lru, otp,
                           setup, testutil, updater, validate (internal/README.md describes them)
 shared/                   Go module github.com/wafio/wafio-cp-backend/shared (see below)
-migrations/               000001 to 000134, up and down
+migrations/               000001 to 000138, up and down
 api/openapi.yaml          HTTP contract
 config/                   config.example.yaml
 deploy/                   the backup units (systemd/) and an nginx example for the HTTP API
@@ -101,7 +101,7 @@ docker-compose.yml        services db (TimescaleDB) and api (the control plane i
 
 ## Migrations
 
-Files are `golang-migrate` pairs, `NNNNNN_name.up.sql` and `.down.sql`: 125 pairs, the latest is 000134, and 000066 to 000072, 000088 and 000092 are unused numbers. A new migration is numbered above every one already applied, or `golang-migrate` never runs it. `wafio migrate up`, `down [--steps N | --to V]` and `fresh` (development only, drops everything) run them; the applied version is in `SELECT version, dirty FROM schema_migrations`; `wafio serve --migrate` applies pending ones at boot. The migrations ship in the control plane bundle.
+Files are `golang-migrate` pairs, `NNNNNN_name.up.sql` and `.down.sql`: 131 pairs, the latest is 000140, and 000066 to 000072, 000088 and 000092 are unused numbers. A new migration is numbered above every one already applied, or `golang-migrate` never runs it. `wafio migrate up`, `down [--steps N | --to V]` and `fresh` (development only, drops everything) run them; the applied version is in `SELECT version, dirty FROM schema_migrations`; `wafio serve --migrate` applies pending ones at boot. The migrations ship in the control plane bundle.
 
 ## Delivery settings of an application
 
@@ -114,6 +114,10 @@ A visitor who is signed in (an `Authorization` header, user information in the r
 Migration 000130 adds `agents.path_upstreams` (true, false, or null when unknown), which holds what the WAF agent said in Hello (`path_upstreams`). It is for `proxy_config.path_upstreams`, a list of up to 32 paths that go to another backend: a WebSocket server, a Node or Python service, a PHP socket. Each entry has a `path`, an `upstream_url` (`http://`, `https://`, `unix:`, `http://unix:...:`, `fcgi://` or `fcgi:unix:`; not `ws://`; a host is letters, digits, `.`, `-` and `_`, or an IPv6 address in brackets, and the host `unix` followed by a colon is refused), `strip_path` and, for a FastCGI backend, `fcgi_doc_root`, `fcgi_index` and `fcgi_keep_conn`. The longest path that covers a request wins, and the agent inspects the request under its public path before it forwards it. `internal/domain/delivery_settings.go` checks the list when `proxy_config` is saved (400 `INVALID_PROXY_CONFIG`, naming the entry and the key, such as `path_upstreams[1].upstream_url`), and the cases are in the same fixture file. A save that adds or changes the list is refused with `AGENT_TOO_OLD` (feature `path_upstreams`) when the agent reported that it lacks it; saving the stored list again, removing it and an agent that never reported always pass. Assigning or moving an application that has a list to an agent that reported it false is refused with `FEATURE_UNSUPPORTED`.
 
 The agent reports with `EdgeStatus`, which the control plane stores in `app_edge_status` (one row per application, shown and never acted on). `POST .../cache/purge` queues the removal of stored copies in `app_cache_purges`: it is sent at once to a connected agent and again after the first bundle of each connect while it is pending, so a removal for an offline agent runs when it comes back. At most 20 removals wait for one application, and one that waits 7 days fails. `docs/agent-protocol.md` has the messages and their checks.
+
+## Several control planes on one database
+
+A change to the settings of a WAF agent reaches it when it is saved through any of them. The one the agent is connected to sees in two of its reports in a row, which come every 30 seconds, that it has older settings, and sends the stored ones. Correlation rules are the exception: each control plane reads them when it starts and when they are changed through it, so restart the others after a change. The host firewall, trace policies and removals from the cache reach an agent of another control plane when it connects again.
 
 ## Dashboard rollups
 

@@ -1,11 +1,14 @@
 package httpadapter
 
 import (
+	"bytes"
 	"errors"
+	"fmt"
 	"log"
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/google/uuid"
@@ -60,6 +63,20 @@ func warnQueryToken(c fiber.Ctx) {
 	}
 	// The path only: never the query string, which holds the token.
 	log.Printf("[JWT] deprecated ?token= credential on %s; clients must request POST /api/projects/:id/stream-ticket and connect with ?ticket=", logPath(c))
+}
+
+// refuseUnstorableQuery answers 400 for a query string with text PostgreSQL cannot hold, a NUL byte
+// or invalid UTF-8. No row matches such a filter and the query with it would fail.
+func refuseUnstorableQuery(c fiber.Ctx) error {
+	for name, value := range c.Request().URI().QueryArgs().All() {
+		if bytes.IndexByte(value, 0) >= 0 || !utf8.Valid(value) {
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+				"error": fmt.Sprintf("query parameter %.40q must be UTF-8 text without NUL", name),
+				"code":  "VALIDATION_FAILED",
+			})
+		}
+	}
+	return c.Next()
 }
 
 // RequireJWT validates the Bearer token and sets user_id, user_email and

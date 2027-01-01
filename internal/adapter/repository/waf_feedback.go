@@ -8,7 +8,11 @@ import (
 )
 
 func (r *WAFRepo) AddDecisionFeedback(ctx context.Context, feedback domain.WAFDecisionFeedback) (*domain.WAFDecisionFeedback, error) {
-	err := r.pool.QueryRow(ctx, `
+	return insertDecisionFeedback(ctx, r.pool, feedback)
+}
+
+func insertDecisionFeedback(ctx context.Context, q dbtx, feedback domain.WAFDecisionFeedback) (*domain.WAFDecisionFeedback, error) {
+	err := q.QueryRow(ctx, `
  INSERT INTO waf_decision_feedback(project_id,app_id,decision_id,decision_recorded_at,actor_user_id,verdict,note)
  SELECT a.project_id,d.app_id,d.id,d.recorded_at,$5,$6,$7
  FROM waf_decisions d JOIN agents a ON a.id=d.agent_id AND a.deleted_at IS NULL

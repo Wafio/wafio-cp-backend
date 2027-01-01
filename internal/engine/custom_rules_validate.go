@@ -135,12 +135,18 @@ func validateCondition(c RuleCondition, cost *int, stored *StoredValues) error {
 		}
 	}
 
-	op := strings.ToLower(strings.TrimSpace(c.Operator))
-	if op == "" {
+	// The agent trims nothing: a name with a space before it reads as empty.
+	if !agentReads(c.Field) {
+		return fmt.Errorf("unknown condition field %.30q", c.Field)
+	}
+
+	op := c.Operator
+	if strings.TrimSpace(op) == "" {
 		return errors.New("operator is required")
 	}
+	// Matching is exact, so a name is spelled exactly. A save corrects what the stored rule spells otherwise.
 	if !knownConditionOperators[op] {
-		return fmt.Errorf("unknown operator %.30q", c.Operator)
+		return fmt.Errorf("unknown operator %.30q", op)
 	}
 	if len(c.Value) > MaxValueLen {
 		return fmt.Errorf("value exceeds %d bytes", MaxValueLen)
@@ -149,7 +155,7 @@ func validateCondition(c RuleCondition, cost *int, stored *StoredValues) error {
 		return fmt.Errorf("too many transforms (max %d)", MaxTransformsPerCondition)
 	}
 	for _, t := range c.Transforms {
-		if _, ok := ValidTransforms[strings.TrimSpace(t)]; !ok {
+		if _, ok := ValidTransforms[t]; !ok {
 			return fmt.Errorf("unknown transform %.30q", t)
 		}
 	}
@@ -240,7 +246,32 @@ func ValidateTuningRuleReplacing(t TuningRule, stored *StoredValues) error {
 	default:
 		return fmt.Errorf("invalid engine %q (semantic)", t.Engine)
 	}
-	return validateTuningEffect(t.Effect, t.Target, true, stored)
+	if err := validateTuningEffect(t.Effect, t.Target, true, stored); err != nil {
+		return err
+	}
+	if len(t.Effect.SkipSemanticInTarget) > 0 && t.Engine != "" && t.Engine != "semantic" {
+		return errors.New("engine: empty or semantic when the effect is skip_semantic_in_target")
+	}
+	if err := checkTargetIsWhole(t.Target, t.Effect, stored); err != nil {
+		return fmt.Errorf("target: %w", err)
+	}
+	return nil
+}
+
+// checkTargetIsWhole refuses a new target that names parts of the request unless the effect is
+// skip_semantic_in_target: an agent applies any other effect to the whole request. A component the stored
+// target holds stays, so that such a rule can still be saved.
+func checkTargetIsWhole(t TuningTarget, e TuningEffect, stored *StoredValues) error {
+	if len(e.SkipSemanticInTarget) > 0 {
+		return nil // validateTuningEffect checks the names
+	}
+	for i, c := range t.Components {
+		if strings.EqualFold(strings.TrimSpace(c), "request") || stored.holds(storedComponent, c) {
+			continue
+		}
+		return fmt.Errorf("components[%d]: the effect covers the whole request; leave components empty", i)
+	}
+	return nil
 }
 
 // checkTargetSize bounds a tuning target before any of its components is compiled, adding the class
@@ -353,6 +384,11 @@ var knownSemanticEngineKeys = map[string]bool{
 func validateTuningEffect(effect TuningEffect, target TuningTarget, allowScanMode bool, stored *StoredValues) error {
 	if err := validateTuningTarget(&target, stored); err != nil {
 		return fmt.Errorf("target: %w", err)
+	}
+	if len(effect.SkipSemanticInTarget) > 0 {
+		if err := checkFieldExemption(effect, target); err != nil {
+			return err
+		}
 	}
 	e := &effect
 	for _, s := range e.SkipSemantic {

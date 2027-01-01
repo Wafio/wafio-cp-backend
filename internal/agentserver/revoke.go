@@ -1,13 +1,13 @@
 package agentserver
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
 	"log"
 	"maps"
 	"net"
-	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -180,13 +180,7 @@ func (s *Server) sweepConnects(now time.Time) {
 // addressStreamKey names where the streams of a credential come from: an IPv4 address whole, an
 // IPv6 one by its /64, any address of which one host may use.
 func addressStreamKey(ctx context.Context, credID string) string {
-	addr := peerIP(ctx)
-	if a, err := netip.ParseAddr(addr); err == nil && a.Is6() && !a.Is4In6() {
-		if p, perr := a.Prefix(64); perr == nil {
-			addr = p.String()
-		}
-	}
-	return "address\x00" + credID + "\x00" + addr
+	return "address\x00" + credID + "\x00" + clientNetwork(peerIP(ctx))
 }
 
 // agentStreamKey names one agent among those that share a credential: by what it calls itself and the
@@ -288,7 +282,7 @@ func (s *Server) bindLive(l *liveStream, hostID, agentID string) {
 }
 
 // DisconnectHost ends every open stream of projectID bound to hostID, or to
-// one of agentIDs (the host's agents, for streams whose host link was made
+// one of agentIDs (the agents bound to the host, for streams that were bound
 // after their Hello), and returns how many it signalled. The host revoke
 // and delete endpoints call it: revoking a host used to only mark
 // the row, while its agents stayed connected, kept receiving desired
@@ -371,18 +365,20 @@ func (s *Server) hostStillActive(ctx context.Context, projectID, hostID string) 
 	return !revoked
 }
 
-// agentHostID returns the host agentID is linked to ("" for none or on a
-// lookup error).
-func (s *Server) agentHostID(ctx context.Context, agentID string) string {
+// agentHost returns the host agentID is linked to ("" for none) and whether it
+// is bound to it; ok is false when that could not be read.
+func (s *Server) agentHost(ctx context.Context, agentID string) (hostID string, bound, ok bool) {
 	if s.agentHostLookup != nil {
-		return s.agentHostLookup(agentID)
+		hostID, bound = s.agentHostLookup(agentID)
+		return hostID, bound, true
 	}
 	if s.Repo == nil || s.Repo.EBPF == nil {
-		return ""
+		return "", false, false
 	}
 	lctx, cancel := context.WithTimeout(ctx, credentialLookupTimeout)
 	defer cancel()
-	return s.Repo.EBPF.GetAgentHostID(lctx, agentID)
+	hostID, b, err := s.Repo.EBPF.AgentHost(lctx, agentID)
+	return hostID, b != nil && *b, err == nil
 }
 
 // liveStreamCount reports the open streams for credID (tests).
@@ -455,7 +451,7 @@ type streamReceiver struct {
 	// hostID is the host Hello bound the stream to ("" for none); it is
 	// re-checked with the credential. agentID is the stream's agent
 	// row: while hostID is empty the re-check looks the agent's host up
-	// again, since a WAF agent is linked to its host by hostname in the
+	// again, since a WAF agent is linked to a host by its hostname in the
 	// background after Hello. Both are set and read on the handler
 	// goroutine only.
 	hostID, agentID string
@@ -490,7 +486,13 @@ const (
 	// send one every 30 s; a host is offline after 90 s), so a throttled
 	// agent does not look offline.
 	stallLivenessEvery = 30 * time.Second
+	// defaultHelloTimeout is how long a stream may take to send its Hello,
+	// which an agent sends as soon as the stream is open.
+	defaultHelloTimeout = 30 * time.Second
 )
+
+// errHelloTimeout ends a stream that sent no Hello in time.
+var errHelloTimeout = status.Error(codes.DeadlineExceeded, "no Hello received")
 
 func (s *Server) newStreamReceiver(stream agentv1.AgentControl_StreamServer, live *liveStream, fp, credID, projectID string) *streamReceiver {
 	r := &streamReceiver{
@@ -608,7 +610,7 @@ func (r *streamReceiver) close() {
 // receive budget is in debt it reads nothing (no decoded message is held);
 // each message read is charged at its size (recvBudget).
 // The first message (the Hello) may be at most
-// maxFirstMessageBytes. A heartbeat read marks the agent as alive for
+// maxFirstMessageBytes and take defaultHelloTimeout. A heartbeat read marks the agent as alive for
 // keepAlive.
 func (r *streamReceiver) recv() (*agentv1.AgentMessage, error) {
 	if !r.asked {
@@ -621,8 +623,17 @@ func (r *streamReceiver) recv() (*agentv1.AgentMessage, error) {
 		}
 		r.asked = true
 	}
+	// A stream that waits for the receive budget is not read yet, so its time starts here.
+	var helloLate <-chan time.Time
+	if r.first && r.s != nil {
+		t := time.NewTimer(cmp.Or(r.s.helloTimeout, defaultHelloTimeout))
+		defer t.Stop()
+		helloLate = t.C
+	}
 	for {
 		select {
+		case <-helloLate:
+			return nil, errHelloTimeout
 		case res := <-r.msgs:
 			r.asked = false
 			if res.err != nil {
@@ -663,12 +674,14 @@ func (r *streamReceiver) recheck() error {
 		log.Printf("[agentserver] credential no longer valid, closing stream project=%s credential=%s", r.projectID, r.credID)
 		return errCredentialRevoked
 	}
-	// Catches a revoke or delete that bypassed the endpoint, and a host link
-	// made after Hello.
+	// Catches a revoke or delete that bypassed the endpoint, and a host that
+	// came or went after Hello.
 	if r.hostID == "" && r.agentID != "" {
-		if hostID := r.s.agentHostID(r.ctx, r.agentID); hostID != "" {
-			r.hostID = hostID
-			r.s.bindLive(r.live, hostID, r.agentID)
+		if hostID, bound, ok := r.s.agentHost(r.ctx, r.agentID); ok {
+			if bound {
+				r.hostID = hostID
+				r.s.bindLive(r.live, hostID, r.agentID)
+			}
 			if r.handle != nil {
 				r.handle.linkedHost.Store(&hostID)
 			}

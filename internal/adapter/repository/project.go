@@ -15,8 +15,13 @@ type Project struct {
 	Name          string
 	Code          string
 	Description   string
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	// IncidentAutoClose resolves open incidents that had no new event for IncidentStaleAfter.
+	IncidentAutoClose bool
+	// BehaviourAlerts opens incidents for what services do that they should not; without it the lists
+	// are only recorded.
+	BehaviourAlerts bool
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
 }
 
 type ProjectConfig struct {
@@ -32,6 +37,7 @@ type ProjectRepo struct {
 	// owners caches project -> owning account for per-account fairness
 	// (OwnerOf); deletes drop the entry.
 	owners projectOwnerCache
+	gate   *bundleGate
 }
 
 func (p *ProjectRepo) Create(ctx context.Context, userID, name, code, description string) (*Project, error) {
@@ -43,11 +49,11 @@ func (p *ProjectRepo) Create(ctx context.Context, userID, name, code, descriptio
 
 	row := tx.QueryRow(ctx,
 		`INSERT INTO projects (user_id, name, code, description) VALUES ($1, $2, $3, $4)
-		 RETURNING id, user_id, name, code, description, created_at, updated_at`,
+		 RETURNING id, user_id, name, code, description, incident_auto_close, behaviour_alerts, created_at, updated_at`,
 		userID, name, code, description,
 	)
 	var proj Project
-	if err := row.Scan(&proj.ID, &proj.UserID, &proj.Name, &proj.Code, &proj.Description, &proj.CreatedAt, &proj.UpdatedAt); err != nil {
+	if err := row.Scan(&proj.ID, &proj.UserID, &proj.Name, &proj.Code, &proj.Description, &proj.IncidentAutoClose, &proj.BehaviourAlerts, &proj.CreatedAt, &proj.UpdatedAt); err != nil {
 		return nil, err
 	}
 	_, err = tx.Exec(ctx,
@@ -66,26 +72,35 @@ func (p *ProjectRepo) Create(ctx context.Context, userID, name, code, descriptio
 
 func (p *ProjectRepo) GetByID(ctx context.Context, id string) (*Project, error) {
 	row := p.pool.QueryRow(ctx,
-		`SELECT id, user_id, name, code, description, created_at, updated_at FROM projects WHERE id = $1`,
+		`SELECT id, user_id, name, code, description, incident_auto_close, behaviour_alerts, created_at, updated_at FROM projects WHERE id = $1`,
 		id,
 	)
 	var proj Project
-	err := row.Scan(&proj.ID, &proj.UserID, &proj.Name, &proj.Code, &proj.Description, &proj.CreatedAt, &proj.UpdatedAt)
+	err := row.Scan(&proj.ID, &proj.UserID, &proj.Name, &proj.Code, &proj.Description, &proj.IncidentAutoClose, &proj.BehaviourAlerts, &proj.CreatedAt, &proj.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
 	return &proj, nil
 }
 
-func (p *ProjectRepo) Update(ctx context.Context, id, name, description string) error {
-	result, err := p.pool.Exec(ctx,
-		`UPDATE projects SET name = $1, description = $2, updated_at = NOW() WHERE id = $3`,
-		name, description, id,
-	)
-	if err == nil && result.RowsAffected() == 0 {
-		return pgx.ErrNoRows
-	}
-	return err
+// ProjectSwitches are the on and off settings of a project.
+type ProjectSwitches struct {
+	IncidentAutoClose, BehaviourAlerts bool
+}
+
+// Update writes the name and description, and each switch that is not nil. It returns the switches before
+// and after the write, and pgx.ErrNoRows when no project has id.
+func (p *ProjectRepo) Update(ctx context.Context, id, name, description string, incidentAutoClose, behaviourAlerts *bool) (was, is ProjectSwitches, err error) {
+	err = p.pool.QueryRow(ctx,
+		`UPDATE projects p SET name = $1, description = $2,
+		        incident_auto_close = COALESCE($3::boolean, p.incident_auto_close),
+		        behaviour_alerts = COALESCE($4::boolean, p.behaviour_alerts), updated_at = NOW()
+		   FROM (SELECT id, incident_auto_close, behaviour_alerts FROM projects WHERE id = $5 FOR NO KEY UPDATE) old
+		  WHERE p.id = old.id
+		 RETURNING old.incident_auto_close, old.behaviour_alerts, p.incident_auto_close, p.behaviour_alerts`,
+		name, description, incidentAutoClose, behaviourAlerts, id,
+	).Scan(&was.IncidentAutoClose, &was.BehaviourAlerts, &is.IncidentAutoClose, &is.BehaviourAlerts)
+	return was, is, err
 }
 
 func (p *ProjectRepo) Delete(ctx context.Context, id, userID string) error {
@@ -176,7 +191,7 @@ func (p *ProjectRepo) ListForUser(ctx context.Context, userID string, isAdmin bo
 			return nil, 0, err
 		}
 		r, err := p.pool.Query(ctx, //nolint:rowserrcheck // assigned to rows; checked at the return
-			`SELECT id, user_id, name, code, description, created_at, updated_at, 'owner' FROM projects ORDER BY created_at DESC,id LIMIT $1 OFFSET $2`,
+			`SELECT id, user_id, name, code, description, incident_auto_close, behaviour_alerts, created_at, updated_at, 'owner' FROM projects ORDER BY created_at DESC,id LIMIT $1 OFFSET $2`,
 			limit, offset,
 		)
 		if err != nil {
@@ -191,7 +206,7 @@ func (p *ProjectRepo) ListForUser(ctx context.Context, userID string, isAdmin bo
 			return nil, 0, err
 		}
 		r, err := p.pool.Query(ctx, //nolint:rowserrcheck // assigned to rows; checked at the return
-			`SELECT p.id, p.user_id, p.name, p.code, p.description, p.created_at, p.updated_at, pm.role
+			`SELECT p.id, p.user_id, p.name, p.code, p.description, p.incident_auto_close, p.behaviour_alerts, p.created_at, p.updated_at, pm.role
 			 FROM projects p JOIN project_members pm ON pm.project_id = p.id
 			 WHERE pm.user_id = $1 ORDER BY p.created_at DESC,p.id LIMIT $2 OFFSET $3`,
 			userID, limit, offset,
@@ -205,7 +220,7 @@ func (p *ProjectRepo) ListForUser(ctx context.Context, userID string, isAdmin bo
 	list := []Project{}
 	for rows.Next() {
 		var proj Project
-		if err := rows.Scan(&proj.ID, &proj.UserID, &proj.Name, &proj.Code, &proj.Description, &proj.CreatedAt, &proj.UpdatedAt, &proj.EffectiveRole); err != nil {
+		if err := rows.Scan(&proj.ID, &proj.UserID, &proj.Name, &proj.Code, &proj.Description, &proj.IncidentAutoClose, &proj.BehaviourAlerts, &proj.CreatedAt, &proj.UpdatedAt, &proj.EffectiveRole); err != nil {
 			return nil, 0, err
 		}
 		list = append(list, proj)
@@ -214,7 +229,7 @@ func (p *ProjectRepo) ListForUser(ctx context.Context, userID string, isAdmin bo
 }
 
 func (p *ProjectRepo) GetConfig(ctx context.Context, projectID string) (*ProjectConfig, error) {
-	row := p.pool.QueryRow(ctx,
+	row := bundleReader(ctx, p.pool).QueryRow(ctx,
 		`SELECT project_id, rules_json, sensitivity, created_at, updated_at FROM project_configs WHERE project_id = $1`,
 		projectID,
 	)

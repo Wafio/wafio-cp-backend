@@ -2,6 +2,7 @@ package agentserver
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -30,5 +31,15 @@ func TestValidateHelloRefusesUnsafeAgentName(t *testing.T) {
 	hello := &agentv1.Hello{Hostname: "evil\x1b]52;c;eA==\x07", AgentKind: "host"}
 	if _, _, _, err := s.validateHello(context.Background(), "p1", hello); status.Code(err) != codes.InvalidArgument {
 		t.Errorf("hostname fallback: err=%v, want InvalidArgument", err)
+	}
+}
+
+// A stream keeps these texts until it ends, so what is cut off must not stay behind them.
+func TestLongHelloTextsAreCut(t *testing.T) {
+	hello := &agentv1.Hello{Hostname: strings.Repeat("h", 5000), AgentVersion: strings.Repeat("1", 5000), Features: make([]string, 30_000)}
+	hello.Features[0], hello.Features[1] = strings.Repeat("f", 65), "known"
+	boundHello(hello)
+	if len(hello.Hostname) > 255 || len(hello.AgentVersion) > 64 || !slices.Contains(hello.Features, "known") || len(hello.Features) > 127 || cap(hello.Features) > 256 {
+		t.Fatalf("host %d, version %d, features %d of %d", len(hello.Hostname), len(hello.AgentVersion), len(hello.Features), cap(hello.Features))
 	}
 }

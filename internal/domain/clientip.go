@@ -3,7 +3,9 @@ package domain
 import (
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
+	"time"
 )
 
 // Client IP trust. On the inline proxy path every IP-keyed
@@ -260,6 +262,29 @@ const (
 	// ProxyWarnTrustedProxiesIgnored: trusted_proxies is set but
 	// trust_forwarded is off, so the list has no effect.
 	ProxyWarnTrustedProxiesIgnored = "TRUSTED_PROXIES_IGNORED"
+	// ProxyWarnChallengeSkipped: the challenge is on and skips local clients,
+	// trust_forwarded is off, and requests arrive from a local address with
+	// forwarded headers. It depends on traffic, so Warnings never returns it.
+	ProxyWarnChallengeSkipped = "CHALLENGE_SKIPPED_BEHIND_PROXY"
+	// ProxyWarnClientsShareAddress: trust_forwarded is off and requests arrive
+	// through a proxy, so every client has its address. It depends on traffic
+	// as well, and ProxyWarnChallengeSkipped stands in for it.
+	ProxyWarnClientsShareAddress = "CLIENTS_SHARE_ONE_ADDRESS"
+	// ProxyWarnCrawlersElsewhere: the app checks the address of search engines,
+	// and on the host name that gets most of the requests that name one, all
+	// come from outside its published ranges, so they still pass by name. It
+	// depends on traffic as well.
+	ProxyWarnCrawlersElsewhere = "CRAWLERS_FROM_OTHER_ADDRESSES"
+	// ProxyWarnCrawlersChallenged: requests that name a search engine crawler
+	// were challenged for coming from outside its published ranges, and that
+	// crawler is not getting through from them. It depends on traffic as well.
+	ProxyWarnCrawlersChallenged = "CRAWLERS_CHALLENGED_BY_ADDRESS"
+	// ProxyWarnSettingsRefused: the agent did not take the newest settings of the app and runs the ones before.
+	ProxyWarnSettingsRefused = "SETTINGS_REFUSED"
+	// ProxyWarnAppNotServed: the agent did not take the settings of the app and has none before them.
+	ProxyWarnAppNotServed = "APP_NOT_SERVED"
+	// ProxyWarnPolicyNeedsNewerAgent: the agent ignores choices that the policy of the app holds.
+	ProxyWarnPolicyNeedsNewerAgent = "POLICY_NEEDS_NEWER_AGENT"
 )
 
 // ProxyWarning is an advisory about a stored proxy config.
@@ -274,7 +299,7 @@ func (pc *ProxyConfig) Warnings() []ProxyWarning {
 	case pc.TrustForwarded && len(pc.TrustedProxies) == 0:
 		return []ProxyWarning{{
 			Code:    ProxyWarnTrustedProxiesUnset,
-			Message: "Forwarded headers are trusted from any private peer — set trusted proxies. If the agent runs behind Docker or Kubernetes NAT, every client arrives from a private address and can name its own IP: list the real proxies.",
+			Message: "With no trusted proxies listed, only loopback and private peers are trusted: list yours, also a CDN or proxy with a public address. Behind Docker or Kubernetes NAT every client is private and can name its own IP.",
 		}}
 	case !pc.TrustForwarded && len(pc.TrustedProxies) > 0:
 		return []ProxyWarning{{
@@ -283,6 +308,214 @@ func (pc *ProxyConfig) Warnings() []ProxyWarning {
 		}}
 	}
 	return nil
+}
+
+// ChoiceFieldExemption names effect.skip_semantic_in_target among the choices an older agent ignores.
+const ChoiceFieldExemption = "an exemption for one field"
+
+// PolicyNeedsNewerAgentWarning is the warning for an app whose agent ignores the named choices of its policy.
+func PolicyNeedsNewerAgentWarning(choices []string) ProxyWarning {
+	message := "The WAF agent of this application is older than 2.4.0 and does not apply these choices of its policy: " +
+		strings.Join(choices, "; ") + "."
+	if slices.Contains(choices, ChoiceFieldExemption) {
+		message += " The exemption for a field is not applied: requests are still refused there."
+	}
+	return ProxyWarning{Code: ProxyWarnPolicyNeedsNewerAgent, Message: message + " Update the agent."}
+}
+
+// SettingsRefusedWarning is the warning for an app whose settings the agent refused, for the cause it gave. addressOnly:
+// it applied all of them but the address to listen on.
+func SettingsRefusedWarning(cause string, runsPrevious, addressOnly bool) ProxyWarning {
+	if cause != "" {
+		cause = " The agent says: " + cause + "."
+	}
+	if runsPrevious && addressOnly {
+		return ProxyWarning{Code: ProxyWarnSettingsRefused, Message: "The WAF agent cannot listen on a new address of this application. If it listened on another one before, it is still open there. All other settings apply." + cause + " Free the address or choose another one."}
+	}
+	if runsPrevious {
+		return ProxyWarning{Code: ProxyWarnSettingsRefused, Message: "The WAF agent refused the newest settings of this application and still runs the ones before. Later changes of this application wait too." + cause + " Correct the setting and save again."}
+	}
+	return ProxyWarning{Code: ProxyWarnAppNotServed, Message: "The WAF agent refused the settings of this application and does not serve it." + cause + " Correct the setting and save again."}
+}
+
+// ChallengeSkippedWarning is the warning with ProxyWarnChallengeSkipped.
+func ChallengeSkippedWarning() ProxyWarning {
+	return ProxyWarning{
+		Code: ProxyWarnChallengeSkipped,
+		Message: "Nobody is challenged. Requests arrive from a local or private address with forwarded headers, and forwarded headers are not trusted, so every client counts as local. All visitors also share one address for rate limits, lockouts and blocks. " +
+			"Turn on Trust X-Forwarded-For and X-Real-IP and list the proxy under Trusted proxies.",
+	}
+}
+
+// ClientsShareAddressWarning is the warning with ProxyWarnClientsShareAddress.
+func ClientsShareAddressWarning() ProxyWarning {
+	return ProxyWarning{
+		Code: ProxyWarnClientsShareAddress,
+		Message: "The last recorded requests carried forwarded headers, which are not trusted. If a proxy stands in front, all visitors count as its address, and a rate limit, a lockout or a block of it holds for everybody. " +
+			"In that case turn on Trust X-Forwarded-For and X-Real-IP and list the proxy under Trusted proxies.",
+	}
+}
+
+// listProxy is what a warning asks for about a proxy in front; trusted is trust_forwarded.
+func listProxy(trusted bool) string {
+	if trusted {
+		return "list it under Trusted proxies"
+	}
+	return "turn on Trust X-Forwarded-For and X-Real-IP and list it under Trusted proxies"
+}
+
+// CrawlersElsewhereWarning is the warning with ProxyWarnCrawlersElsewhere, about one host name.
+func CrawlersElsewhereWarning(host string, trusted bool) ProxyWarning {
+	return ProxyWarning{
+		Code: ProxyWarnCrawlersElsewhere,
+		Message: fmt.Sprintf("Requests for %s that name a search engine crawler all come from outside the published addresses of that crawler, "+
+			"so the address is not checked for this host name and they pass by name. "+
+			"If a CDN or another proxy is in front, %s.", host, listProxy(trusted)),
+	}
+}
+
+// CrawlersChallengedWarning is the warning with ProxyWarnCrawlersChallenged.
+func CrawlersChallengedWarning(requests int, trusted bool) ProxyWarning {
+	return ProxyWarning{
+		Code: ProxyWarnCrawlersChallenged,
+		Message: fmt.Sprintf("Requests that name a search engine crawler and were challenged in the last 24 hours "+
+			"for coming from outside its published addresses: %d. No request from those addresses has followed. Some may be impostors. "+
+			"If real crawlers reach this application through a CDN or another proxy, %s, "+
+			"or have it pass on the visitor's Host. Otherwise turn off Check the address of search engines.", requests, listProxy(trusted)),
+	}
+}
+
+// CrawlerRequest is a request of an app that named a search engine crawler. Challenged: it was challenged for
+// coming from outside the crawler's addresses.
+type CrawlerRequest struct {
+	AppID, Host, Crawler, ClientIP string
+	Challenged                     bool
+	At                             time.Time
+}
+
+// ChallengedCrawler counts the requests of one app that named one crawler and were challenged in the last day
+// for coming from outside its addresses, with the time of the last of them.
+type ChallengedCrawler struct {
+	AppID, Crawler string
+	Requests       int
+	Last           time.Time
+}
+
+// OpenCrawlerChallenges returns, by app, the number of challenged requests of the crawlers that sent no request
+// from one of their published addresses after their last challenge. A crawler that does so gets through, and
+// what was challenged under its name was somebody else.
+func OpenCrawlerChallenges(challenged []ChallengedCrawler, requests []CrawlerRequest, ranges func(crawler string) []string) map[string]int {
+	type name struct{ app, crawler string }
+	open := map[name]ChallengedCrawler{}
+	for _, c := range challenged {
+		open[name{c.AppID, c.Crawler}] = c
+	}
+	published := crawlerAddresses(ranges)
+	for _, r := range requests {
+		c, ok := open[name{r.AppID, r.Crawler}]
+		if !ok || r.At.Before(c.Last) {
+			continue
+		}
+		if _, found := published(r.Crawler, r.ClientIP); found {
+			delete(open, name{r.AppID, r.Crawler})
+		}
+	}
+	out := map[string]int{}
+	for _, c := range open {
+		out[c.AppID] += c.Requests
+	}
+	return out
+}
+
+// crawlerAddresses says of an address whether it can be checked against the ranges of a crawler, which takes a
+// range of its family, and whether one of them holds it.
+func crawlerAddresses(ranges func(crawler string) []string) func(crawler, ip string) (checkable, found bool) {
+	prefixes := map[string][]netip.Prefix{}
+	return func(crawler, ip string) (checkable, found bool) {
+		addr, err := netip.ParseAddr(ip)
+		if err != nil {
+			return false, false
+		}
+		addr = addr.Unmap()
+		known, loaded := prefixes[crawler]
+		if !loaded {
+			for _, cidr := range ranges(crawler) {
+				if p, err := netip.ParsePrefix(cidr); err == nil {
+					known = append(known, p)
+				}
+			}
+			prefixes[crawler] = known
+		}
+		for _, p := range known {
+			if p.Addr().Is4() == addr.Is4() {
+				checkable, found = true, found || p.Contains(addr)
+			}
+		}
+		return checkable, found
+	}
+}
+
+// SightingHost is the form of a Host under which an agent keeps a crawler sighting: lower case, without port
+// and final dot. "" for what is no host name or address.
+func SightingHost(host string) string {
+	if i := strings.LastIndexByte(host, ':'); i >= 0 && strings.Trim(host[i+1:], "0123456789") == "" {
+		host = host[:i]
+	}
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	allowed := "abcdefghijklmnopqrstuvwxyz0123456789-._"
+	name := host
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		allowed, name = "abcdef0123456789:.", host[1:len(host)-1]
+	}
+	if name == "" || len(host) > 253 || strings.Trim(name, allowed) != "" {
+		return ""
+	}
+	return host
+}
+
+// CrawlersFromElsewhere returns, by app, the host name that gets most of its crawler requests, when those all
+// come from outside the ranges of their crawler and none was challenged for it: the agent checks each host name
+// on its own, so there they pass by name. Other host names are left out, as anybody can point one at an app. A
+// request whose address family has no range is left out: the agent cannot check it either.
+func CrawlersFromElsewhere(requests []CrawlerRequest, ranges func(crawler string) []string) map[string]string {
+	type name struct{ app, host string }
+	address := crawlerAddresses(ranges)
+	seen := map[name]int{}
+	checked := map[name]bool{}
+	for _, r := range requests {
+		at := name{r.AppID, SightingHost(r.Host)}
+		checkable, found := address(r.Crawler, r.ClientIP)
+		if !checkable || at.host == "" {
+			continue
+		}
+		seen[at]++
+		if found || r.Challenged {
+			checked[at] = true
+		}
+	}
+	most := map[string]string{}
+	for at, n := range seen {
+		best, ok := most[at.app]
+		if b := seen[name{at.app, best}]; !ok || n > b || n == b && at.host < best {
+			most[at.app] = at.host
+		}
+	}
+	for app, host := range most {
+		if checked[name{app, host}] {
+			delete(most, app)
+		}
+	}
+	return most
+}
+
+var sharedAddressSpace = netip.MustParsePrefix("100.64.0.0/10")
+
+// IsLocalPeer says whether a WAF agent treats a TCP peer as a local client: a
+// non-routable IPv4 address.
+func IsLocalPeer(addr string) bool {
+	a, err := netip.ParseAddr(addr)
+	return err == nil && a.Is4() &&
+		(a.IsLoopback() || a.IsPrivate() || a.IsLinkLocalUnicast() || sharedAddressSpace.Contains(a))
 }
 
 // ProxyConfigWarnings parses a stored proxy_config and returns its warnings.

@@ -8,6 +8,7 @@ var (
 	_ domain.HostHeartbeatStore = (*HostRepo)(nil)
 	_ domain.TraceRuleStore     = (*DetectionRulesRepo)(nil)
 	_ domain.IncidentStore      = (*IncidentRepo)(nil)
+	_ domain.BehaviourStore     = (*BehaviourRepo)(nil)
 )
 
 var (

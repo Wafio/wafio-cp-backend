@@ -8,7 +8,9 @@ import (
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/pquerna/otp/totp"
+
 	"github.com/wafio/wafio-cp-backend/internal/adapter/http/auth"
+	"github.com/wafio/wafio-cp-backend/internal/otp"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -206,6 +208,77 @@ func TestDB2FAServerIssuedSecret(t *testing.T) {
 	}
 	// enable failures: wrong code, wrong password, 409 while enabled.
 	if seen["user.2fa_enabled/success"] != 2 || seen["user.2fa_disabled/success"] != 1 || seen["user.2fa_enable/failure"] != 3 {
+		t.Fatalf("audit events: %v", seen)
+	}
+}
+
+// A user who lost the authenticator turns 2FA off with a backup code: only
+// signed in, only with the password, each code once, five wrong tries block,
+// and every try is audited.
+func TestDBDisable2FAWithBackupCode(t *testing.T) {
+	f := newDBFixture(t)
+	setTestPassword(t, f, "outsider")
+	const path = "/api/profile/2fa/disable"
+	ctx := context.Background()
+	turnOn := func(tok string) (string, []any) {
+		t.Helper()
+		secret := setupSecret(t, f, tok)
+		r := call(t, f.app, http.MethodPost, "/api/profile/2fa/enable", tok, enableBody(totpNow(t, secret), twofaTestPassword))
+		codes, _ := r.body["backup_codes"].([]any)
+		if r.status != fiber.StatusOK || len(codes) != 10 {
+			t.Fatalf("enable: %d %s", r.status, r.raw)
+		}
+		return replacementToken(t, r), codes
+	}
+	try := func(tok string, code any, password string) testResponse {
+		t.Helper()
+		return call(t, f.app, http.MethodPost, path, tok, map[string]any{"code": code, "password": password})
+	}
+	tok, first := turnOn(f.tokens["outsider"])
+
+	if r := try("", first[0], twofaTestPassword); r.status != fiber.StatusUnauthorized {
+		t.Fatalf("not signed in: %d %s", r.status, r.raw)
+	}
+	for _, password := range []string{"", "wrong-password"} {
+		if r := try(tok, first[0], password); r.status != fiber.StatusUnauthorized || r.body["code"] != "INVALID_PASSWORD" {
+			t.Fatalf("password %q: %d %s", password, r.status, r.raw)
+		}
+	}
+	// The refused tries did not spend the code.
+	r := try(tok, first[0], twofaTestPassword)
+	if r.status != fiber.StatusOK {
+		t.Fatalf("backup code with the password: %d %s", r.status, r.raw)
+	}
+
+	// A code that was used is refused like one of an earlier list.
+	tok, second := turnOn(replacementToken(t, r))
+	if used, err := f.repo.BackupCodes.ConsumeBackupCode(ctx, f.userIDs["outsider"], otp.HashBackupCode(second[0].(string))); !used || err != nil {
+		t.Fatalf("use a code: %v %v", used, err)
+	}
+	for i := range 5 {
+		code := second[0]
+		if i > 0 {
+			code = first[i]
+		}
+		if r := try(tok, code, twofaTestPassword); r.status != fiber.StatusBadRequest || r.body["code"] != "INVALID_TOTP_CODE" {
+			t.Fatalf("code that is gone, try %d: %d %s", i+1, r.status, r.raw)
+		}
+	}
+	if r := try(tok, second[1], twofaTestPassword); r.status != fiber.StatusTooManyRequests {
+		t.Fatalf("sixth try: %d %s", r.status, r.raw)
+	}
+
+	events, _, err := f.repo.Audit.ListSystem(ctx, 100, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]int{}
+	for _, e := range events {
+		if e.ActorUserID == f.userIDs["outsider"] {
+			seen[e.Action+"/"+e.Outcome]++
+		}
+	}
+	if seen["user.2fa_disabled/success"] != 1 || seen["user.2fa_disable/failure"] != 8 {
 		t.Fatalf("audit events: %v", seen)
 	}
 }

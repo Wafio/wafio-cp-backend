@@ -1,6 +1,7 @@
 package application
 
 import (
+	"strings"
 	"time"
 
 	gojson "github.com/goccy/go-json"
@@ -139,6 +140,8 @@ func appendTraceRow(rows []domain.TraceEventRow, t *TraceEventPayload, ts time.T
 		EventTime:       ts,
 		ParentComm:      t.ParentComm,
 		GrandparentComm: t.GrandparentComm,
+		ExePath:         t.ExePath,
+		ExeOnHost:       t.ExeOnHost,
 		ContainerID:     t.ContainerID,
 		ContainerImage:  t.ContainerImage,
 		ContainerName:   t.ContainerName,
@@ -204,6 +207,8 @@ type incidentCandidate struct {
 	technique, tactic, comm, sevName, sample string
 	severity                                 int
 	count                                    int64
+	exePath                                  string
+	exeOnHost                                bool
 }
 
 // traceBatch is what one batch of trace events yields before the repeat cap: the rows to store
@@ -214,7 +219,12 @@ type traceBatch struct {
 	ruleIDs       []string
 	detectionHits map[string]int
 	incidents     map[string]*incidentCandidate
+	judged        []judgedEvent // for the checks and lists of what services do
 }
+
+// judgedEvent is an event of a batch that names its unit: its index in the payload, and that of its row,
+// -1 when the noise filter drops it.
+type judgedEvent struct{ event, row int }
 
 // classifyTraceBatch runs the trace events of p through the detection rules, the correlation
 // chains and the noise filter.
@@ -223,6 +233,9 @@ type traceBatch struct {
 // infrequent and diagnostically important). For file/network events,
 // only keep severity >= medium (2) or enforced (action != 0).
 // info=0, low=1, medium=2, high=3, critical=4; action monitor=0.
+//
+// An event that names its unit is also judged by what its service does (behaviour.go), stored or not.
+// Of those the noise filter drops, the agent sends the ones it marks first_seen.
 //
 // A host agent with a forwarding filter does not send the
 // events this loop would discard with no effect, and reports the rule
@@ -241,6 +254,8 @@ func classifyTraceBatch(p *HostTelemetryPayload, agentID, projectID string, eval
 	}
 	for i := range p.TraceEvents {
 		t := &p.TraceEvents[i]
+		// Only the control plane names a chain. The agent's text holds names a program chose.
+		t.Description = strings.ReplaceAll(t.Description, domain.CorrelationMark, " [correlation ")
 		preRuleSeverity := t.Severity
 		matched := ""
 		if !t.OutcomeUpdate {
@@ -256,7 +271,15 @@ func classifyTraceBatch(p *HostTelemetryPayload, agentID, projectID string, eval
 			}
 			escalateCompletedChains(t, agentID, projectID)
 		}
-		if !storeTraceEvent(t, preRuleSeverity) {
+		keep := storeTraceEvent(t, preRuleSeverity)
+		if t.Unit != "" && !t.OutcomeUpdate {
+			j := judgedEvent{event: i, row: -1}
+			if keep {
+				j.row = len(b.rows)
+			}
+			b.judged = append(b.judged, j)
+		}
+		if !keep {
 			continue // drop info/low file/network noise
 		}
 		ts, _ := time.Parse(time.RFC3339Nano, t.Timestamp)
@@ -278,24 +301,31 @@ func escalateCompletedChains(t *TraceEventPayload, agentID, projectID string) {
 	tsC, _ := time.Parse(time.RFC3339Nano, t.Timestamp)
 	ev := toCorrelationEvent(t, tsC)
 	ev.Host = agentID
-	if completed := Correlations().EvaluateRules(projectID, ev); len(completed) > 0 {
+	// Result 0 is also an open reported before its result is known: it counts.
+	refused := t.EventName == "openat" && t.RetVal < 0
+	if completed := Correlations().EvaluateRules(projectID, ev, refused); len(completed) > 0 {
 		applyCorrelation(t, completed)
 	}
 }
 
 func (b *traceBatch) addIncident(t *TraceEventPayload) {
 	tech, tac := incidentMITRE(t)
-	key := tech + "\x00" + t.Comm
+	// The kernel's mark of a deleted file does not make it another program.
+	key := tech + "\x00" + t.Comm + "\x00" + strings.TrimSuffix(t.ExePath, " (deleted)")
 	ag := b.incidents[key]
 	if ag == nil {
 		ag = &incidentCandidate{technique: tech, tactic: tac, comm: t.Comm,
-			severity: t.Severity, sevName: t.SeverityName, sample: t.Description}
+			severity: t.Severity, sevName: t.SeverityName, sample: t.Description,
+			exePath: t.ExePath, exeOnHost: t.ExeOnHost}
 		b.incidents[key] = ag
 	}
 	ag.count++
-	if t.Severity > ag.severity {
+	// At the same severity, the first event that names a completed chain takes the sample.
+	namesChain := strings.Contains(t.Description, domain.CorrelationMark) && !strings.Contains(ag.sample, domain.CorrelationMark)
+	if t.Severity > ag.severity || (t.Severity == ag.severity && namesChain) {
 		ag.severity = t.Severity
 		ag.sevName = t.SeverityName
 		ag.sample = t.Description
+		ag.exePath, ag.exeOnHost = t.ExePath, t.ExeOnHost
 	}
 }

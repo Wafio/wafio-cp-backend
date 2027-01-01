@@ -826,7 +826,7 @@ func (h *HostPolicyHandler) tracePoliciesToCopy(ctx context.Context, projectID s
 		return nil, "", err
 	}
 	for _, p := range out {
-		if err := hostpolicy.ValidateEnforcementPolicy(p); err != nil {
+		if err := cmp.Or(errLargeRule(p, nil), hostpolicy.ValidateEnforcementPolicy(p)); err != nil {
 			return nil, "", bulkBadRequest("BAD_REQUEST", err, "The request contains an invalid value.")
 		}
 		if err := refuseBlockAction(p); err != nil {

@@ -300,7 +300,8 @@ func headCases() []headCase {
 		{name: "rl-space-in-target", raw: "GET /hp/a b HTTP/1.1\r\n" + hpHost + "\r\n", want: 400},
 		{name: "rl-junk-after-version", raw: "GET /hp/x HTTP/1.1 junk\r\n" + hpHost + "\r\n", want: 400},
 		{name: "rl-no-version", raw: "GET /hp/x\r\n" + hpHost + "\r\n", want: 400},
-		{name: "rl-http10-nohost", raw: "GET /hp/x HTTP/1.0\r\nUser-Agent: blackbox/1.0\r\n\r\n"},
+		// No Host to keep: the request goes out under the upstream's address.
+		{name: "rl-http10-nohost", raw: "GET /hp/x HTTP/1.0\r\nUser-Agent: blackbox/1.0\r\n\r\n", want: 200},
 		{name: "rl-http10-keepalive", raw: "GET /hp/k1 HTTP/1.0\r\nConnection: keep-alive\r\n\r\nGET /hp/k2 HTTP/1.0\r\nConnection: close\r\n\r\n", n: 2},
 		{name: "rl-http12", raw: "GET /hp/x HTTP/1.2\r\n" + hpHost + "\r\n", want: 200},
 		{name: "rl-http111", raw: "GET /hp/x HTTP/1.11\r\n" + hpHost + "\r\n", want: 400},
@@ -316,7 +317,7 @@ func headCases() []headCase {
 		{name: "rl-leading-lf", raw: "\n\n" + get("/hp/lead2"), want: 200},
 		{name: "rl-leading-cr-cr-lf", raw: "\r\r\n" + get("/hp/lead3"), want: 400},
 		// Request target.
-		{name: "rt-star-options", raw: "OPTIONS * HTTP/1.1\r\n" + hpHost + "\r\n"},
+		{name: "rt-star-options", raw: "OPTIONS * HTTP/1.1\r\n" + hpHost + "\r\n", want: 200},
 		{name: "rt-star-get", raw: "GET * HTTP/1.1\r\n" + hpHost + "\r\n"},
 		{name: "rt-no-slash", raw: "GET hp/x HTTP/1.1\r\n" + hpHost + "\r\n", want: 400},
 		{name: "rt-colon", raw: "GET a:b HTTP/1.1\r\n" + hpHost + "\r\n", want: 400},
@@ -333,8 +334,9 @@ func headCases() []headCase {
 		{name: "rt-abs-digit-scheme", raw: "GET 1http://app.test/hp/x HTTP/1.1\r\n" + hpHost + "\r\n", want: 400},
 		{name: "rt-abs-empty-scheme", raw: "GET ://app.test/hp/x HTTP/1.1\r\n" + hpHost + "\r\n", want: 400},
 		{name: "rt-abs-underscore-scheme", raw: "GET ht_tp://app.test/hp/x HTTP/1.1\r\n" + hpHost + "\r\n", want: 400},
-		{name: "rt-abs-userinfo", raw: "GET http://u:p@app.test/hp/ui HTTP/1.1\r\n" + hpHost + "\r\n", want: 200},
+		{name: "rt-abs-userinfo", raw: "GET http://u:p@app.test/hp/ui HTTP/1.1\r\n" + hpHost + "\r\n", want: 400},
 		{name: "rt-abs-bad-userinfo", raw: "GET http://u\"x@app.test/hp/ui HTTP/1.1\r\n" + hpHost + "\r\n", want: 400},
+		{name: "rt-abs-no-host", raw: "GET http:///hp/x HTTP/1.1\r\n" + hpHost + "\r\n", want: 400},
 		{name: "rt-abs-open-bracket", raw: "GET http://[::1/hp/x HTTP/1.1\r\n" + hpHost + "\r\n", want: 400},
 		{name: "rt-abs-bad-port", raw: "GET http://app.test:80x/hp/x HTTP/1.1\r\n" + hpHost + "\r\n", want: 400},
 		{name: "rt-abs-no-path", raw: "GET http://app.test HTTP/1.1\r\n" + hpHost + "\r\n", want: 200},
@@ -556,8 +558,9 @@ func headCases() []headCase {
 		{name: "hh-te-cookies", raw: post("/hp/hh", "Transfer-Encoding: chunked\r\nCookie: a=1\r\nX-A: v\r\nCookie: b=2\r\nCookie: c=3\r\n", chunkedHello), dec: true, want: 200},
 		{name: "hh-te-connection-empty", raw: post("/hp/hh", "Transfer-Encoding: chunked\r\nConnection: X-A\r\nConnection: X-B\r\nX-A: 1\r\nX-B: 2\r\nX-A: 3\r\n", chunkedEmpty), dec: true, want: 200},
 		{name: "hh-te-forwarded-for", raw: post("/hp/hh", "Transfer-Encoding: chunked\r\nX-Forwarded-For: 1.1.1.1\r\nX-Forwarded-For: 2.2.2.2\r\nX-Forwarded-Proto: https\r\nX-Forwarded-Proto: ftp\r\n", chunkedHello), dec: true, want: 200},
-		// The Trailer header: names normalised, joined with ", ", the last line wins, the lines it
-		// names are left out of the upstream request (which carries `Trailer` after the others).
+		// The Trailer header: names normalised, joined with ", ", the last line wins. It is analysed,
+		// recorded and given to FastCGI that way, takes no line of the head out of the upstream request
+		// and is not itself sent to an HTTP upstream.
 		{name: "tr-names", raw: post("/hp/tr", cl3+"Trailer: x-a, X-B\r\nX-A: 1\r\nX-B: 2\r\nX-C: 3\r\n", "abc"), dec: true, want: 200},
 		{name: "tr-names-fcgi", raw: post("/hp/tr", cl3+"Trailer: x-a, X-B\r\nX-A: 1\r\nX-B: 2\r\nX-C: 3\r\n", "abc"), app: "fcgi", dec: true, want: 200},
 		{name: "tr-normalise", raw: post("/hp/tr", cl3+"Trailer: C, ontent-Length, x-sOME-thing\r\nC: 1\r\nOntent-Length: 2\r\n", "abc"), dec: true, want: 200},

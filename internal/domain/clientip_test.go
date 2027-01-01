@@ -2,6 +2,7 @@ package domain
 
 import (
 	"fmt"
+	"maps"
 	"net/netip"
 	"strings"
 	"testing"
@@ -249,7 +250,7 @@ func TestProxyConfigWarnings(t *testing.T) {
 		}
 	}
 	unset := ProxyConfigWarnings([]byte(`{"trust_forwarded":true}`))[0].Message
-	for _, want := range []string{"trusted proxies", "Docker", "Kubernetes", "NAT"} {
+	for _, want := range []string{"trusted proxies", "loopback and private peers", "CDN", "public address", "Docker", "Kubernetes", "NAT"} {
 		if !strings.Contains(unset, want) {
 			t.Errorf("TRUSTED_PROXIES_UNSET message %q does not mention %q", unset, want)
 		}
@@ -259,5 +260,67 @@ func TestProxyConfigWarnings(t *testing.T) {
 	}
 	if w := ProxyConfigWarnings([]byte(`not json`)); w != nil {
 		t.Errorf("unparseable config: warnings %v, want none", w)
+	}
+}
+
+func TestSettingsRefusedWarning(t *testing.T) {
+	kept, none := SettingsRefusedWarning("address in use", true, false), SettingsRefusedWarning("", false, false)
+	if moved := SettingsRefusedWarning("address in use", true, true); moved.Code != ProxyWarnSettingsRefused || !strings.Contains(moved.Message, "All other settings apply") || strings.Contains(moved.Message, "Later changes") {
+		t.Errorf("an app that waits for its address: %+v", moved)
+	}
+	if kept.Code != ProxyWarnSettingsRefused || !strings.Contains(kept.Message, "still runs the ones before") || !strings.Contains(kept.Message, "The agent says: address in use.") {
+		t.Errorf("an app that keeps its settings: %+v", kept)
+	}
+	if none.Code != ProxyWarnAppNotServed || !strings.Contains(none.Message, "does not serve it") || strings.Contains(none.Message, "The agent says") {
+		t.Errorf("an app without settings: %+v", none)
+	}
+}
+
+func TestIsLocalPeer(t *testing.T) {
+	for addr, want := range map[string]bool{
+		"127.0.0.1": true, "10.1.2.3": true, "172.20.0.1": true, "192.168.1.1": true, "169.254.1.1": true,
+		"100.64.0.1": true, "203.0.113.5": false, "100.128.0.1": false, "::1": false, "fd00::1": false,
+		"::ffff:10.0.0.1": false, "": false, "nope": false,
+	} {
+		if got := IsLocalPeer(addr); got != want {
+			t.Errorf("IsLocalPeer(%q) = %t, want %t", addr, got, want)
+		}
+	}
+}
+
+func TestSightingHost(t *testing.T) {
+	for host, want := range map[string]string{
+		"shop.test": "shop.test", "Shop.TEST.:8443": "shop.test", "shop.test:": "shop.test", "a_b-1.test": "a_b-1.test",
+		"203.0.113.9:80": "203.0.113.9", "[2001:DB8::1]:8080": "[2001:db8::1]", "[::1]": "[::1]",
+		"": "", ".": "", ":80": "", "a b": "", "a/b": "", "<b>": "", "[]": "", "[::1": "", "::1": "",
+		strings.Repeat("a", 254): "",
+	} {
+		if got := SightingHost(host); got != want {
+			t.Errorf("SightingHost(%q) = %q, want %q", host, got, want)
+		}
+	}
+}
+
+// The host name with most crawler requests speaks for the application.
+func TestCrawlersFromElsewhereByHostName(t *testing.T) {
+	ranges := func(string) []string { return []string{"66.249.64.0/27"} }
+	from := func(app, host, ip string) CrawlerRequest {
+		return CrawlerRequest{AppID: app, Host: host, Crawler: "Googlebot", ClientIP: ip}
+	}
+	const inside, outside = "66.249.64.5", "203.0.113.5"
+	challenged := from("challenged", "c.test", outside)
+	challenged.Challenged = true
+	got := CrawlersFromElsewhere([]CrawlerRequest{
+		// One visit from the published address under another name does not speak for the site's own.
+		from("front", "shop.test", outside), from("front", "Shop.test:443", outside), from("front", "other.test", inside),
+		// Neither does a name that fewer requests carry.
+		from("direct", "shop.test", inside), from("direct", "shop.test", outside), from("direct", "203.0.113.9", outside),
+		challenged, from("challenged", "c.test", outside),
+		from("tie", "b.test", outside), from("tie", "a.test", outside),
+		from("nameless", "", outside), from("v6", "v.test", "2001:db8::1"),
+	}, ranges)
+	want := map[string]string{"front": "shop.test", "tie": "a.test"}
+	if !maps.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
 	}
 }

@@ -111,11 +111,17 @@ func sanitizeDecision(d WAFDecision) WAFDecision {
 	d.RequestBody = sanitizeStoredText(d.RequestBody)
 	d.QueryParams = sanitizeStoredText(d.QueryParams)
 	d.PayloadType = sanitizeStoredText(d.PayloadType)
+	d.BotSigns = sanitizeStoredText(d.BotSigns)
+	d.GoodBot = sanitizeStoredText(d.GoodBot)
+	d.RequestID = sanitizeStoredText(d.RequestID)
 	d.Coverage = capStoredText(sanitizeStoredText(d.Coverage), maxStoredCoverageLen)
 	if d.Status < 0 || d.Status > 999 {
 		d.Status = 0 // not an HTTP status: not recorded
 	}
+	d.BotScore = max(int4(d.BotScore), 0)
 	d.Categories = sanitizeStoredSlice(d.Categories)
+	d.TuningComponents = sanitizeStoredSlice(d.TuningComponents)
+	d.TuningEngines = sanitizeStoredSlice(d.TuningEngines)
 	d.RequestHeaders = sanitizeStoredMap(d.RequestHeaders)
 	return d
 }
@@ -175,6 +181,14 @@ func sanitizeStoredValue(v any) any {
 // refused. Real values are far shorter.
 const maxIndexedTextLen = 256
 
+// exeColumns are the values of exe_path and exe_on_host: NULL both when no path was sent.
+func exeColumns(path string, onHost bool) (*string, *bool) {
+	if path == "" {
+		return nil, nil
+	}
+	return &path, &onHost
+}
+
 // int4 holds n to the range of an integer column. It saturates, so that a large uid never reads as 0.
 func int4(n int) int { return min(max(n, math.MinInt32), math.MaxInt32) }
 
@@ -184,7 +198,7 @@ func sanitizeTraceEvent(e TraceEventRow) TraceEventRow {
 		&e.EventID, &e.EventName, &e.Category, &e.SeverityName, &e.Comm, &e.Filename, &e.Args,
 		&e.Addr, &e.Description, &e.ActionName, &e.SignalOutcome, &e.ActivityOutcome,
 		&e.ProcessStartNS, &e.ParentComm, &e.GrandparentComm, &e.ContainerID,
-		&e.ContainerImage, &e.ContainerName, &e.K8sPod, &e.K8sNamespace,
+		&e.ContainerImage, &e.ContainerName, &e.K8sPod, &e.K8sNamespace, &e.ExePath,
 	} {
 		*s = sanitizeStoredText(*s)
 	}

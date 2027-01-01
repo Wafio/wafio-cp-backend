@@ -320,6 +320,7 @@ func (s *FirewallAnalytics) computeFirewallAnalytics(ctx context.Context, agents
 	}
 
 	data, err := json.Marshal(map[string]any{
+		"generated_at":    time.Now().UTC().Format(time.RFC3339),
 		"range":           window.Range,
 		"since":           sinceOut,
 		"drops_current":   r.dropsCurrent,

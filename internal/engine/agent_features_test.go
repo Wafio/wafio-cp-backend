@@ -89,6 +89,10 @@ func TestAgentEdgeFeatures(t *testing.T) {
 		{"paths with their own backend are no edge part", []string{FeaturePathUpstreams}, EdgeFeatures{PathUpstreams: true}, false},
 		{"a current build", []string{FeatureEdgeCache, FeaturePathUpstreams}, EdgeFeatures{Cache: true, PathUpstreams: true}, true},
 		{"the body_spool key is no edge part", []string{FeatureBodySpool}, EdgeFeatures{BodySpool: true}, false},
+		{"the fingerprint headers key is no edge part", []string{FeatureFingerprintHeaders}, EdgeFeatures{FingerprintHeaders: true}, false},
+		{"the crawler addresses key is no edge part", []string{FeatureCrawlerAddresses}, EdgeFeatures{CrawlerAddresses: true}, false},
+		{"the bot score is no edge part", []string{FeatureBotScore}, EdgeFeatures{BotScore: true}, false},
+		{"the policy choices are no edge part", []string{FeaturePolicyChoices}, EdgeFeatures{PolicyChoices: true}, false},
 	} {
 		got := AgentEdgeFeatures(tc.features)
 		if got != tc.want || got.Any() != tc.any {

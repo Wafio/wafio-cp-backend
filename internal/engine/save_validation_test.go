@@ -155,19 +155,18 @@ func TestCategoryWithoutSensitivityAndConfidence(t *testing.T) {
 	}
 }
 
-// A save stamps the current challenge template version, so the default document carries it and saving
-// the default changes nothing. Bumping CurrentChallengeTemplateVersion fails this until the default
-// document (here and in the WAF agent) is updated.
-func TestDefaultChallengeTemplateVersionIsCurrent(t *testing.T) {
-	var def struct {
+// A save stamps the current challenge template version, so the document of a new project carries it and
+// saving it unchanged changes nothing.
+func TestNewProjectChallengeTemplateVersionIsCurrent(t *testing.T) {
+	var doc struct {
 		Challenge ChallengeConfig `json:"challenge"`
 	}
-	if err := json.Unmarshal(DefaultRulesJSON(), &def); err != nil {
+	if err := json.Unmarshal(NewProjectRulesJSON(), &doc); err != nil {
 		t.Fatal(err)
 	}
-	if def.Challenge.TemplateVersion != CurrentChallengeTemplateVersion {
-		t.Fatalf("the default document has challenge.template_version %d, the current template is %d: update the default document",
-			def.Challenge.TemplateVersion, CurrentChallengeTemplateVersion)
+	if doc.Challenge.TemplateVersion != CurrentChallengeTemplateVersion {
+		t.Fatalf("a new project has challenge.template_version %d, the current template is %d",
+			doc.Challenge.TemplateVersion, CurrentChallengeTemplateVersion)
 	}
 }
 

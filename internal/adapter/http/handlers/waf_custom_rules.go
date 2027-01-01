@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -101,6 +102,7 @@ func (h *WafCustomRulesHandler) List(c fiber.Ctx) error {
 	work := engine.ResponseParseWork
 	for _, rule := range rules {
 		withRegexError(&rule, &work)
+		withSpellingError(&rule)
 		entry := fiber.Map{}
 		if raw, err := json.Marshal(rule); err == nil {
 			_ = json.Unmarshal(raw, &entry)
@@ -124,6 +126,9 @@ func (h *WafCustomRulesHandler) Create(c fiber.Ctx) error {
 	var body customRuleBody
 	if err := c.Bind().Body(&body); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid body", "code": "BAD_REQUEST"})
+	}
+	if err := cmp.Or(errLongText(body.Name, body.Description), errLargeRule(body, nil)); err != nil {
+		return invalidInput(c, "VALIDATION_FAILED", err)
 	}
 	if body.Mode == "script" && !isProjectOwner(c) {
 		return scriptRuleOwnerRequired(c)
@@ -222,6 +227,9 @@ func (h *WafCustomRulesHandler) Update(c fiber.Ctx) error {
 	if err := c.Bind().Body(&body); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid body"})
 	}
+	if err := errLongText(body.Name, body.Description); err != nil {
+		return invalidInput(c, "VALIDATION_FAILED", err)
+	}
 	owner := isProjectOwner(c)
 	if body.Mode == "script" && !owner {
 		return scriptRuleOwnerRequired(c)
@@ -235,8 +243,9 @@ func (h *WafCustomRulesHandler) Update(c fiber.Ctx) error {
 		slog.Error("custom_rule_load_failed", "app_id", appID, "err", err)
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to load rule", "code": "INTERNAL_ERROR"})
 	}
-	// What the stored rule already holds is saved unchecked.
+	// What the stored rule already holds is saved unchecked, its misspelled names corrected.
 	stored := storedRuleValues(existing)
+	before := storedConditions(existing)
 
 	var rule domain.CustomRule
 	if isCustomRulePatch(body) {
@@ -250,6 +259,7 @@ func (h *WafCustomRulesHandler) Update(c fiber.Ctx) error {
 		// Enable/priority toggles carry nothing to validate; a patch that
 		// touches the rule's semantics is checked against the merged rule.
 		if customRulePatchTouchesSemantics(body) {
+			respell(rule.Conditions, rule.Tuning, stored)
 			if err := validateCustomRuleBody(rule.Mode, rule.Action, rule.ConditionLogic, rule.Conditions, rule.Script, rule.Tuning, stored); err != nil {
 				return invalidRuleInput(c, err)
 			}
@@ -258,6 +268,7 @@ func (h *WafCustomRulesHandler) Update(c fiber.Ctx) error {
 		if err := validate.Struct(&body); err != nil {
 			return validationFailed(c, err)
 		}
+		respell(body.Conditions, body.Tuning, stored)
 		if err := validateCustomRuleBody(body.Mode, body.Action, body.ConditionLogic, body.Conditions, body.Script, body.Tuning, stored); err != nil {
 			return invalidRuleInput(c, err)
 		}
@@ -288,6 +299,9 @@ func (h *WafCustomRulesHandler) Update(c fiber.Ctx) error {
 	}
 
 	normalizeLegacyTuning(rule.Tuning)
+	if err := errLargeRule(rule, existing); err != nil {
+		return invalidInput(c, "VALIDATION_FAILED", err)
+	}
 	note := keepEachValue(existing, &rule)
 	if bad, err := h.refuseUnsupportedRule(c, projectID, appID, ruleID, rule); bad {
 		return err
@@ -314,11 +328,20 @@ func (h *WafCustomRulesHandler) Update(c fiber.Ctx) error {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "rule not found", "code": "NOT_FOUND"})
 	}
 
+	saved, _ := ruleRegexParts(updated)
+	corrected := strings.Join(engine.CorrectedSpellings(before, saved), "; ")
+	meta := eachValueAudit(existing, updated)
+	if corrected != "" {
+		if meta == nil {
+			meta = map[string]any{}
+		}
+		meta["spelling_corrected"] = corrected
+	}
 	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
 		ProjectID: projectID, ActorUserID: userID,
 		Action:     repository.AuditCustomRuleUpdated,
 		TargetType: "custom_rule", TargetID: ruleID, TargetName: updated.Name,
-		MetadataJSON: eachValueAudit(existing, updated),
+		MetadataJSON: meta,
 		IP:           c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
 	})
 
@@ -329,7 +352,9 @@ func (h *WafCustomRulesHandler) Update(c fiber.Ctx) error {
 
 	work := engine.ResponseParseWork
 	withRegexError(updated, &work)
+	withSpellingError(updated)
 	updated.EachValueNote = note
+	updated.SpellingCorrected = corrected
 	return c.JSON(updated)
 }
 
@@ -529,14 +554,18 @@ func (h *WafCustomRulesHandler) ValidateGUI(c fiber.Ctx) error {
 		tr := toEngineTuningRule(body.Tuning)
 		tr.ID = "preview"
 		tr.Enabled = true
-		if err := engine.ValidateTuningRule(tr); err != nil {
+		// Misspelled names are read as the agent reads them, and the trace says so.
+		checked := tr
+		checked.Scope.Conditions = engine.Respelled(tr.Scope.Conditions)
+		if err := engine.ValidateTuningRule(checked); err != nil {
 			return invalidRuleInput(c, fmt.Errorf("invalid tuning rule: %w", err))
 		}
 
-		ctx := buildSampleRuleContext(body.SampleRequest)
+		ctx := h.dryRunContext(c, body.SampleRequest)
 		plan := engine.ResolveTuningPlan([]engine.TuningRule{tr}, ctx)
 		matched := plan != nil && containsString(plan.MatchedRuleIDs, tr.ID)
-		return dryRunAnswer(c, matched, "", traceTuningScope(tr, matched, ctx), ctx)
+		trace := append(traceTuningScope(tr, matched, ctx), engine.SpellingProblems(tr.Scope.Conditions)...)
+		return dryRunAnswer(c, matched, "", trace, ctx)
 	}
 
 	if body.Mode != "" && body.Mode != "gui" {
@@ -554,11 +583,11 @@ func (h *WafCustomRulesHandler) ValidateGUI(c fiber.Ctx) error {
 		return err
 	}
 	conds := toEngineRuleConditions(body.Conditions)
-	if err := engine.ValidateGUIConditions(conds, body.ConditionLogic); err != nil {
+	if err := engine.ValidateGUIConditions(engine.Respelled(conds), body.ConditionLogic); err != nil {
 		return invalidRuleInput(c, err)
 	}
 
-	ctx := buildSampleRuleContext(body.SampleRequest)
+	ctx := h.dryRunContext(c, body.SampleRequest)
 	rule := engine.CustomGUIRule{
 		ID: "preview", Name: "preview", Enabled: true,
 		Logic: logicOrAnd(body.ConditionLogic), Conditions: conds, Action: body.Action,
@@ -577,8 +606,26 @@ func (h *WafCustomRulesHandler) ValidateGUI(c fiber.Ctx) error {
 	if note != "" {
 		trace = append(trace, note)
 	}
+	trace = append(trace, engine.SpellingProblems(conds)...)
 	return dryRunAnswer(c, matched, action, trace, ctx)
 }
+
+// dryRunContext is the sample as the agent of the app reads it. An app whose agent said Hello without
+// engine.FeatureRuleLongText or engine.FeatureRuleEachValue, or cannot be asked, gets the smaller
+// reading: the answer promises less.
+func (h *WafCustomRulesHandler) dryRunContext(c fiber.Ctx, sample map[string]any) *engine.WAFRuleContext {
+	ctx := buildSampleRuleContext(sample)
+	if h.Repo != nil {
+		caps, err := h.Repo.WAF.AppAgentCapabilities(c.Context(), c.Params("id"), c.Params("appId"))
+		ctx.OwnMatcherOnly = err != nil || repository.AllReport(caps, longTextCapability)
+		ctx.NoEachValue = err != nil || repository.AllReport(caps, eachValueCapability)
+	}
+	return ctx
+}
+
+func longTextCapability(c repository.AgentCapabilities) *bool { return c.LongText }
+
+func eachValueCapability(c repository.AgentCapabilities) *bool { return c.EachValue }
 
 // previewEachValue gives conditions without each_value what a save would give them: of the rule named,
 // or else of a stored rule with the same conditions. The answer is the note of that save.
@@ -614,9 +661,16 @@ func dryRunAnswer(c fiber.Ctx, matched bool, action string, trace []string, ctx 
 	for _, flag := range coverage {
 		trace = append(trace, coverageNotes[flag])
 	}
+	if ctx.RegexBudget.Uncertain() {
+		answer["uncertain"] = true
+		trace = append([]string{uncertainNote}, trace...)
+	}
 	answer["trace"] = trace
 	return c.JSON(answer)
 }
+
+// uncertainNote stands first in the trace of an answer with "uncertain".
+const uncertainNote = "not certain: a pattern may need more states than the agent keeps for a value this long; the agent then does not evaluate that condition and flags regex_budget"
 
 var coverageNotes = map[string]string{
 	engine.CoverageRegexBudget:    "regex budget of one request exceeded: a regex condition was not evaluated and counts as false",
@@ -724,8 +778,12 @@ func sampleValues(sample map[string]any, key string) (shown map[string]string, m
 func traceConditions(conds []engine.RuleCondition, action string, ctx *engine.WAFRuleContext) []string {
 	trace := make([]string, 0, len(conds)+1)
 	for _, c := range conds {
-		ok := evalConditionProbe(c, action, ctx.Fresh())
-		trace = append(trace, fmt.Sprintf("  %s %s %s → %v", c.Field, c.Operator, c.Value, ok))
+		fresh := ctx.Fresh()
+		line := fmt.Sprintf("  %s %s %s → %v", c.Field, c.Operator, c.Value, evalConditionProbe(c, action, fresh))
+		if fresh.RegexBudget.Uncertain() {
+			line += " (not certain)"
+		}
+		trace = append(trace, line)
 	}
 	return trace
 }
@@ -897,6 +955,40 @@ func withRegexError(r *domain.CustomRule, work *int) {
 	r.RegexError = engine.RuleRegexProblem(conds, target, work)
 }
 
+// withSpellingError fills a rule's computed spelling_error, so that the dashboard can badge a rule with names
+// that the agent does not know.
+func withSpellingError(r *domain.CustomRule) {
+	conds, _ := ruleRegexParts(r)
+	r.SpellingError = strings.Join(engine.SpellingProblems(conds), "; ")
+}
+
+// respell corrects the operator and transform names that the stored rule spells with other case or with spaces
+// around them, so that the saved rule does what it says. A new one is left for the check to refuse.
+func respell(conds []domain.CustomRuleCondition, tuning *domain.CustomRuleTuning, stored *engine.StoredValues) {
+	if tuning != nil {
+		respell(tuning.Scope.Conditions, nil, stored)
+	}
+	for i := range conds {
+		c := &conds[i]
+		c.Operator = stored.Operator(c.Operator)
+		for j, name := range c.Transforms {
+			c.Transforms[j] = stored.Transform(name)
+		}
+	}
+}
+
+// storedConditions copies what a stored rule reads by, before respell changes its names in place.
+func storedConditions(r *domain.CustomRule) []engine.RuleCondition {
+	if r == nil {
+		return nil
+	}
+	conds, _ := ruleRegexParts(r)
+	for i := range conds {
+		conds[i].Transforms = slices.Clone(conds[i].Transforms)
+	}
+	return conds
+}
+
 // ruleRegexParts are the conditions and tuning target of the rule's own mode, the ones a save checks.
 func ruleRegexParts(r *domain.CustomRule) ([]engine.RuleCondition, engine.TuningTarget) {
 	switch {
@@ -904,6 +996,10 @@ func ruleRegexParts(r *domain.CustomRule) ([]engine.RuleCondition, engine.Tuning
 		return toEngineRuleConditions(r.Conditions), engine.TuningTarget{}
 	case r.Mode == "tuning" && r.Tuning != nil:
 		tr := toEngineTuningRule(r.Tuning)
+		// The fields of an exemption do not let a later effect over the whole request keep them as its target.
+		if len(tr.Effect.SkipSemanticInTarget) > 0 {
+			return tr.Scope.Conditions, engine.TuningTarget{}
+		}
 		return tr.Scope.Conditions, tr.Target
 	}
 	return nil, engine.TuningTarget{}
@@ -954,9 +1050,10 @@ func toEngineTuningRule(t *domain.CustomRuleTuning) engine.TuningRule {
 		},
 		Engine: t.Engine,
 		Effect: engine.TuningEffect{
-			SkipSemantic: t.Effect.SkipSemantic,
-			ScanMode:     t.Effect.ScanMode,
-			Action:       t.Effect.Action,
+			SkipSemantic:         t.Effect.SkipSemantic,
+			SkipSemanticInTarget: t.Effect.SkipSemanticInTarget,
+			ScanMode:             t.Effect.ScanMode,
+			Action:               t.Effect.Action,
 		},
 	}
 	if w := t.Effect.Weaken; w != nil {

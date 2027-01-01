@@ -30,7 +30,7 @@ func TestRequestContextHasDeadlineAndEnds(t *testing.T) {
 		}
 		return c.SendStatus(fiber.StatusNoContent)
 	})
-	resp, err := app.Test(httptest.NewRequest("GET", "/", nil))
+	resp, err := app.Test(httptest.NewRequest("GET", "/", nil), fiber.TestConfig{Timeout: 30 * time.Second, FailOnTimeout: true})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -63,6 +63,7 @@ func TestPathExceptionCaseInsensitiveMatchMethod(t *testing.T) {
 		{"body-size default", engine.PathExceptionConfig{Path: "/a", BodySizeLimit: 1}, true},
 		{"login-protection default", engine.PathExceptionConfig{Path: "/a", LoginProtection: &engine.PathLoginProtection{Enabled: true}}, true},
 		{"rate-limit with engine disable", engine.PathExceptionConfig{Path: "/a", DisableSemantic: true, RateLimit: &engine.PathRateLimitConfig{MaxRequests: 1, WindowSec: 1}}, false},
+		{"rate-limit on a path kept open", engine.PathExceptionConfig{Path: "/a", AccessOpen: true, RateLimit: &engine.PathRateLimitConfig{MaxRequests: 1, WindowSec: 1}}, false},
 		{"block default", engine.PathExceptionConfig{Path: "/a", Block: &engine.PathBlockConfig{}}, true},
 		{"ip_rules default", engine.PathExceptionConfig{Path: "/a", IPRules: &engine.PathIPRules{Mode: "allowlist", IPs: []string{"10.0.0.1"}}}, true},
 		{"explicit true", engine.PathExceptionConfig{Path: "/a", CaseInsensitive: pathMatchBool(true)}, true},

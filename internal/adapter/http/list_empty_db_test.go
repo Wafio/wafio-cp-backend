@@ -41,6 +41,7 @@ var nullAllowed = map[string]bool{
 	"next_cursor":     true, // keyset pagination: null = last page
 	"expires_at":      true,
 	"last_seen":       true,
+	"max_connections": true,
 	"deleted_at":      true,
 	"address":         true,
 	"notes":           true,

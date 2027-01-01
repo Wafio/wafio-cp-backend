@@ -3,9 +3,11 @@ package repository
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/wafio/wafio-cp-backend/internal/domain"
@@ -49,15 +51,21 @@ type App struct {
 
 type AppRepo struct {
 	pool *pgxpool.Pool
+	gate *bundleGate
 }
+
+// newAppProxyConfig is the proxy_config an application is created with. A stored one without these keys
+// keeps the behaviour it had: any client may send fingerprint headers, crawlers pass by name, the block
+// page says what was found, and the bot score only records.
+const newAppProxyConfig = `{"fingerprint_headers_any_peer": false, "verify_crawler_addresses": true, "block_details": false, "bot_block": true}`
 
 func (r *AppRepo) Create(ctx context.Context, a *App) (*App, error) {
 	err := r.pool.QueryRow(ctx, `
-		INSERT INTO apps (project_id, name)
-		VALUES ($1, $2)
-		RETURNING id, created_at, updated_at`,
-		a.ProjectID, a.Name,
-	).Scan(&a.ID, &a.CreatedAt, &a.UpdatedAt)
+		INSERT INTO apps (project_id, name, proxy_config)
+		VALUES ($1, $2, $3::jsonb)
+		RETURNING id, proxy_config, created_at, updated_at`,
+		a.ProjectID, a.Name, newAppProxyConfig,
+	).Scan(&a.ID, &a.ProxyConfig, &a.CreatedAt, &a.UpdatedAt)
 	return a, err
 }
 
@@ -131,8 +139,37 @@ func (r *AppRepo) Update(ctx context.Context, a *App) error {
 	return err
 }
 
+// Delete removes the application and raises the bundle generation of the agent that serves it.
 func (r *AppRepo) Delete(ctx context.Context, id string) error {
-	_, err := r.pool.Exec(ctx, `DELETE FROM apps WHERE id = $1`, id)
+	var projectID string
+	var served []bundleAgent
+	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		// The application first, as every other writer locks it.
+		if _, err := tx.Exec(ctx, `SELECT FROM apps WHERE id = $1 FOR UPDATE`, id); err != nil {
+			return err
+		}
+		if _, err := bumpBundle(ctx, tx, id); err != nil {
+			return err
+		}
+		// No row is the error of an application that is gone already: there is nothing to delete.
+		var err error
+		projectID, err = projectOfApp(ctx, tx, id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		// Read before the delete, which takes the assignment with it.
+		if served, err = r.gate.agents(ctx, tx, projectID, id); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `DELETE FROM apps WHERE id = $1`, id)
+		return err
+	})
+	if err == nil {
+		r.gate.warn(ctx, projectID, served)
+	}
 	return err
 }
 

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wafio/wafio-cp-backend/internal/apicontract"
 
@@ -88,7 +89,7 @@ func TestRecoverMiddlewareCountsPanics(t *testing.T) {
 	app.Use(recoverMiddleware())
 	app.Get("/boom", func(fiber.Ctx) error { panic("secret detail") })
 	before := HTTPPanicsRecovered()
-	resp, err := app.Test(httptest.NewRequest("GET", "/boom", nil))
+	resp, err := app.Test(httptest.NewRequest("GET", "/boom", nil), fiber.TestConfig{Timeout: 30 * time.Second, FailOnTimeout: true})
 	if err != nil {
 		t.Fatal(err)
 	}

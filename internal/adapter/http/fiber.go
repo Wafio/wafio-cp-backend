@@ -182,6 +182,8 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 		// body is not copied into form values before a handler looks at it, which an upload of a
 		// private key would otherwise leave behind.
 		DisablePreParseMultipartForm: true,
+		// The caller is checked before the body is read, see request_body.go.
+		StreamRequestBody: true,
 		// Handlers pass request strings to goroutines, such as a push to the agents. Without this
 		// the next request on the connection overwrites them.
 		Immutable: true,
@@ -196,6 +198,7 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	// see accessLogConfig.
 	app.Use(logger.New(accessLogConfig(nil)))
 	ApplySecurityMiddleware(app, cfg)
+	app.Use("/api", refuseUnstorableQuery)
 
 	// There is no browser setup wizard: it ran unauthenticated and exposed the JWT secret and the
 	// database password. First-run bootstrap is `wafio migrate up` and `wafio admin create`.
@@ -226,6 +229,7 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	}
 	dashboardH := &handlers.DashboardHandler{Repo: repo, GeoEnricher: geoEnricher}
 
+	bodies := &bodyRoom{}
 	rateAuthByIP := RateLimitAuthByIP(cfg)
 	// The 2FA step verifies a 6-digit one-time code, which is exactly what the
 	// separately-configurable OTP budget is for. It previously shared the
@@ -236,9 +240,9 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	rateReadByUser := RateLimitReadByUser(cfg)
 	rateWriteByUser := RateLimitWriteByUser(cfg)
 
-	app.Post("/api/register/invite", rateRegisterByIP, authH.RegisterInvite)
-	app.Post("/api/login", rateLoginByIP, authH.Login)
-	app.Post("/api/login/2fa", rateOTPByIP, authH.Login2FA)
+	app.Post("/api/register/invite", rateRegisterByIP, publicBody, authH.RegisterInvite)
+	app.Post("/api/login", rateLoginByIP, publicBody, authH.Login)
+	app.Post("/api/login/2fa", rateOTPByIP, publicBody, authH.Login2FA)
 
 	// Live mail configuration (Administration › Email (SMTP)): the server
 	// configuration where it sets smtp.host / server.base_url, else the
@@ -259,8 +263,8 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	rateForgotByIP := RateLimitRecoveryByIP(cfg)
 	rateResetByIP := RateLimitRecoveryByIP(cfg)
 	app.Get("/api/auth/recovery", rateAuthByIP, recoveryH.RecoveryInfo)
-	app.Post("/api/auth/forgot-password", rateForgotByIP, recoveryH.ForgotPassword)
-	app.Post("/api/auth/reset-password", rateResetByIP, recoveryH.ResetPassword)
+	app.Post("/api/auth/forgot-password", rateForgotByIP, publicBody, recoveryH.ForgotPassword)
+	app.Post("/api/auth/reset-password", rateResetByIP, publicBody, recoveryH.ResetPassword)
 
 	// Host-key enrollment: the host's installer sends a CSR with its host key and gets a client
 	// certificate bound to that host and one agent. Public (no JWT, and not under
@@ -278,7 +282,7 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 		enrollment.Streams = agentServer
 	}
 	hostEnrollH := &handlers.HostEnrollHandler{Svc: enrollment}
-	app.Post("/api/internal/host-enroll", rateEnrollByIP, hostEnrollH.Enroll)
+	app.Post("/api/internal/host-enroll", rateEnrollByIP, publicBody, hostEnrollH.Enroll)
 
 	// Agent ingestion endpoints (authenticated via X-Wafio-Host-Key, NOT JWT)
 	// Must be registered BEFORE the JWT-protected /api group to avoid JWT middleware interception.
@@ -287,13 +291,14 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	// argon2id work.
 	rateAgentByIP := RateLimitAgentByIP(cfg)
 	hostIngest := &handlers.HostIngestHandler{Repo: repo}
-	ingestAPI := app.Group("/api/internal/host", rateAgentByIP, hostIngest.RequireAgentKey())
+	ingestAPI := app.Group("/api/internal/host", rateAgentByIP, hostIngest.RequireAgentKey(), bodies.knownBody)
 	ingestAPI.Post("/ingest", hostIngest.Ingest)
 
 	wafAgent := &handlers.WAFAgentHandler{Repo: repo, OverviewCache: handlers.NewOverviewCache(), GeoEnricher: geoEnricher}
 	if agentServer != nil {
 		wafAgent.AgentServer = agentServer
 		wafAgent.Bundles = agentServer
+		wafAgent.Crawlers = agentServer
 	}
 	wafAgent.WarmOverviewCache(1440) // pre-warm with 24h window (common dashboard default)
 
@@ -313,7 +318,7 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 		Users:           userStates,
 		StreamTickets:   streamTickets,
 		AllowQueryToken: sseQueryTokenAllowed(),
-	}))
+	}), bodies.knownBody, handlers.BundleLimitAnswers)
 	api.Post("/invite/:token/accept", rateWriteByUser, inviteH.AcceptInvite)
 	api.Get("/me", rateReadByUser, authH.GetMe)
 	api.Post("/profile/2fa/setup", rateWriteByUser, authH.Setup2FA)
@@ -457,6 +462,10 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	hostAPI.Get("/incidents/stats", rateReadByUser, incidentsH.Stats)
 	hostAPI.Post("/incidents/:iid/ack", RequireProjectAccess(repo, "member"), rateWriteByUser, incidentsH.Acknowledge)
 	hostAPI.Post("/incidents/:iid/resolve", RequireProjectAccess(repo, "member"), rateWriteByUser, incidentsH.Resolve)
+	behaviourH := &handlers.BehaviourHandler{Repo: repo}
+	hostAPI.Get("/behaviour", rateReadByUser, behaviourH.List)
+	hostAPI.Post("/behaviour/accept", RequireProjectAccess(repo, "member"), rateWriteByUser, behaviourH.Accept)
+	hostAPI.Delete("/behaviour/accepts/:aid", RequireProjectAccess(repo, "member"), rateWriteByUser, behaviourH.TakeBack)
 
 	hostAPI.Get("/trace/types", rateReadByUser, hostH.GetTraceTypes)
 	hostAPI.Get("/trace/policies", rateReadByUser, hostH.ListPolicies)
@@ -487,6 +496,7 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	if agentServer != nil {
 		appsH.AgentServer = agentServer
 		appsH.Bundles = agentServer
+		appsH.Crawlers = agentServer
 	}
 	pViewer.Get("/apps", rateReadByUser, appsH.List)
 	pViewer.Post("/apps", RequireProjectAccess(repo, "member"), rateWriteByUser, appsH.Create)
@@ -539,6 +549,17 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	pViewer.Get("/waf/feedback/summary", rateReadByUser, feedbackH.Summary)
 	pViewer.Get("/apps/:appId/waf/decisions/:decisionId/feedback", RequireAppInProject(repo), rateReadByUser, feedbackH.List)
 	pViewer.Post("/apps/:appId/waf/decisions/:decisionId/feedback", RequireAppInProject(repo), RequireProjectAccess(repo, "member"), rateWriteByUser, feedbackH.Create)
+	botsH := &handlers.WAFBotsHandler{Repo: repo}
+	if agentServer != nil {
+		botsH.AgentServer = agentServer
+	}
+	pViewer.Get("/waf/good-bots", rateReadByUser, botsH.GoodBots)
+	pViewer.Get("/apps/:appId/waf/good-bots", RequireAppInProject(repo), rateReadByUser, botsH.GoodBots)
+	pViewer.Get("/apps/:appId/bots", RequireAppInProject(repo), rateReadByUser, botsH.Get)
+	pViewer.Put("/apps/:appId/bots", RequireAppInProject(repo), RequireProjectAccess(repo, "member"), rateWriteByUser, botsH.Put)
+	pViewer.Post("/apps/:appId/bots/seen", RequireAppInProject(repo), RequireProjectAccess(repo, "member"), rateWriteByUser, botsH.Seen)
+	pViewer.Delete("/apps/:appId/bots/exempt", RequireAppInProject(repo), RequireProjectAccess(repo, "member"), rateWriteByUser, botsH.EndExempt)
+	pViewer.Post("/apps/:appId/waf/decisions/:decisionId/let-in", RequireAppInProject(repo), RequireProjectAccess(repo, "member"), rateWriteByUser, botsH.LetIn)
 	pViewer.Get("/apps/:appId/waf/summary", RequireAppInProject(repo), rateReadByUser, wafAgent.AppSummary)
 	// Per-app Overview dashboard (timeline chart + top-N panels)
 	pViewer.Get("/apps/:appId/waf-events/timeline", RequireAppInProject(repo), rateReadByUser, wafAgent.AppTimeline)
@@ -686,6 +707,10 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	// Fleet-wide agent management
 	agentMgrH := &handlers.AgentManagerHandler{Repo: repo}
 	if agentServer != nil {
+		agentMgrH.Bundles = agentServer
+		repo.MeasureBundlesWith(func(ctx context.Context, projectID, agentID string) (int, error) {
+			return agentServer.BundleBytes(ctx, projectID, agentID, nil)
+		})
 		agentMgrH.AgentServer = agentServer
 		agentMgrH.AgentFetcher = agentServer
 	}
@@ -699,6 +724,7 @@ func NewFiberApp(ctx context.Context, cfg *config.Config, repo *repository.Repos
 	pViewer.Delete("/agents/:agentId", RequireProjectAccess(repo, "member"), rateWriteByUser, agentMgrH.DeleteProjectAgent)
 	// Per-agent inline-proxy listen port (WAF agents only).
 	pViewer.Put("/agents/:agentId/proxy-port", RequireProjectAccess(repo, "member"), rateWriteByUser, agentMgrH.PutAgentProxyPort)
+	pViewer.Put("/agents/:agentId/connection-limit", RequireProjectAccess(repo, "member"), rateWriteByUser, agentMgrH.PutConnectionLimit)
 	// Per-agent security-data component status (host agents: geoip-country; WAF agents: all).
 	pViewer.Get("/agents/:agentId/security-data", rateReadByUser, agentMgrH.GetAgentSecurityData)
 	// Agent-scoped inline-proxy routes (replaces the separate Applications UI).

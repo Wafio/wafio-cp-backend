@@ -3,6 +3,7 @@ package handlers
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -61,13 +62,15 @@ func (h *ProjectsHandler) List(c fiber.Ctx) error {
 	out := make([]fiber.Map, 0, len(list))
 	for _, p := range list {
 		out = append(out, fiber.Map{
-			"id":             p.ID,
-			"name":           p.Name,
-			"code":           p.Code,
-			"description":    p.Description,
-			"created_at":     p.CreatedAt,
-			"effective_role": p.EffectiveRole,
-			"permissions":    projectPermissions(p.EffectiveRole),
+			"id":                  p.ID,
+			"name":                p.Name,
+			"code":                p.Code,
+			"description":         p.Description,
+			"incident_auto_close": p.IncidentAutoClose,
+			"behaviour_alerts":    p.BehaviourAlerts,
+			"created_at":          p.CreatedAt,
+			"effective_role":      p.EffectiveRole,
+			"permissions":         projectPermissions(p.EffectiveRole),
 		})
 	}
 	return c.JSON(fiber.Map{"projects": out, "total": total})
@@ -85,6 +88,9 @@ func (h *ProjectsHandler) Create(c fiber.Ctx) error {
 	if err := validate.Struct(&body); err != nil {
 		return validationFailed(c, err)
 	}
+	if err := errLongText(body.Name, body.Description); err != nil {
+		return invalidInput(c, "VALIDATION_FAILED", err)
+	}
 
 	code := "PRJ-" + strings.ReplaceAll(uuid.New().String(), "-", "")
 	proj, err := h.Repo.Project.Create(c.Context(), userID, body.Name, code, body.Description)
@@ -96,7 +102,11 @@ func (h *ProjectsHandler) Create(c fiber.Ctx) error {
 		return c.Status(apiErr.HTTPStatus).JSON(fiber.Map{"error": apiErr.Message, "code": apiErr.Code})
 	}
 	// Create default config (thresholds, categories) so GET /config is not empty
-	if err := h.Repo.Project.UpsertConfig(c.Context(), proj.ID, engine.DefaultRulesJSON(), storedDetectionLevel); err != nil {
+	rules, err := newProjectRules()
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to create configuration"})
+	}
+	if err := h.Repo.Project.UpsertConfig(c.Context(), proj.ID, rules, storedDetectionLevel); err != nil {
 		apiErr := ResolveDBError(err, "config")
 		return c.Status(apiErr.HTTPStatus).JSON(fiber.Map{"error": apiErr.Message, "code": apiErr.Code})
 	}
@@ -113,12 +123,29 @@ func (h *ProjectsHandler) Create(c fiber.Ctx) error {
 		MetadataJSON: map[string]any{"name": body.Name, "description": body.Description},
 	})
 	return c.Status(fiber.StatusCreated).JSON(fiber.Map{
-		"id":          proj.ID,
-		"name":        proj.Name,
-		"code":        proj.Code,
-		"description": proj.Description,
-		"created_at":  proj.CreatedAt,
+		"id":                  proj.ID,
+		"name":                proj.Name,
+		"code":                proj.Code,
+		"description":         proj.Description,
+		"incident_auto_close": proj.IncidentAutoClose,
+		"behaviour_alerts":    proj.BehaviourAlerts,
+		"created_at":          proj.CreatedAt,
 	})
+}
+
+// newProjectRules is the document a new project stores: engine.NewProjectRulesJSON with a signing secret
+// of its own, so that the agents of the project accept each other's challenge cookies.
+func newProjectRules() ([]byte, error) {
+	var doc map[string]any
+	if err := json.Unmarshal(engine.NewProjectRulesJSON(), &doc); err != nil {
+		return nil, err
+	}
+	challenge, ok := doc["challenge"].(map[string]any)
+	if !ok {
+		return nil, errors.New("the rules of a new project have no challenge block")
+	}
+	challenge["secret_key"] = rand.Text()
+	return json.Marshal(doc)
 }
 
 type ProjectIDParam struct {
@@ -136,13 +163,15 @@ func (h *ProjectsHandler) Get(c fiber.Ctx) error {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "project not found"})
 	}
 	return c.JSON(fiber.Map{
-		"id":             proj.ID,
-		"name":           proj.Name,
-		"code":           proj.Code,
-		"description":    proj.Description,
-		"created_at":     proj.CreatedAt,
-		"effective_role": c.Locals("project_role"),
-		"permissions":    projectPermissions(c.Locals("project_role")),
+		"id":                  proj.ID,
+		"name":                proj.Name,
+		"code":                proj.Code,
+		"description":         proj.Description,
+		"incident_auto_close": proj.IncidentAutoClose,
+		"behaviour_alerts":    proj.BehaviourAlerts,
+		"created_at":          proj.CreatedAt,
+		"effective_role":      c.Locals("project_role"),
+		"permissions":         projectPermissions(c.Locals("project_role")),
 	})
 }
 
@@ -156,6 +185,9 @@ func (h *ProjectsHandler) Update(c fiber.Ctx) error {
 	var body struct {
 		Name        string `json:"name" validate:"required"`
 		Description string `json:"description"`
+		// Absent keeps the stored value.
+		IncidentAutoClose *bool `json:"incident_auto_close"`
+		BehaviourAlerts   *bool `json:"behaviour_alerts"`
 	}
 	if err := c.Bind().Body(&body); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid body"})
@@ -163,16 +195,26 @@ func (h *ProjectsHandler) Update(c fiber.Ctx) error {
 	if err := validate.Struct(&body); err != nil {
 		return validationFailed(c, err)
 	}
-	err := h.Repo.Project.Update(c.Context(), id, body.Name, body.Description)
+	if err := errLongText(body.Name, body.Description); err != nil {
+		return invalidInput(c, "VALIDATION_FAILED", err)
+	}
+	was, is, err := h.Repo.Project.Update(c.Context(), id, body.Name, body.Description, body.IncidentAutoClose, body.BehaviourAlerts)
 	if err != nil {
 		apiErr := ResolveDBError(err, "project")
 		return c.Status(apiErr.HTTPStatus).JSON(fiber.Map{"error": apiErr.Message, "code": apiErr.Code})
+	}
+	meta := map[string]any{"name": body.Name, "description": body.Description}
+	if was.IncidentAutoClose != is.IncidentAutoClose {
+		meta["incident_auto_close"] = map[string]bool{"old": was.IncidentAutoClose, "new": is.IncidentAutoClose}
+	}
+	if was.BehaviourAlerts != is.BehaviourAlerts {
+		meta["behaviour_alerts"] = map[string]bool{"old": was.BehaviourAlerts, "new": is.BehaviourAlerts}
 	}
 	_ = h.Repo.Audit.Log(c.Context(), repository.AuditEvent{
 		ProjectID: id, ActorUserID: userID,
 		Action: repository.AuditProjectUpdated, TargetType: "project", TargetID: id, TargetName: body.Name,
 		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
-		MetadataJSON: map[string]any{"name": body.Name, "description": body.Description},
+		MetadataJSON: meta,
 	})
 	return c.JSON(fiber.Map{"ok": true})
 }
@@ -261,7 +303,10 @@ func (h *ProjectsHandler) PutConfig(c fiber.Ctx) error {
 	// rules_json was validated by rejectInvalidRulesJSON; the legacy keys of
 	// v1 documents are rewritten before they are stored.
 	normalized, _ := engine.NormalizeRulesJSON(body.RulesJSON)
-	rulesBytes := []byte(normalized)
+	rulesBytes, err := engine.KeepCountryChoice(normalized, live)
+	if err != nil {
+		return storedConfigUnreadable(c, err)
+	}
 	parsed, _ := engine.LoadRuleMapFromJSON(rulesBytes)
 	rulesBytes = stampChallengeTemplateVersion(rulesBytes)
 	revision, err := h.Repo.Project.SaveConfigRevision(c.Context(), id, userID, *body.ExpectedRevision, rulesBytes, storedDetectionLevel, nil)
@@ -281,7 +326,7 @@ func (h *ProjectsHandler) PutConfig(c fiber.Ctx) error {
 		IP: c.IP(), UserAgent: string(c.Request().Header.UserAgent()),
 		MetadataJSON: buildConfigMeta(parsed, rulesBytes, nil),
 	})
-	return c.JSON(fiber.Map{"ok": true, "config_revision": revision})
+	return c.JSON(fiber.Map{"ok": true, "config_revision": revision, "own_pages": engine.OwnPages(rulesBytes)})
 }
 
 // liveRules returns the rules_json the project runs at the caller's revision. The revision is read
@@ -341,12 +386,8 @@ func rejectInvalidRulesJSON(c fiber.Ctx, raw json.RawMessage, live func() ([]byt
 		return rules
 	})
 	err := engine.ValidateRulesJSONReplacing(trimmed, stored)
-	if errors.Is(loadErr, repository.ErrConfigRevisionConflict) {
-		return true, c.Status(409).JSON(fiber.Map{"error": "configuration changed; reload before saving", "code": "CONFIG_CONFLICT"})
-	}
 	if loadErr != nil {
-		slog.Error("stored_config_load_failed", "err", loadErr)
-		return true, c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to load configuration", "code": "INTERNAL_ERROR"})
+		return true, storedConfigUnreadable(c, loadErr)
 	}
 	if err != nil {
 		return true, invalidInput(c, "INVALID_RULES", err)
@@ -355,6 +396,15 @@ func rejectInvalidRulesJSON(c fiber.Ctx, raw json.RawMessage, live func() ([]byt
 		return true, invalidInput(c, "INVALID_RULES", err)
 	}
 	return false, nil
+}
+
+// storedConfigUnreadable answers a save whose stored rules_json could not be read.
+func storedConfigUnreadable(c fiber.Ctx, err error) error {
+	if errors.Is(err, repository.ErrConfigRevisionConflict) {
+		return c.Status(409).JSON(fiber.Map{"error": "configuration changed; reload before saving", "code": "CONFIG_CONFLICT"})
+	}
+	slog.Error("stored_config_load_failed", "err", err)
+	return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to load configuration", "code": "INTERNAL_ERROR"})
 }
 
 func projectPermissions(value any) fiber.Map {

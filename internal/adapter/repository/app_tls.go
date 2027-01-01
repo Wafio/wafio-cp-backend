@@ -27,6 +27,7 @@ import (
 // so), and what it returns is still sealed: opening it is up to the caller.
 type TLSRepo struct {
 	pool *pgxpool.Pool
+	gate *bundleGate
 }
 
 // canonicalIDs writes each id in its canonical lower-case hyphenated form and reports whether all of
@@ -474,6 +475,9 @@ func (r *TLSRepo) UpdateTLSChecked(ctx context.Context, projectID, appID string,
 		}
 	}
 	out.Saved = saved
+	if err := r.gate.admit(ctx, tx, projectID, appID); err != nil {
+		return TLSUpdate{}, err
+	}
 	return out, tx.Commit(ctx)
 }
 
@@ -670,6 +674,9 @@ func (r *TLSRepo) InsertCertificate(ctx context.Context, projectID, appID string
 			return CertificateStored{}, err
 		}
 	}
+	if err := r.gate.admit(ctx, tx, projectID, appID); err != nil {
+		return CertificateStored{}, err
+	}
 	return out, tx.Commit(ctx)
 }
 
@@ -754,6 +761,9 @@ func (r *TLSRepo) RequestACME(ctx context.Context, projectID, appID string, now 
 		if out.BundleBumped, err = bumpBundle(ctx, tx, appID); err != nil {
 			return TLSUpdate{}, err
 		}
+	}
+	if err := r.gate.admit(ctx, tx, projectID, appID); err != nil {
+		return TLSUpdate{}, err
 	}
 	return out, tx.Commit(ctx)
 }

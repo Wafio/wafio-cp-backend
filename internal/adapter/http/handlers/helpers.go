@@ -1,9 +1,12 @@
 package handlers
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/wafio/wafio-cp-backend/internal/application"
 	"github.com/wafio/wafio-cp-backend/internal/domain"
@@ -250,6 +253,38 @@ func validationFailed(c fiber.Ctx, err error) error {
 		"error": ValidationMessage(err),
 		"code":  "VALIDATION_FAILED",
 	})
+}
+
+// Characters of a name and of a description. Both are in every list, and those of a rule go to every agent.
+const (
+	maxNameChars        = 255
+	maxDescriptionChars = 4000
+	// Bytes of one rule as JSON, whatever text in it is long.
+	maxRuleBytes = 256 << 10
+)
+
+// errLargeRule is the refusal of a rule that is larger than that. A stored rule that is may stay as large;
+// the 64 bytes are for a switch or a priority that is written longer.
+func errLargeRule(rule, stored any) error {
+	size := func(v any) int {
+		b, _ := json.Marshal(v)
+		return len(b)
+	}
+	if n := size(rule); n > maxRuleBytes && n > size(stored)+64 {
+		return fmt.Errorf("the rule is larger than %d KB", maxRuleBytes>>10)
+	}
+	return nil
+}
+
+// errLongText is the refusal of a name or a description that is longer than that.
+func errLongText(name, description string) error {
+	if utf8.RuneCountInString(name) > maxNameChars {
+		return fmt.Errorf("the name is longer than %d characters", maxNameChars)
+	}
+	if utf8.RuneCountInString(description) > maxDescriptionChars {
+		return fmt.Errorf("the description is longer than %d characters", maxDescriptionChars)
+	}
+	return nil
 }
 
 // invalidInput answers a 400 for an error returned by one of the validators

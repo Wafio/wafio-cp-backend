@@ -65,6 +65,30 @@ type ProxyConfig struct {
 	// none is written to a file. Absent or null means true. A write without the key keeps the
 	// stored value.
 	BodySpool *bool `json:"body_spool,omitempty"`
+
+	// FingerprintHeadersAnyPeer false makes the WAF agent read the JA4 and JA3 request headers from
+	// trusted proxies only. Absent or null means true: with trust_forwarded off, any client of an app
+	// the agent does not serve over TLS may send them. A new application starts with false. A write
+	// without the key keeps the stored value.
+	FingerprintHeadersAnyPeer *bool `json:"fingerprint_headers_any_peer,omitempty"`
+
+	// VerifyCrawlerAddresses makes an entry of the challenge allowlist that names Googlebot or
+	// Bingbot pass only from that crawler's published addresses. Absent or null means false. A new
+	// application starts with true. A write without the key keeps the stored value.
+	VerifyCrawlerAddresses *bool `json:"verify_crawler_addresses,omitempty"`
+
+	// BlockDetails false keeps what the detection found off the block page. Absent or null means
+	// true. A new app is created with false. A write without the key keeps the stored value.
+	BlockDetails *bool `json:"block_details,omitempty"`
+
+	// BotBlock switches the bot score of the WAF agent: absent or null means it only records, false that
+	// it decides who gets the check, true that it also refuses bots. A new application starts with true. A
+	// write without the key keeps the stored value; PUT .../apps/{appId}/bots removes it.
+	BotBlock *bool `json:"bot_block,omitempty"`
+
+	// BotExempt lists the addresses the bot score leaves alone for a time, at most MaxBotExempt. A write
+	// without the key keeps the stored list.
+	BotExempt []BotExempt `json:"bot_exempt,omitempty"`
 }
 
 // PathUpstream is one entry of ProxyConfig.PathUpstreams. The longest Path that covers a request
@@ -307,6 +331,9 @@ func (pc ProxyConfig) Validate() error {
 	}
 	if fe := CheckPathUpstreams(pc.PathUpstreams); fe != nil {
 		return fe
+	}
+	if err := ValidateBotExempt(pc.BotExempt); err != nil {
+		return err
 	}
 	return validateTrustedProxies(pc.TrustedProxies)
 }

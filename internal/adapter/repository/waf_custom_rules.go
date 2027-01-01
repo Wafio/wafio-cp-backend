@@ -14,6 +14,7 @@ import (
 
 type WafCustomRulesRepo struct {
 	pool *pgxpool.Pool
+	gate *bundleGate
 }
 
 func (r *WafCustomRulesRepo) List(ctx context.Context, appID string) ([]domain.CustomRule, error) {
@@ -52,7 +53,7 @@ func (r *WafCustomRulesRepo) List(ctx context.Context, appID string) ([]domain.C
 }
 
 func (r *WafCustomRulesRepo) ListGUIRulesRaw(ctx context.Context, appID string) ([]json.RawMessage, error) {
-	rows, err := r.pool.Query(ctx, `
+	rows, err := bundleReader(ctx, r.pool).Query(ctx, `
 		SELECT json_build_object(
 			'id', id, 'name', name, 'enabled', enabled, 'priority', priority,
 			'created_at', EXTRACT(EPOCH FROM created_at)::bigint,
@@ -79,7 +80,7 @@ func (r *WafCustomRulesRepo) ListGUIRulesRaw(ctx context.Context, appID string) 
 }
 
 func (r *WafCustomRulesRepo) ListScriptRulesRaw(ctx context.Context, appID string) ([]json.RawMessage, error) {
-	rows, err := r.pool.Query(ctx, `
+	rows, err := bundleReader(ctx, r.pool).Query(ctx, `
 		SELECT json_build_object(
 			'id', id, 'name', name, 'enabled', enabled, 'priority', priority,
 			'created_at', EXTRACT(EPOCH FROM created_at)::bigint,
@@ -112,7 +113,7 @@ func (r *WafCustomRulesRepo) ListScriptRulesRaw(ctx context.Context, appID strin
 // to engine defaults (scope=and/[], target=request/exact, engine=both,
 // effect={}).
 func (r *WafCustomRulesRepo) ListTuningRulesRaw(ctx context.Context, appID string) ([]json.RawMessage, error) {
-	rows, err := r.pool.Query(ctx, `
+	rows, err := bundleReader(ctx, r.pool).Query(ctx, `
 		SELECT jsonb_build_object(
 			'id', id, 'name', name, 'enabled', enabled, 'priority', priority,
 			'created_at', EXTRACT(EPOCH FROM created_at)::bigint,
@@ -243,19 +244,25 @@ func (r *WafCustomRulesRepo) Create(ctx context.Context, appID string, rule doma
 	}
 	var out domain.CustomRule
 	var outCondJSON, outTuningJSON []byte
-	err := r.pool.QueryRow(ctx, `
+	projectID, err := projectOfApp(ctx, r.pool, appID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) { // the insert answers for a missing application
+		return nil, err
+	}
+	err = admitted(ctx, r.pool, r.gate, projectID, appID, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
 		INSERT INTO waf_custom_rules
 			(app_id, name, description, enabled, priority, mode, conditions, condition_logic, action, script, tuning)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
 		RETURNING id, app_id, name, description, enabled, priority, mode,
 		          conditions, condition_logic, action, script, tuning, created_at, updated_at
 	`, appID, rule.Name, rule.Description, rule.Enabled, rule.Priority,
-		rule.Mode, condJSON, rule.ConditionLogic, rule.Action, rule.Script, tuningJSON,
-	).Scan(
-		&out.ID, &out.AppID, &out.Name, &out.Description, &out.Enabled,
-		&out.Priority, &out.Mode, &outCondJSON, &out.ConditionLogic,
-		&out.Action, &out.Script, &outTuningJSON, &out.CreatedAt, &out.UpdatedAt,
-	)
+			rule.Mode, condJSON, rule.ConditionLogic, rule.Action, rule.Script, tuningJSON,
+		).Scan(
+			&out.ID, &out.AppID, &out.Name, &out.Description, &out.Enabled,
+			&out.Priority, &out.Mode, &outCondJSON, &out.ConditionLogic,
+			&out.Action, &out.Script, &outTuningJSON, &out.CreatedAt, &out.UpdatedAt,
+		)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -278,7 +285,8 @@ func (r *WafCustomRulesRepo) Update(ctx context.Context, appID, ruleID string, r
 	}
 	var out domain.CustomRule
 	var outCondJSON, outTuningJSON []byte
-	err := r.pool.QueryRow(ctx, `
+	write := func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
 		UPDATE waf_custom_rules
 		SET name=$3, description=$4, enabled=$5, priority=$6, mode=$7,
 		    conditions=$8, condition_logic=$9, action=$10, script=$11, tuning=$12, updated_at=NOW()
@@ -286,12 +294,23 @@ func (r *WafCustomRulesRepo) Update(ctx context.Context, appID, ruleID string, r
 		RETURNING id, app_id, name, description, enabled, priority, mode,
 		          conditions, condition_logic, action, script, tuning, created_at, updated_at
 	`, ruleID, appID, rule.Name, rule.Description, rule.Enabled, rule.Priority,
-		rule.Mode, condJSON, rule.ConditionLogic, rule.Action, rule.Script, tuningJSON, unchangedSince,
-	).Scan(
-		&out.ID, &out.AppID, &out.Name, &out.Description, &out.Enabled,
-		&out.Priority, &out.Mode, &outCondJSON, &out.ConditionLogic,
-		&out.Action, &out.Script, &outTuningJSON, &out.CreatedAt, &out.UpdatedAt,
-	)
+			rule.Mode, condJSON, rule.ConditionLogic, rule.Action, rule.Script, tuningJSON, unchangedSince,
+		).Scan(
+			&out.ID, &out.AppID, &out.Name, &out.Description, &out.Enabled,
+			&out.Priority, &out.Mode, &outCondJSON, &out.ConditionLogic,
+			&out.Action, &out.Script, &outTuningJSON, &out.CreatedAt, &out.UpdatedAt,
+		)
+	}
+	projectID, err := projectOfApp(ctx, r.pool, appID)
+	if err != nil {
+		return nil, err
+	}
+	if rule.Enabled {
+		err = admitted(ctx, r.pool, r.gate, projectID, appID, write)
+	} else if err = pgx.BeginFunc(ctx, r.pool, write); err == nil {
+		// A rule that is off is not in the bundle: nothing to admit.
+		r.gate.warnApp(ctx, projectID, appID)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -310,8 +329,9 @@ func (r *WafCustomRulesRepo) Delete(ctx context.Context, appID, ruleID string) (
 	tag, err := r.pool.Exec(ctx,
 		`DELETE FROM waf_custom_rules WHERE id=$1 AND app_id=$2`,
 		ruleID, appID)
-	if err != nil {
+	if err != nil || tag.RowsAffected() == 0 {
 		return false, err
 	}
-	return tag.RowsAffected() > 0, nil
+	r.gate.warnApp(ctx, "", appID)
+	return true, nil
 }

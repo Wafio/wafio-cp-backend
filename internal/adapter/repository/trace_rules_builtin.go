@@ -19,8 +19,10 @@ const (
 // new host. These cover the most common false-positive patterns seen in
 // production container + Linux environments.
 //
-// Rules are evaluated in priority order (lower = first). Built-in rules use
-// priorities 1-50; user rules default to 100.
+// Rules are evaluated in priority order (lower = first) and the first match wins.
+// Built-ins have a lower number than the user-rule default of 100, except the rule for the PostgreSQL
+// server key, so that a user's rule comes before that one. Each has a priority of its own, except at 80,
+// where no event meets two of them.
 //
 // Identity: comm, parent_comm and grandparent_comm are set by the
 // process itself (prctl(PR_SET_NAME)). A rule that drops an event (suppress)
@@ -31,7 +33,8 @@ const (
 // unprivileged user and is verified too, and it can name any of its threads
 // as it likes. So a rule that trusts a root daemon's name and exe_verified
 // also requires uid 0. Existing hosts get the same library from migrations
-// 000093, 000106, 000111, 000113, 000114, 000118, 000121, 000122 and 000125.
+// 000093, 000106, 000111, 000113, 000114, 000118, 000121, 000122, 000125,
+// 000136, 000142 and 000143.
 func builtinRules(projectID, hostID string) []domain.DetectionRule {
 	sev := func(n int) *int { return &n }
 	verified := domain.RuleCondition{Field: "exe_verified", Op: "eq", Value: true}
@@ -712,13 +715,15 @@ func builtinRules(projectID, hostID string) []domain.DetectionRule {
 		{
 			ProjectID:         projectID,
 			Name:              "Downgrade pg_isready shadow read",
-			Description:       "pg_isready health checks touch the account database through libwrap resolution. The read is bounded and expected.",
+			BuiltIn:           true, // the evaluator reads "" in an exe_path list this way for built-in rules only
+			Description:       "On Debian and Ubuntu pg_isready is a Perl script (pg_wrapper), and Perl reads /etc/shadow when it looks up an account. Kept at LOW and tagged, only for this command name, a read-only open and the program /usr/bin/perl, or an event that carries no program path. The path need not be confirmed on the host, so a health check in a container or in a service with its own mount namespace is included. A program at another path keeps its severity.",
 			Enabled:           true,
 			Action:            domain.RuleActionDowngrade,
 			SeverityOverride:  sev(1),
 			SkipSeverityGuard: true,
 			Conditions: []domain.RuleCondition{
 				{Field: "comm", Op: "eq", Value: "pg_isready"},
+				{Field: "exe_path", Op: "in", Value: []string{"", "/usr/bin/perl"}},
 				{Field: "event_name", Op: "eq", Value: "openat"},
 				{Field: "filename", Op: "eq", Value: "/etc/shadow"},
 			},
@@ -748,6 +753,10 @@ func builtinRules(projectID, hostID string) []domain.DetectionRule {
 	rules = append(rules, runtimeNoiseRules(projectID)...)
 	rules = append(rules, expectedReaderRules(projectID)...)
 	rules = append(rules, systemdCredentialRules(projectID)...)
+	rules = append(rules, hostSecurityAgentRules(projectID)...)
+	rules = append(rules, toolReadRules(projectID)...)
+	rules = append(rules, serviceReadRules(projectID)...)
+	rules = append(rules, behaviourRules(projectID)...)
 	for i := range rules {
 		rules[i].HostID = hostID
 		rule := &rules[i]
@@ -765,6 +774,122 @@ func builtinRules(projectID, hostID string) []domain.DetectionRule {
 		}
 	}
 	return rules
+}
+
+// toolReadRules cover two reads that ordinary administration tools make (migration 000142). A name is chosen by
+// the process, so the PostgreSQL rules also ask for the program path, which only an agent that confirms it sends.
+// The PostgreSQL rules share priority 80 with a rule for setuid: they must come before the rule at 81
+// that raises reads of /etc/shadow, and a user's rule must be able to come before them.
+// shortcut: any script run by the system Perl can take one of these names; the event does not say which script runs.
+func toolReadRules(projectID string) []domain.DetectionRule {
+	sev := func(n int) *int { return &n }
+	// The names of postgresql-client-common, cut to the 15 bytes of a comm; pg_isready has a rule of its own.
+	wrapper := []domain.RuleCondition{
+		{Field: "comm", Op: "in", Value: []string{"clusterdb", "createdb", "createlang", "createuser", "dropdb", "droplang", "dropuser", "pg_archiveclean", "pg_basebackup", "pg_dump", "pg_dumpall", "pg_receivewal", "pg_receivexlog", "pg_recvlogical", "pg_restore", "pgbench", "psql", "reindexdb", "vacuumdb", "vacuumlo"}},
+		{Field: "exe_path", Op: "eq", Value: "/usr/bin/perl"},
+		{Field: "event_name", Op: "eq", Value: "openat"},
+		{Field: "filename", Op: "eq", Value: "/etc/shadow"},
+	}
+	return []domain.DetectionRule{
+		{
+			ProjectID:         projectID,
+			Name:              "Downgrade PostgreSQL client account reads by root",
+			Description:       "On Debian and Ubuntu psql, pg_dump and the other PostgreSQL client commands are one Perl script (pg_wrapper), and Perl reads /etc/shadow when it looks up an account. Kept at MEDIUM and tagged, only for root, these command names, the system Perl at /usr/bin/perl confirmed on the host and a read-only open that did not fail. Another program, a write, any other file and a user who is not root keep their severity.",
+			Enabled:           true,
+			Action:            domain.RuleActionDowngrade,
+			SkipSeverityGuard: true,
+			SeverityOverride:  sev(2),
+			Conditions: append(slices.Clone(wrapper),
+				domain.RuleCondition{Field: "uid", Op: "eq", Value: 0},
+				domain.RuleCondition{Field: "ret_val", Op: "gte", Value: 0}),
+			Priority: 80,
+			Tags:     []string{"postgresql", "auth", "expected"},
+		},
+		{
+			ProjectID:         projectID,
+			Name:              "Downgrade refused PostgreSQL client account reads",
+			Description:       "The same Perl script run by a user who is not root, such as postgres, is refused /etc/shadow. Kept at MEDIUM and tagged, only for these command names, the system Perl at /usr/bin/perl confirmed on the host and a read-only open that was refused, also when a web server started it. A read that succeeds, another program and a write keep their severity.",
+			Enabled:           true,
+			Action:            domain.RuleActionDowngrade,
+			SkipSeverityGuard: true,
+			SeverityOverride:  sev(2),
+			Conditions: append(slices.Clone(wrapper),
+				domain.RuleCondition{Field: "uid", Op: "neq", Value: 0},
+				domain.RuleCondition{Field: "ret_val", Op: "lte", Value: 0},
+				// Only a negative result is a refusal: 0 is descriptor 0, or an open with no result.
+				domain.RuleCondition{Field: "ret_val", Op: "neq", Value: 0}),
+			Priority: 80,
+			Tags:     []string{"postgresql", "auth", "expected"},
+		},
+		{
+			ProjectID:         projectID,
+			Name:              "Downgrade process viewer thread environment reads",
+			Description:       "Process viewers that list threads (ps -L) read /proc/<pid>/task/<tid>/environ. Read-only opens by these names are kept at MEDIUM and tagged; any other reader of a process environment and any write keeps its severity.",
+			Enabled:           true,
+			Action:            domain.RuleActionDowngrade,
+			SkipSeverityGuard: true,
+			SeverityOverride:  sev(2),
+			Conditions: []domain.RuleCondition{
+				{Field: "comm", Op: "in", Value: []string{"ps", "top", "htop", "btop", "pgrep", "pkill", "pidof", "procs", "glances", "systemd-cgls"}},
+				{Field: "event_name", Op: "eq", Value: "openat"},
+				{Field: "filename", Op: "glob", Value: "/proc/*/task/*/environ"},
+			},
+			Priority: 83,
+			Tags:     []string{"proc", "unverified-identity", "expected"},
+		},
+	}
+}
+
+// serviceReadRules cover reads by ordinary services (migration 000143). The PostgreSQL rule stands after
+// a user's rule at the default priority. The tar rule is off as shipped. It stands at 80 because the rule
+// at 81 raises reads of /etc/shadow, so a user's rule needs a lower number to come before it.
+func serviceReadRules(projectID string) []domain.DetectionRule {
+	sev := func(n int) *int { return &n }
+	opened := domain.RuleCondition{Field: "ret_val", Op: "gte", Value: 0}
+	return []domain.DetectionRule{
+		{
+			ProjectID:         projectID,
+			Name:              "Downgrade tar service reads under /etc",
+			Description:       "Off unless you switch it on. A backup service that runs tar reads every file under /etc, password files and keys included. Switched on, the rule keeps these reads at MEDIUM and tagged, only for root, tar confirmed on the host at /usr/bin/tar or /bin/tar, a parent that is systemd itself (PID 1) and a read-only open that did not fail. A tar whose parent has exited is a child of PID 1 as well, such as one left running in the background by a shell, an SSH session or a web server script, so those are kept at MEDIUM too.",
+			Enabled:           false,
+			Action:            domain.RuleActionDowngrade,
+			SkipSeverityGuard: true,
+			SeverityOverride:  sev(2),
+			Conditions: []domain.RuleCondition{
+				{Field: "comm", Op: "eq", Value: "tar"},
+				{Field: "exe_path", Op: "in", Value: []string{"/usr/bin/tar", "/bin/tar"}},
+				{Field: "event_name", Op: "eq", Value: "openat"},
+				{Field: "filename", Op: "starts_with", Value: "/etc/"},
+				{Field: "uid", Op: "eq", Value: 0},
+				{Field: "parent_comm", Op: "eq", Value: "systemd"},
+				{Field: "grandparent_comm", Op: "eq", Value: "swapper/0"},
+				opened,
+			},
+			Priority: 80,
+			Tags:     []string{"backup", "expected"},
+		},
+		{
+			ProjectID:         projectID,
+			Name:              "Downgrade PostgreSQL server TLS key reads",
+			Description:       "The PostgreSQL server reads the TLS key that Debian and Ubuntu set up for it, /etc/ssl/private/ssl-cert-snakeoil.key, when it starts and on a reload, as its own user. Kept at MEDIUM and tagged, only for this file, a user other than root, the server program under /usr/lib/postgresql confirmed on the host, started by pg_ctl under pg_ctlcluster or by systemd, and a read-only open that did not fail. A database session, whose parent is the server itself, another program, a write and any other key keep their severity.",
+			Enabled:           true,
+			Action:            domain.RuleActionDowngrade,
+			SkipSeverityGuard: true,
+			SeverityOverride:  sev(2),
+			Conditions: []domain.RuleCondition{
+				{Field: "comm", Op: "eq", Value: "postgres"},
+				{Field: "exe_path", Op: "glob", Value: "/usr/lib/postgresql/*/bin/postgres"},
+				{Field: "event_name", Op: "eq", Value: "openat"},
+				{Field: "filename", Op: "eq", Value: "/etc/ssl/private/ssl-cert-snakeoil.key"},
+				{Field: "uid", Op: "neq", Value: 0},
+				{Field: "parent_comm", Op: "in", Value: []string{"pg_ctl", "systemd"}},
+				{Field: "grandparent_comm", Op: "in", Value: []string{"pg_ctlcluster", "systemd", "swapper/0"}},
+				opened,
+			},
+			Priority: 101,
+			Tags:     []string{"postgresql", "tls", "expected"},
+		},
+	}
 }
 
 // authSessionRules calibrate a normal SSH login, sudo and systemd user
@@ -1084,6 +1209,34 @@ func systemdCredentialRules(projectID string) []domain.DetectionRule {
 			},
 			Priority: 79,
 			Tags:     []string{"systemd", "credentials", "unverified-identity", "expected"},
+		},
+	}
+}
+
+// hostSecurityAgentRules lower what a cloud provider's host security agent reads (migration 000136).
+// Tencent Cloud machines run YDService by default; it opens credential files and process
+// environments under its own thread names. The rule matches a root process of the agent's verified
+// set (exe_verified) under one of those names.
+func hostSecurityAgentRules(projectID string) []domain.DetectionRule {
+	sev := func(n int) *int { return &n }
+	return []domain.DetectionRule{
+		{
+			ProjectID:         projectID,
+			Name:              "Downgrade protected process reads under Tencent agent thread names",
+			Description:       "Tencent Cloud's host security agent (YDService), which its machines run by default, reads credential files and process environments for its checks. Kept at LOW and tagged, only for reads by a root process in the agent's verified set, under one of the thread names YDService, ParseLoop, FileMonLoop and PollLoop. A write, an unverified or non-root process and any other name keep their severity.",
+			Enabled:           true,
+			Action:            domain.RuleActionDowngrade,
+			SkipSeverityGuard: true,
+			SeverityOverride:  sev(1),
+			Conditions: []domain.RuleCondition{
+				{Field: "comm", Op: "in", Value: []string{"YDService", "ParseLoop", "FileMonLoop", "PollLoop"}},
+				{Field: "uid", Op: "eq", Value: 0},
+				{Field: "exe_verified", Op: "eq", Value: true},
+			},
+			// The first matching rule wins, and the rules that raise a read of a credential file
+			// start at 33.
+			Priority: 0,
+			Tags:     []string{"tencent-cloud", "security-agent", "expected"},
 		},
 	}
 }
@@ -1503,10 +1656,10 @@ func runtimeNoiseRules(projectID string) []domain.DetectionRule {
 //     the exact name, the exact lineage and the exact file: an unprivileged
 //     process cannot show a root UID, and the lineage and the file narrow
 //     what a root process gains by naming itself. No rule accepts a non-root
-//     process on names alone. PostgreSQL's read of its server key at start
-//     stays an incident for that reason: its account is in the ssl-cert
-//     group on Debian and Ubuntu, and any process the account starts can take
-//     the same names.
+//     process on names alone. PostgreSQL's account is in the ssl-cert group on
+//     Debian and Ubuntu, and any process it starts can take the same names, so
+//     the rule for the server's own key also asks for the program path
+//     (serviceReadRules).
 //
 // Every rule downgrades, never suppresses: the event stays stored and visible
 // in Runtime Security. Open rules keep the read-only guard the factory adds.

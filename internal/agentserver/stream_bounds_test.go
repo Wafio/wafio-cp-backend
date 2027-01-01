@@ -99,3 +99,33 @@ func TestAddressStreamKey(t *testing.T) {
 		}
 	}
 }
+
+// A stream that sends no Hello ends after the time an agent has for it and holds nothing any more.
+// One that sent its Hello stays open.
+func TestStreamWithoutHelloEnds(t *testing.T) {
+	env := newE2EEnv(t)
+	env.s.helloTimeout = 300 * time.Millisecond
+	client := env.dial(t, &env.pki.clientCert)
+	agent, cancelAgent := openHello(t, client, e2eAgent)
+	defer cancelAgent()
+	recvWithin(t, agent, 5*time.Second) // Welcome
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	silent, err := client.Stream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := streamEndCode(t, silent); code != codes.DeadlineExceeded {
+		t.Fatalf("stream without a Hello: %v, want DeadlineExceeded", code)
+	}
+	waitUntil(t, "only the agent's stream held", func() bool {
+		env.s.liveMu.Lock()
+		defer env.s.liveMu.Unlock()
+		return env.s.connects[e2eCred].open == 1 && len(env.s.live[e2eCred]) == 1
+	})
+	time.Sleep(2 * env.s.helloTimeout)
+	if len(env.s.Connections(e2eProject)) != 1 {
+		t.Fatal("the stream of the agent ended")
+	}
+}

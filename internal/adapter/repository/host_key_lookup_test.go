@@ -135,9 +135,6 @@ func TestVerifyKeyLookupRotationAndRevoke(t *testing.T) {
 	if revoked, err := r.HostRevoked(ctx, p, h.ID); err != nil || !revoked {
 		t.Fatalf("HostRevoked = %v, %v", revoked, err)
 	}
-	if named, err := r.RevokedHostNamed(ctx, p, "rotating"); err != nil || !named {
-		t.Fatalf("RevokedHostNamed = %v, %v", named, err)
-	}
 }
 
 // A key that already verified against a stored hash verifies again

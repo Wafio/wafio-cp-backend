@@ -59,6 +59,8 @@ type Server struct {
 	// MalwareDatabasePath is the shared corpus served over authenticated gRPC.
 	MalwareDatabasePath string
 	tracePush           tracePushScheduler
+	bundlePush          tracePushScheduler // key: project id
+	builtSizes          sync.Map           // agent ID to builtSize
 	tracePushGeneration atomic.Int64
 	telemetryReceipts   hostTelemetryReceipts
 	agentv1.UnimplementedAgentControlServer
@@ -67,6 +69,9 @@ type Server struct {
 	BundleLoader BundleLoader
 	Broker       *DecisionBroker
 
+	// CrawlerCIDRs gives the published ranges of a search engine crawler as the bundles carry them; nil
+	// when nothing fetches them.
+	CrawlerCIDRs func(name string) []string
 	// GeoLookup enriches incoming WAF decisions with country codes before persistence.
 	GeoLookup domain.GeoLookup
 
@@ -156,6 +161,9 @@ type Server struct {
 	// credentialRecheck is how often an open stream re-reads its credential;
 	// 0 means defaultCredentialRecheck.
 	credentialRecheck time.Duration
+
+	// helloTimeout overrides defaultHelloTimeout (tests).
+	helloTimeout time.Duration
 	// heartbeats holds what agents' heartbeats wait to write. heartbeatInterval
 	// is the shortest time between two writes of one agent; 0 means
 	// heartbeatMinInterval.
@@ -173,9 +181,9 @@ type Server struct {
 	credLookup     func(ctx context.Context, fp string) (*repository.MTLSCredential, error)
 	helloValidator func(ctx context.Context, projectID string, hello *agentv1.Hello) (agentKind, agentID, hostID string, err error)
 	// hostRevokedLookup replaces Repo.Host.HostRevoked and agentHostLookup
-	// Repo.EBPF.GetAgentHostID (tests only).
+	// Repo.EBPF.AgentHost (tests only).
 	hostRevokedLookup func(ctx context.Context, projectID, hostID string) (bool, error)
-	agentHostLookup   func(agentID string) string
+	agentHostLookup   func(agentID string) (hostID string, bound bool)
 
 	// Lookup caches for live-decision enrichment + persistence.
 	// listenCache maps project_id → (host:port → app_id) so we can resolve
@@ -236,9 +244,9 @@ type streamHandle struct {
 	// validateHello via UpsertAgentForHost).
 	ebpfAgentID string
 	hostID      string
-	// linkedHost is the host the stream's periodic re-check found the agent
-	// linked to after a host-less Hello (nil: hostID still holds); read by
-	// other goroutines (TraceForwardAgents).
+	// linkedHost is the host of an agent that Hello bound to none, read on
+	// connect and at the stream's periodic re-check (nil: hostID holds); read
+	// by other goroutines (TraceForwardAgents).
 	linkedHost atomic.Pointer[string]
 	// disconnect ends this stream (its Stream handler returns); used when a
 	// pushed Send misses its deadline. Nil for handles built in tests.

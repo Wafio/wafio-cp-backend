@@ -153,6 +153,28 @@ func seedContractFixture(t *testing.T, f *dbFixture) *contractSeed {
 		VALUES ($1, $2, 'T1059', 'nc', 3, 'high', 'open') RETURNING id::text`, f.project, hostAgent).Scan(&incidentID); err != nil {
 		t.Fatal(err)
 	}
+	// One entry of a service's list with its incident, so the list and the incidents have every field.
+	var entryID string
+	for _, sql := range []string{
+		`INSERT INTO behaviour_services (project_id, host_id, service, kind, unlisted, watched_since) VALUES ($1, $2, 'nginx.service', 1, true, now())`,
+		`INSERT INTO behaviour_accepts (project_id, service, question, target) SELECT $1, 'nginx.service', 'start', '/usr/bin/nc' WHERE $2::uuid IS NOT NULL`,
+	} {
+		if _, err := f.repo.DB.Exec(ctx, sql, f.project, hostID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.repo.DB.QueryRow(ctx, `INSERT INTO behaviour_entries (project_id, host_id, service, question, target, state, reported_at)
+		VALUES ($1, $2, 'nginx.service', 'start', '/usr/bin/nc', 'new', now()) RETURNING id::text`, f.project, hostID).Scan(&entryID); err != nil {
+		t.Fatal(err)
+	}
+	for _, sql := range []string{
+		`INSERT INTO behaviour_incident_entries (incident_id, entry_id) VALUES ($1, $2)`,
+		`UPDATE host_incidents SET behaviour = 'one' WHERE id = $1 AND $2::uuid IS NOT NULL`,
+	} {
+		if _, err := f.repo.DB.Exec(ctx, sql, incidentID, entryID); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	// Trace policy, correlation rule, invitations, project config history.
 	q := "?agent_id=" + hostAgent
@@ -275,6 +297,9 @@ func contractSweep(s *contractSeed) map[string]sweepCase {
 		"GET /api/projects/{id}/apps/{appId}/delivery":                            {},
 		"GET /api/projects/{id}/apps/{appId}/maintenance":                         {},
 		"GET /api/projects/{id}/apps/{appId}/tls":                                 {},
+		"GET /api/projects/{id}/apps/{appId}/bots":                                {},
+		"GET /api/projects/{id}/apps/{appId}/waf/good-bots":                       {},
+		"GET /api/projects/{id}/waf/good-bots":                                    {},
 		"GET /api/projects/{id}/apps/{appId}/waf-agent":                           {},
 		"GET /api/projects/{id}/apps/{appId}/waf-events/geo":                      {},
 		"GET /api/projects/{id}/apps/{appId}/waf-events/timeline":                 {},
@@ -309,6 +334,7 @@ func contractSweep(s *contractSeed) map[string]sweepCase {
 		"GET /api/projects/{id}/host/aggregate/trace/events":    {},
 		"GET /api/projects/{id}/host/aggregate/trace/stats":     {},
 		"GET /api/projects/{id}/host/allowlist":                 {query: host},
+		"GET /api/projects/{id}/host/behaviour":                 {},
 		"GET /api/projects/{id}/host/bandwidth":                 {query: host},
 		"GET /api/projects/{id}/host/blocklist":                 {query: host},
 		"GET /api/projects/{id}/host/config":                    {query: host},

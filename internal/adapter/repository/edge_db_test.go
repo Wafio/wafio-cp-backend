@@ -265,7 +265,7 @@ func TestDBEdgeFeaturesAndAgent(t *testing.T) {
 		t.Errorf("last seen %v for an agent that never connected", a.LastSeen)
 	}
 
-	if err := f.repo.Edge.UpdateEdgeFeatures(ctx, f.project, agent, true, false, false, true, true, true); err != nil {
+	if err := f.repo.Edge.UpdateEdgeFeatures(ctx, f.project, agent, true, false, false, true, true, true, true, true, true, true); err != nil {
 		t.Fatal(err)
 	}
 	a, _ = f.repo.Edge.AppEdgeAgent(ctx, f.project, app)
@@ -281,6 +281,19 @@ func TestDBEdgeFeaturesAndAgent(t *testing.T) {
 	if v, err := f.repo.EBPF.AgentBodySpool(ctx, agent); err != nil || v == nil || !*v {
 		t.Errorf("body_spool: %v, %v", v, err)
 	}
+	if v, err := f.repo.EBPF.AgentFingerprintHeaders(ctx, agent); err != nil || v == nil || !*v {
+		t.Errorf("fingerprint_headers: %v, %v", v, err)
+	}
+	if v, err := f.repo.EBPF.AgentCrawlerAddresses(ctx, agent); err != nil || v == nil || !*v {
+		t.Errorf("crawler_addresses: %v, %v", v, err)
+	}
+	if v, err := f.repo.EBPF.AgentBotScore(ctx, agent); err != nil || v == nil || !*v {
+		t.Errorf("bot_score: %v, %v", v, err)
+	}
+	var choices *bool
+	if err := f.repo.DB.QueryRow(ctx, `SELECT policy_choices FROM agents WHERE id = $1`, agent).Scan(&choices); err != nil || choices == nil || !*choices {
+		t.Errorf("policy_choices: %v, %v", choices, err)
+	}
 	// The same report again writes nothing.
 	version := func() (v string) {
 		t.Helper()
@@ -290,18 +303,18 @@ func TestDBEdgeFeaturesAndAgent(t *testing.T) {
 		return v
 	}
 	before := version()
-	if err := f.repo.Edge.UpdateEdgeFeatures(ctx, f.project, agent, true, false, false, true, true, true); err != nil || version() != before {
+	if err := f.repo.Edge.UpdateEdgeFeatures(ctx, f.project, agent, true, false, false, true, true, true, true, true, true, true); err != nil || version() != before {
 		t.Errorf("an unchanged report wrote the row: %v", err)
 	}
 	// Another project's call changes nothing.
-	if err := f.repo.Edge.UpdateEdgeFeatures(ctx, f.second().project, agent, false, false, false, false, false, false); err != nil {
+	if err := f.repo.Edge.UpdateEdgeFeatures(ctx, f.second().project, agent, false, false, false, false, false, false, false, false, false, false); err != nil {
 		t.Fatal(err)
 	}
 	if a, _ = f.repo.Edge.AppEdgeAgent(ctx, f.project, app); !*a.Redirects || !*a.PathUpstreams {
 		t.Error("another project wrote the flags of this agent")
 	}
 	// A later connect of an older build writes false again.
-	if err := f.repo.Edge.UpdateEdgeFeatures(ctx, f.project, agent, true, true, true, true, false, false); err != nil {
+	if err := f.repo.Edge.UpdateEdgeFeatures(ctx, f.project, agent, true, true, true, true, false, false, false, false, false, false); err != nil {
 		t.Fatal(err)
 	}
 	if a, _ = f.repo.Edge.AppEdgeAgent(ctx, f.project, app); !a.Lacks(EdgePathUpstreams) {
@@ -826,5 +839,121 @@ func TestDBPendingPurgesFollowTheAssignment(t *testing.T) {
 	}
 	if got, _ := f.repo.Edge.PendingCachePurges(ctx, f.project, next, ""); len(got) != 1 || got[0].ID != p.ID {
 		t.Errorf("the new agent is owed %+v", got)
+	}
+}
+
+// An application whose settings the serving agent refused is named until the agent reports it without that.
+func TestDBSettingsRefused(t *testing.T) {
+	f := newTLSDB(t)
+	ctx := context.Background()
+	agent, app := f.served()
+	refused := EdgeFeatureState{Feature: EdgeApp, State: "refused", Code: "invalid", Detail: "read_ms is not a number", RunningPrevious: true}
+	ask := func() map[string]EdgeFeatureState {
+		t.Helper()
+		got, err := f.repo.Edge.SettingsRefused(ctx, []string{app})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	report := func(generation int64, features ...EdgeFeatureState) {
+		t.Helper()
+		if ok, err := f.repo.Edge.UpsertEdgeStatus(ctx, edgeReport(f.project, agent, app, generation, features...)); err != nil || !ok {
+			t.Fatalf("report %d: %v, %v", generation, ok, err)
+		}
+	}
+	report(100, EdgeFeatureState{Feature: EdgeCompression, State: "refused", Code: "invalid"})
+	if got := ask(); len(got) != 0 {
+		t.Errorf("a refused part is not a refused application: %+v", got)
+	}
+	report(101, refused)
+	if got := ask()[app]; got.Detail != refused.Detail || !got.RunningPrevious {
+		t.Errorf("refused: %+v", got)
+	}
+	f.exec(`UPDATE waf_agent_apps SET enabled = FALSE WHERE app_id = $1`, app)
+	if got := ask(); len(got) != 0 {
+		t.Errorf("the report of an agent that no longer serves the application counts: %+v", got)
+	}
+	f.exec(`UPDATE waf_agent_apps SET enabled = TRUE WHERE app_id = $1`, app)
+	report(102, EdgeFeatureState{Feature: EdgeApp, State: "applied"})
+	if got := ask(); len(got) != 0 {
+		t.Errorf("after the correction: %+v", got)
+	}
+	if got, err := f.repo.Edge.SettingsRefused(ctx, nil); err != nil || len(got) != 0 {
+		t.Errorf("no application: %+v, %v", got, err)
+	}
+}
+
+// The choices of the policy that the serving agent ignores are named, whether the application or the project holds
+// them, until the agent is one that knows them.
+func TestDBPolicyChoicesIgnored(t *testing.T) {
+	f := newTLSDB(t)
+	ctx := context.Background()
+	agent, app := f.served()
+	ask := func() []string {
+		t.Helper()
+		got, err := f.repo.Edge.PolicyChoicesIgnored(ctx, []string{app})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got[app]
+	}
+	f.exec(`INSERT INTO project_configs (project_id, rules_json) VALUES ($1, '{"l7_flood": {"enabled": true, "ipv6_network": true}, "challenge": {"enabled": false, "follow_mode": true}}')
+		ON CONFLICT (project_id) DO UPDATE SET rules_json = EXCLUDED.rules_json`, f.project)
+	f.exec(`UPDATE agents SET policy_choices = NULL WHERE id = $1`, agent)
+	if got := ask(); len(got) != 0 {
+		t.Errorf("an agent that never connected: %q", got)
+	}
+	f.exec(`UPDATE agents SET policy_choices = FALSE WHERE id = $1`, agent)
+	if got := ask(); len(got) != 1 || !strings.Contains(got[0], "IPv6") {
+		t.Errorf("from the project: %q", got)
+	}
+	f.exec(`INSERT INTO app_configs (app_id, rules_json) VALUES ($1, '{"path_exceptions": [{"path_pattern": "/a", "access_below": true},
+		{"path_pattern": "/a/b", "access_open": true, "field_rules": [{"on_failure": "refuse"}]}]}')
+		ON CONFLICT (app_id) DO UPDATE SET rules_json = EXCLUDED.rules_json`, app)
+	if got := ask(); len(got) != 3 || !strings.Contains(got[0], "longer paths") {
+		t.Errorf("from the application, whose rules replace those of the project: %q", got)
+	}
+	// An application whose rules are empty runs on those of the project.
+	f.exec(`UPDATE app_configs SET rules_json = '{}' WHERE app_id = $1`, app)
+	if got := ask(); len(got) != 1 || !strings.Contains(got[0], "IPv6") {
+		t.Errorf("empty rules of the application: %q", got)
+	}
+	f.exec(`UPDATE app_configs SET rules_json = '{"block_policy": {"enabled": true, "count_window_sec": 86400}}' WHERE app_id = $1`, app)
+	if got := ask(); len(got) != 1 || !strings.Contains(got[0], "count of blocked requests") {
+		t.Errorf("a count window: %q", got)
+	}
+	f.exec(`UPDATE app_configs SET rules_json = '{"block_policy": {"enabled": true, "count_window_sec": 0}}' WHERE app_id = $1`, app)
+	if got := ask(); len(got) != 0 {
+		t.Errorf("no count window: %q", got)
+	}
+	f.exec(`UPDATE app_configs SET rules_json = '{"semantic_policies": {"on_decompress_limit": "block"}, "path_exceptions": [{"path": "/a", "match_script": true}]}' WHERE app_id = $1`, app)
+	if got := ask(); len(got) != 2 || !strings.Contains(got[0], "script") || !strings.Contains(got[1], "compressed") {
+		t.Errorf("an exemption that asks for the script, and the unpacking limits: %q", got)
+	}
+	f.exec(`UPDATE app_configs SET rules_json = '{"semantic_policies": {"on_decompress_limit": "log"}, "path_exceptions": [{"path": "/a", "match_script": false}]}' WHERE app_id = $1`, app)
+	if got := ask(); len(got) != 0 {
+		t.Errorf("both choices off: %q", got)
+	}
+	// Whether it scores bots does not matter.
+	// An exemption for a field is named from a rule path and from a custom tuning rule, unless that is off.
+	f.exec(`UPDATE app_configs SET rules_json = '{"path_exceptions": [{"path": "/a", "tuning": {"target": {"components": ["form:a"]}, "effect": {"skip_semantic_in_target": ["sql"]}}}]}' WHERE app_id = $1`, app)
+	if got := ask(); len(got) != 1 || got[0] != domain.ChoiceFieldExemption {
+		t.Errorf("an exemption in a rule path: %q", got)
+	}
+	f.exec(`UPDATE app_configs SET rules_json = '{}' WHERE app_id = $1`, app)
+	f.exec(`UPDATE project_configs SET rules_json = '{}' WHERE project_id = $1`, f.project)
+	f.exec(`INSERT INTO waf_custom_rules (app_id, name, mode, enabled, tuning) VALUES ($1, 'field', 'tuning', FALSE,
+		'{"target": {"components": ["form:a"]}, "effect": {"skip_semantic_in_target": ["sql"]}}')`, app)
+	if got := ask(); len(got) != 0 {
+		t.Errorf("a tuning rule that is off: %q", got)
+	}
+	f.exec(`UPDATE waf_custom_rules SET enabled = TRUE WHERE app_id = $1`, app)
+	if got := ask(); len(got) != 1 || got[0] != domain.ChoiceFieldExemption {
+		t.Errorf("an exemption in a tuning rule: %q", got)
+	}
+	f.exec(`UPDATE agents SET policy_choices = TRUE, bot_score = FALSE WHERE id = $1`, agent)
+	if got := ask(); len(got) != 0 {
+		t.Errorf("an agent that knows them: %q", got)
 	}
 }

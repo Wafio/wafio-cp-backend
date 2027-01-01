@@ -702,7 +702,10 @@ func TestDBCachePurgeRateLimit(t *testing.T) {
 // bundleSizer answers every measure with a bundle that is over what an agent accepts.
 type bundleSizer struct{ size int }
 
-func (b bundleSizer) BundleBytes(context.Context, string, string, func([]repository.WAFBundleAppRow) []repository.WAFBundleAppRow) (int, error) {
+func (b bundleSizer) BundleBytes(_ context.Context, _, _ string, edit func([]repository.WAFBundleAppRow) []repository.WAFBundleAppRow) (int, error) {
+	if edit == nil { // the bundle before the save
+		return 0, nil
+	}
 	return b.size, nil
 }
 

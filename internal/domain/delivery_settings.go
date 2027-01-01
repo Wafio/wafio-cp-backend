@@ -432,8 +432,8 @@ func CheckPathUpstreams(list []PathUpstream) *DeliveryFieldError {
 		if msg := checkPathUpstreamURL(e.UpstreamURL); msg != "" {
 			return bad("upstream_url", msg)
 		}
-		if e.FCGIDocRoot != "" && (e.FCGIDocRoot[0] != '/' || len(e.FCGIDocRoot) > PathUpstreamDocRootMaxBytes || hasControl(e.FCGIDocRoot)) {
-			return bad("fcgi_doc_root", msgPathUpstreamDocRoot)
+		if msg := CheckDocRoot(e.FCGIDocRoot); msg != "" {
+			return bad("fcgi_doc_root", msg)
 		}
 		if e.FCGIIndex != "" && (len(e.FCGIIndex) > PathUpstreamIndexMaxBytes || CheckStripPathPrefix("/"+e.FCGIIndex) != "") {
 			return bad("fcgi_index", msgPathUpstreamIndex)
@@ -566,4 +566,13 @@ func CheckCanonicalHost(host string, hosts []string) string {
 		}
 	}
 	return msgCanonicalHost
+}
+
+// CheckDocRoot returns "" for a FastCGI document root that can be stored, or the sentence for the operator.
+// Empty is fine: the agent then uses its default.
+func CheckDocRoot(root string) string {
+	if root != "" && (root[0] != '/' || len(root) > PathUpstreamDocRootMaxBytes || hasControl(root)) {
+		return msgPathUpstreamDocRoot
+	}
+	return ""
 }

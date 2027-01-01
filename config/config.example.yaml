@@ -2,19 +2,27 @@
 # Override any key with a WAFIO_* environment variable.
 
 server:
-  env: development
   http_addr: :9087
   agent_grpc_addr: 0.0.0.0:9090
   grpc_domain: ""
-  base_url: http://localhost:5173
-  cors_enabled: true
-  cors_allow_origins: http://localhost:3000,http://localhost:5173
+  # Dashboard URL for links in emails. Empty: it is set in the dashboard. A value here replaces the dashboard setting
+  # and locks it there.
+  base_url: ""
+  # base_url: http://localhost:5173   # local development
+  # CORS is off: the dashboard, served by the control plane or through the frontend dev server's proxy, is same-origin.
+  cors_enabled: false
+  # cors_enabled: true   # local development, when the browser calls :9087 directly
+  cors_allow_origins: ""
+  # cors_allow_origins: http://localhost:5173   # local development
   cors_allow_methods: GET,POST,PUT,PATCH,DELETE,OPTIONS
   cors_allow_headers: Origin,Content-Type,Accept,Authorization
   cors_expose_headers: ""
-  cors_allow_credentials: true
+  cors_allow_credentials: false
+  # cors_allow_credentials: true   # local development
   cors_max_age_sec: 600
   security_headers_enabled: true
+  # The limits of the API, for each address or each signed-in user. false switches all of them off. rate_limit_max and its
+  # window stand in for a limit below that is 0: a 0 there does not switch that limit off.
   rate_limit_enabled: true
   rate_limit_max: 120
   rate_limit_expiration_sec: 60
@@ -30,6 +38,9 @@ server:
   rate_limit_register_expiration_sec: 300
   rate_limit_login_max: 20
   rate_limit_login_expiration_sec: 60
+  # What the agents call, per source address.
+  rate_limit_agent_max: 300
+  rate_limit_agent_expiration_sec: 60
   # Host-key enrollment (POST /api/internal/host-enroll): failed requests per
   # source IP per window; past it the IP is refused before the argon2id
   # host-key check. Successful enrollments are not counted.
@@ -73,8 +84,11 @@ database:
   # Size of the shared pgx pool. One pool serves decision ingest, dashboard
   # queries, auth, and the eBPF and host paths, so pgx's own default of
   # max(4, NumCPU) lets a burst of WAF traffic starve the dashboard.
-  # Keep the sum across every process pointed at this database below the
-  # server's max_connections (default 100).
+  # A value from 1 to 6 is raised to 7 at the start, with one warning in the log,
+  # and so is 0 on a server with fewer than 7 CPUs: background jobs and saves can
+  # each hold a connection and need one more. The control plane can open 3
+  # connections more than max_conns, and the connections of all programs that use
+  # this PostgreSQL must stay below its max_connections.
   max_conns: 20
   min_conns: 2
   # Server-side statement_timeout for every pooled connection, in ms.
@@ -102,10 +116,10 @@ totp:
 smtp:
   host: ""
   port: 587
-  encryption: starttls
+  encryption: auto   # auto | starttls | ssl | none
   username: ""
   password: ""
-  from: "Wafio <noreply@example.com>"
+  from: "Wafio <noreply@wafio.local>"
 
 mtls:
   cert_validity_days: 365

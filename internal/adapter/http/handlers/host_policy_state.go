@@ -116,9 +116,19 @@ func (h *HostPolicyHandler) writeState(ctx context.Context, agentID, projectID s
 	if hostpolicy.HasScopedAllowlistEntry(s.Allowlist) || needsPolicyFeature(s) {
 		features = h.agentFirewallFeatures(ctx, projectID, agentID)
 	}
+	// An agent whose firewall does not run reports no features. That does not make it an old one.
+	report := h.reportedFirewall(ctx, agentID)
+	stopped := report.Running != nil && !*report.Running && report.DownReason != ""
+	if stopped {
+		features = nil
+	}
 	warnings, err := h.validateStateFor(s, sshPorts, features)
 	if err != nil {
 		return nil, err
+	}
+	if stopped {
+		warnings = append(warnings, hostpolicy.FirewallWarning{Code: hostpolicy.WarnFirewallNotRunning,
+			Message: "Saved, but not in force: the firewall of this host does not run. The agent says: " + strings.TrimRight(report.DownReason, ".") + "."})
 	}
 	if err := h.storeState(ctx, agentID, projectID, s); err != nil {
 		return nil, err

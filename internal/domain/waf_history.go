@@ -14,11 +14,12 @@ type WAFConfigSecrets struct {
 }
 
 // wafConfigSecretKeys are the credential-bearing keys of a rules JSON, at any
-// depth: siem.webhook_url, challenge.secret_key, and the AES keys of path
-// exception field rules and response decryption. RedactWAFConfig (history,
+// depth: siem.webhook_url, challenge.secret_key, the AES keys of path
+// exception field rules and response decryption, and the hash of a good bot's
+// secret header. RedactWAFConfig (history,
 // audit) drops every string; RedactWAFConfigSecrets blanks only these, for
 // readers below member.
-var wafConfigSecretKeys = []string{"webhook_url", "secret_key", "aes_key", "response_decrypt_aes"}
+var wafConfigSecretKeys = []string{"webhook_url", "secret_key", "aes_key", "response_decrypt_aes", "sha256"}
 
 // secretConfigKey returns the canonical secret key that key names, matched
 // the way encoding/json matches field names (case-insensitive, Unicode
@@ -60,7 +61,7 @@ func RedactWAFConfigSecrets(raw []byte) ([]byte, WAFConfigSecrets) {
 					found.WebhookURLSet = true
 				case "secret_key":
 					found.ChallengeSecretKeySet = true
-				default:
+				case "aes_key", "response_decrypt_aes":
 					found.AESKeysSet = true
 				}
 				v[key] = ""

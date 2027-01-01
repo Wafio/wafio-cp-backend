@@ -129,7 +129,14 @@ wafio.agent.v1.WAFDecisionEvent 22 query_params optional string
 wafio.agent.v1.WAFDecisionEvent 23 payload_type optional string
 wafio.agent.v1.WAFDecisionEvent 24 coverage optional string
 wafio.agent.v1.WAFDecisionEvent 25 match_source_exact optional bool
+wafio.agent.v1.WAFDecisionEvent 26 bot_score optional int32
+wafio.agent.v1.WAFDecisionEvent 27 bot_signs optional string
+wafio.agent.v1.WAFDecisionEvent 28 good_bot optional string
+wafio.agent.v1.WAFDecisionEvent 29 request_id optional string
 wafio.agent.v1.WAFDecisionEvent 3 host optional string
+wafio.agent.v1.WAFDecisionEvent 30 signed_in optional bool
+wafio.agent.v1.WAFDecisionEvent 31 tuning_components repeated string
+wafio.agent.v1.WAFDecisionEvent 32 tuning_engines repeated string
 wafio.agent.v1.WAFDecisionEvent 4 uri optional string
 wafio.agent.v1.WAFDecisionEvent 5 remote_ip optional string
 wafio.agent.v1.WAFDecisionEvent 6 status optional int32

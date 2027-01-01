@@ -1,9 +1,11 @@
 package handlers
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
@@ -18,6 +20,9 @@ import (
 // CorrelationRulesHandler manages multi-stage attack-chain rules per project.
 type CorrelationRulesHandler struct {
 	Repo *repository.Repository
+
+	reloadMu   sync.Mutex      // held from reading a project's rules until they are in force
+	reloadLate map[string]bool // projects whose rules could not be read and are tried again
 }
 
 // List returns the project's correlation rules, paged with ?limit= (≤ 100;
@@ -42,7 +47,7 @@ func (h *CorrelationRulesHandler) List(c fiber.Ctx) error {
 
 type correlationRulePayload struct {
 	Name        string                         `json:"name"`
-	Description string                         `json:"description"`
+	Description *string                        `json:"description"`
 	Enabled     *bool                          `json:"enabled"`
 	Entity      string                         `json:"entity"`
 	MaxSpanMs   int64                          `json:"max_span_ms"`
@@ -56,9 +61,13 @@ func (p *correlationRulePayload) toStored() repository.StoredCorrelationRule {
 	if p.Enabled != nil {
 		enabled = *p.Enabled
 	}
+	description := ""
+	if p.Description != nil {
+		description = *p.Description
+	}
 	return repository.StoredCorrelationRule{
 		Name:        p.Name,
-		Description: p.Description,
+		Description: description,
 		Enabled:     enabled,
 		Rule: application.CorrelationRule{
 			Name:    p.Name,
@@ -80,7 +89,7 @@ func (h *CorrelationRulesHandler) Create(c fiber.Ctx) error {
 	s.Rule.Entity = defaultEntity(p.Entity)
 	s.Rule.MaxSpan = spanFromMs(p.MaxSpanMs)
 	s.Rule.ID = "pending" // assigned by the DB, echoed after insert
-	if err := application.ValidateCorrelationRule(&s.Rule); err != nil {
+	if err := errors.Join(errLongText(s.Name, s.Description), errLargeRule(s, nil), application.ValidateCorrelationRule(&s.Rule)); err != nil {
 		return invalidInput(c, "INVALID_RULE", err)
 	}
 	if resp, refused := h.refuseKillChain(c, projectID, "", &s); refused {
@@ -100,7 +109,7 @@ func (h *CorrelationRulesHandler) Create(c fiber.Ctx) error {
 	}
 	h.auditRule(c, projectID, repository.AuditCorrelationRuleCreated, s.ID, s.Name,
 		map[string]any{"enabled": s.Enabled, "stages": len(s.Rule.Stages), "action": s.Rule.Action})
-	h.reloadEngine(c, projectID)
+	h.reloadEngine(projectID)
 	return c.Status(fiber.StatusCreated).JSON(s)
 }
 
@@ -122,7 +131,9 @@ func (h *CorrelationRulesHandler) Update(c fiber.Ctx) error {
 	// stage definitions of a seeded chain are the audited detection itself.
 	s := *existing
 	s.Name = existing.Name
-	s.Description = valueOr(p.Description, existing.Description)
+	if p.Description != nil {
+		s.Description = *p.Description
+	}
 	if p.Enabled != nil {
 		s.Enabled = *p.Enabled
 	}
@@ -143,7 +154,7 @@ func (h *CorrelationRulesHandler) Update(c fiber.Ctx) error {
 	}
 	s.Rule.ID = existing.ID
 	s.Rule.Name = existing.Name
-	if err := application.ValidateCorrelationRule(&s.Rule); err != nil {
+	if err := errors.Join(errLongText(s.Name, s.Description), errLargeRule(s, existing), application.ValidateCorrelationRule(&s.Rule)); err != nil {
 		return invalidInput(c, "INVALID_RULE", err)
 	}
 	if resp, refused := h.refuseKillChain(c, projectID, id, &s); refused {
@@ -158,7 +169,7 @@ func (h *CorrelationRulesHandler) Update(c fiber.Ctx) error {
 	}
 	h.auditRule(c, projectID, repository.AuditCorrelationRuleUpdated, id, existing.Name,
 		map[string]any{"enabled": s.Enabled, "built_in": existing.BuiltIn, "stages": len(s.Rule.Stages), "action": s.Rule.Action})
-	h.reloadEngine(c, projectID)
+	h.reloadEngine(projectID)
 	return c.JSON(s)
 }
 
@@ -180,7 +191,7 @@ func (h *CorrelationRulesHandler) Delete(c fiber.Ctx) error {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to delete correlation rule", "code": "INTERNAL_ERROR"})
 	}
 	h.auditRule(c, projectID, repository.AuditCorrelationRuleDeleted, id, "", nil)
-	h.reloadEngine(c, projectID)
+	h.reloadEngine(projectID)
 	return c.JSON(fiber.Map{"ok": true})
 }
 
@@ -227,13 +238,45 @@ func (h *CorrelationRulesHandler) auditRule(c fiber.Ctx, projectID, action, rule
 }
 
 // reloadEngine swaps the in-memory engine for the project so the next ingest
-// batch evaluates against the persisted snapshot.
-func (h *CorrelationRulesHandler) reloadEngine(c fiber.Ctx, projectID string) {
-	rules, err := h.Repo.CorrelationRules.EnabledRules(c.Context(), projectID)
-	if err != nil {
+// batch evaluates against the persisted snapshot. Rules that cannot be read are tried again until they can.
+func (h *CorrelationRulesHandler) reloadEngine(projectID string) {
+	if h.loadEngine(projectID) {
 		return
 	}
+	h.reloadMu.Lock()
+	defer h.reloadMu.Unlock()
+	if h.reloadLate[projectID] {
+		return
+	}
+	if h.reloadLate == nil {
+		h.reloadLate = map[string]bool{}
+	}
+	h.reloadLate[projectID] = true
+	go func() {
+		for wait := 2 * time.Second; ; wait = min(2*wait, time.Minute) {
+			time.Sleep(wait)
+			if h.loadEngine(projectID) {
+				return
+			}
+		}
+	}()
+}
+
+// loadEngine reads the rules and puts them in force under one lock: of two changes made at the same time the
+// later read is the one that stays. It reports false when they could not be read.
+func (h *CorrelationRulesHandler) loadEngine(projectID string) bool {
+	h.reloadMu.Lock()
+	defer h.reloadMu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	rules, err := h.Repo.CorrelationRules.EnabledRules(ctx, projectID)
+	if err != nil {
+		slog.Error("correlation rules not loaded after a change, trying again", "project_id", projectID, "err", err)
+		return false
+	}
+	delete(h.reloadLate, projectID)
 	application.Correlations().SetRules(projectID, rules)
+	return true
 }
 
 // storedActionOf is a requested action as stored: "" escalates.
@@ -256,11 +299,4 @@ func spanFromMs(ms int64) time.Duration {
 		return 5 * time.Minute
 	}
 	return time.Duration(ms) * time.Millisecond
-}
-
-func valueOr(v, fallback string) string {
-	if v != "" {
-		return v
-	}
-	return fallback
 }

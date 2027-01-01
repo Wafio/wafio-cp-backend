@@ -87,6 +87,14 @@ type WAFRuleContext struct {
 	Work *RuleWork
 	// CPU bounds what a dry run may cost, over the rule and its trace. nil = unlimited.
 	CPU *DryRunWork
+	// OwnMatcherOnly is a dry run for an agent without FeatureRuleLongText: every regex condition is
+	// paid from the budget of a pattern's own matcher.
+	OwnMatcherOnly bool
+	// NoEachValue is a dry run for an agent without FeatureRuleEachValue: each_value is ignored.
+	NoEachValue bool
+	// reading and differs belong to one run over the conditions of a rule (holdInRuns).
+	reading reading
+	differs *bool
 
 	// Post-decision context, read by the score, action and detected conditions.
 	Score    float64
@@ -171,15 +179,21 @@ func matchGUIRule(r *CustomGUIRule, ctx *WAFRuleContext) bool {
 	}
 	or := strings.ToLower(r.Logic) == "or"
 	restricting := restricts(r.Action)
-	holds := func(ctx *WAFRuleContext) (bool, bool) {
-		return conditionsHold(r.Conditions, or, ctx, func(c *RuleCondition) bool { return ruleCondition(restricting, c, ctx) })
-	}
-	hit, read := holds(ctx)
-	// Some frameworks ignore data after a document and some refuse the body: a rule that restricts
-	// also holds on the reading with nothing of such a body.
-	if !hit && read && restricting && ctx.hasTrailingData() {
-		hit, _ = holds(ctx.withoutBody())
-	}
+	// The new reading of a value makes a condition of a rule that restricts hold, and one of an exemption not. Under
+	// OR for the first and AND for the other that ends the rule; otherwise it goes on to further conditions.
+	goesOn := len(r.Conditions) > 1 && or != restricting
+	hit, read := holdInRuns(ctx, restricting, goesOn, func(ctx *WAFRuleContext) (bool, bool) {
+		holds := func(ctx *WAFRuleContext) (bool, bool) {
+			return conditionsHold(r.Conditions, or, ctx, func(c *RuleCondition) bool { return ruleCondition(restricting, c, ctx) })
+		}
+		hit, read := holds(ctx)
+		// Some frameworks ignore data after a document and some refuse the body: a rule that restricts
+		// also holds on the reading with nothing of such a body.
+		if !hit && read && restricting && ctx.hasTrailingData() {
+			hit, _ = holds(ctx.withoutBody())
+		}
+		return hit, read
+	})
 	// An allow rule does not apply when it read a body it could not see all of, when a regex of the request
 	// went without its text, or when it reads the body after a budget of the body ran out.
 	return hit && (restricting || (!read || !ctx.Parsed.Unread) &&
@@ -200,11 +214,13 @@ type DryRunWork struct {
 	// regexes holds the patterns compiled for this dry run: they are not registered, and compiling one
 	// for each value it is held against would cost more than holding it.
 	regexes map[string]ruleRegexEntry
+	// lazy holds, for each pattern, the states of the texts read with its lazy DFA.
+	lazy map[string]*dfaRead
 }
 
 // NewDryRunWork returns the budget of one dry run.
 func NewDryRunWork() *DryRunWork {
-	return &DryRunWork{left: meter{left: maxDryRunWork}, regexes: map[string]ruleRegexEntry{}}
+	return &DryRunWork{left: meter{left: maxDryRunWork}, regexes: map[string]ruleRegexEntry{}, lazy: map[string]*dfaRead{}}
 }
 
 func (w *DryRunWork) regex(pattern string) ruleRegexEntry {

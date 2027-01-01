@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	"github.com/golang-migrate/migrate/v4"
-	_ "github.com/golang-migrate/migrate/v4/database/postgres"
 	_ "github.com/golang-migrate/migrate/v4/source/file"
 	"github.com/spf13/cobra"
 	"github.com/wafio/wafio-cp-backend/internal/config"
@@ -46,9 +45,17 @@ var migrateFreshCmd = &cobra.Command{
 	RunE:  runMigrateFresh,
 }
 
+var migrateCheckCmd = &cobra.Command{
+	Use:   "check",
+	Short: "Say whether `migrate up` can start from this database, and change nothing",
+	Args:  cobra.NoArgs,
+	RunE:  runMigrateCheck,
+}
+
 func init() {
 	migrateCmd.PersistentFlags().StringVar(&migrationsDir, "migrations", "", "path to migrations directory (default: auto-detect from project root)")
 	migrateCmd.AddCommand(migrateUpCmd)
+	migrateCmd.AddCommand(migrateCheckCmd)
 	migrateCmd.AddCommand(migrateDownCmd)
 	migrateDownCmd.Flags().IntVar(&migrateDownSteps, "steps", 1, "number of migrations to roll back (default: one)")
 	migrateDownCmd.Flags().StringVar(&migrateDownTo, "to", "", "roll back until the schema is at this version; does nothing when it is there already")
@@ -144,15 +151,15 @@ func runMigrateUp(*cobra.Command, []string) error {
 	if err != nil {
 		return err
 	}
-	m, err := migrate.New(sourceURL, cfg.Database.DSN())
+	w, err := openWaiting(sourceURL, cfg.Database)
 	if err != nil {
 		return wrapMigrateErr(err, projectRoot, sourceURL)
 	}
-	defer func() { _, _ = m.Close() }() // shutdown path; nothing left to report
-	if err := m.Up(); err != nil && err != migrate.ErrNoChange {
+	defer w.close()
+	if err := w.up(); err != nil && err != migrate.ErrNoChange {
 		return err
 	}
-	if err := ensurePerChunkIndexesAfter(m, cfg.Database.DSN()); err != nil {
+	if err := ensurePerChunkIndexesAfter(w.m, cfg.Database.DSN()); err != nil {
 		return err
 	}
 	log.Println("migrate up: ok")
@@ -182,30 +189,61 @@ func runMigrateDown(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	m, err := migrate.New(sourceURL, cfg.Database.DSN())
+	w, err := openWaiting(sourceURL, cfg.Database)
 	if err != nil {
 		return wrapMigrateErr(err, projectRoot, sourceURL)
 	}
-	defer func() { _, _ = m.Close() }() // shutdown path; nothing left to report
+	defer w.close()
 	if byVersion {
-		if err := rollbackTo(m, uint(target)); err != nil && err != migrate.ErrNoChange {
-			return err
+		if err := w.run(func() error { return rollbackTo(w.m, uint(target)) }); err != nil && err != migrate.ErrNoChange {
+			return downErr(err)
 		}
 		log.Printf("migrate down: the schema is at version %d", target)
 		return nil
 	}
-	if err := rollbackSteps(m, migrateDownSteps); err != nil && err != migrate.ErrNoChange {
-		return err
+	if err := rollbackSteps(w.m, w.run, migrateDownSteps); err != nil && err != migrate.ErrNoChange {
+		return downErr(err)
 	}
 	log.Printf("migrate down: rolled back %d migration(s)", migrateDownSteps)
 	return nil
 }
 
-func rollbackSteps(m interface{ Steps(int) error }, steps int) error {
+// downErr adds the way out to the refusal of a dirty schema: only `migrate up` repairs one.
+func downErr(err error) error {
+	var dirty migrate.ErrDirty
+	if errors.As(err, &dirty) {
+		return fmt.Errorf("the schema is dirty at version %d, as an interrupted run leaves it: run `wafio migrate up` first, then this command again", dirty.Version)
+	}
+	return err
+}
+
+// rollbackSteps takes back one migration at a time, so that a try that follows a lock timeout knows which step it is at.
+func rollbackSteps(m interface {
+	Version() (uint, bool, error)
+	Steps(int) error
+}, run func(func() error) error, steps int) error {
 	if steps < 1 {
 		return errors.New("steps must be at least 1")
 	}
-	return m.Steps(-steps)
+	for range steps {
+		before, _, err := m.Version()
+		if errors.Is(err, migrate.ErrNilVersion) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if err := run(func() error {
+			// A version that moved means the step is done, though its try ended in an error.
+			if now, _, err := m.Version(); errors.Is(err, migrate.ErrNilVersion) || err == nil && now != before {
+				return nil
+			}
+			return m.Steps(-1)
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // rollbackTo runs down migrations until the schema is at target and never migrates up, so that running it again does no

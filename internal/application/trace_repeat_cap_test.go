@@ -88,11 +88,12 @@ func TestTraceRepeatKey(t *testing.T) {
 		t.Error("two process ids under /proc must share a key")
 	}
 	for name, mutate := range map[string]func(*domain.TraceEventRow){
-		"event name":  func(r *domain.TraceEventRow) { r.EventName = "unlink" },
-		"comm":        func(r *domain.TraceEventRow) { r.Comm = "top" },
-		"parent comm": func(r *domain.TraceEventRow) { r.ParentComm = "zsh" },
-		"severity":    func(r *domain.TraceEventRow) { r.Severity = 2 },
-		"file":        func(r *domain.TraceEventRow) { r.Filename = "/proc/102/maps" },
+		"event name":   func(r *domain.TraceEventRow) { r.EventName = "unlink" },
+		"comm":         func(r *domain.TraceEventRow) { r.Comm = "top" },
+		"parent comm":  func(r *domain.TraceEventRow) { r.ParentComm = "zsh" },
+		"program path": func(r *domain.TraceEventRow) { r.ExePath = "/tmp/top" },
+		"severity":     func(r *domain.TraceEventRow) { r.Severity = 2 },
+		"file":         func(r *domain.TraceEventRow) { r.Filename = "/proc/102/maps" },
 	} {
 		r := base
 		mutate(&r)

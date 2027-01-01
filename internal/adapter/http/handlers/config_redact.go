@@ -14,7 +14,8 @@ import (
 // (siem.webhook_url, challenge.secret_key, path-exception AES keys) blanked;
 // members and owners, who may edit and save the config, get it unchanged.
 // The returned map carries "secrets_redacted" and "<field>_set" flags, so a
-// viewer still sees whether a webhook, captcha secret or AES key is set.
+// viewer still sees whether a webhook, captcha secret or AES key is set, and "own_pages", the templates
+// that are the customer's own (engine.OwnPages).
 // The legacy keys of a v1 document are rewritten (engine.NormalizeRulesJSON), so the
 // editor shows what the next save stores; the stored document is not changed.
 func configForReader(c fiber.Ctx, raw []byte) (json.RawMessage, fiber.Map) {
@@ -25,6 +26,7 @@ func configForReader(c fiber.Ctx, raw []byte) (json.RawMessage, fiber.Map) {
 		"webhook_url_set":          found.WebhookURLSet,
 		"challenge_secret_key_set": found.ChallengeSecretKeySet,
 		"aes_keys_set":             found.AESKeysSet,
+		"own_pages":                engine.OwnPages(raw),
 	}
 	if canReadSecrets(c) {
 		return json.RawMessage(raw), flags

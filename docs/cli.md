@@ -8,14 +8,19 @@ Output convention: the binary exits with code 0 on success and non-zero on failu
 
 Runs the control plane: HTTP on port 9087, gRPC with mTLS on port 9090.
 
-| Flag | Type | Rules |
+| Flag or variable | Type | Rules |
 |---|---|---|
 | `--migrate` | bool | Default false. When true, migrations run before the server starts |
 | `--migrations` | string | Default `migrations`. Path of the migrations directory; it must exist when `--migrate` is given |
+| `WAFIO_METRICS_ADDR` | environment | A loopback IP address and port; serves OpenMetrics at `/metrics`. Unset: no listener. Any other address stops the start |
+| `WAFIO_PPROF_ADDR` | environment | A loopback IP address and port; serves the Go profiler. Unset: no listener |
+| `WAFIO_GEOIP_DB_PATH` | environment | Old name of `WAFIO_GEO_COUNTRY_DB_PATH`; used when that one is unset |
+| `WAFIO_GEOIP_CITY_DB_PATH` | environment | Old name of `WAFIO_GEO_CITY_DB_PATH`; used when that one is unset |
+| `WAFIO_GEOIP_ASN_DB_PATH` | environment | Old name of `WAFIO_GEO_ASN_DB_PATH`; used when that one is unset |
 
 Configuration is loaded in this order: `config/config.yaml`, then `WAFIO_*` environment variables, then command line flags. Every YAML key maps to one environment variable: `server.http_addr` becomes `WAFIO_SERVER_HTTP_ADDR`. A key that is no longer read is ignored.
 
-Before the server starts, `Config.Validate` (`internal/config/validate.go`) checks the configuration and stops the boot with the list of all errors if any check fails. It checks, among other things: `jwt.secret` empty, still a shipped placeholder or example, or shorter than 32 characters; `jwt.expire_hours` not positive; `totp.enc_key` empty or not 32 bytes; `server.cors_allow_origins` holding `*` together with credentials; `server.http_addr` empty; an invalid trusted proxy; `log.level` other than debug, info, warn or error; `database.name` or `database.host` empty, `database.port` outside 1 to 65535; agent receive limits out of range.
+Before the server starts, `Config.Validate` (`internal/config/validate.go`) checks the configuration and stops the boot with the list of all errors if any check fails. It checks, among other things: `jwt.secret` empty, still a shipped placeholder or example, or shorter than 32 characters; `totp.enc_key` empty or not 32 bytes; `server.cors_allow_origins` holding `*` together with credentials; `server.http_addr` empty; an invalid trusted proxy; `log.level` other than debug, info, warn or error; `database.name` or `database.host` empty, `database.port` outside 1 to 65535; agent receive limits out of range. A `jwt.expire_hours` of 0 or less does not stop the boot: 72 is used instead. A `database.max_conns` of 1 to 6 does not stop it either, nor does 0 on a server with fewer than 7 CPUs: 7 is used instead (`database.min_conns` is then at most 7), the log holds one warning and the file stays as it is. The control plane can open 3 connections more than `database.max_conns`, and the connections of all programs that use this PostgreSQL must stay below its `max_connections`.
 
 After it has connected to the database, the server takes a shared advisory lock on the encryption key on a connection of its own and holds it until it exits, and it compares the id of `totp.enc_key` with the id the database holds (it stores its own on the first start). It refuses to start while `wafio rekey --apply` runs or when the ids differ, and it stops when a lock that was lost is taken again and the id is no longer its own; see `wafio rekey`.
 
@@ -33,6 +38,8 @@ Subcommands: `up`, `down`, `down --steps N`, `down --to V` and `fresh`. The vers
 | `--steps` | int | Only for `down`. Default 1. The number of migrations to roll back |
 | `--to` | int | Only for `down`, not with `--steps`. The version the schema is rolled back to |
 
+For going back to an earlier release, see [Upgrade and go back](operations/upgrade-and-rollback.md).
+
 `up` applies every pending migration. `down` rolls back one migration, or N with `--steps`. With `--to V` it rolls back until the schema is at version V, the number of a migration file. It does nothing when the schema is at V already, never migrates up, and refuses a database that is below V or dirty, so the same command is safe to run again. `fresh` drops every object and applies everything again; it destroys data and is for development only.
 
 Security: authn=shell-access-to-the-host; authz=database-credentials-from-config; destructive=fresh-deletes-all-data-development-only; audit=golang-migrate-version-history
@@ -43,10 +50,10 @@ Manages instance administrators. Use it once after `wafio migrate up` to create 
 
 | Subcommand | Rules |
 |---|---|
-| `create` | Creates an administrator account. Flags: `--email` (required), `--name` (required), `--password`. The password is read from the terminal unless `--password` is given; a flag value is visible in `ps` and in the shell history |
+| `create` | Creates an administrator account. Flags: `--email` (required), `--name` (required), `--password`. The password is read from the terminal, or as one line from stdin when there is no terminal. `--password <value>` gives it on the command line; that value is visible in `ps` and in the shell history |
 | `list` | Lists the administrator accounts |
 
-Both subcommands read the database settings from the configuration.
+Both subcommands read the database settings from the configuration. On an installed server run them from `/opt/wafio` as the service user, or they do not find it: `cd /opt/wafio && sudo -u wafio-cp wafio admin list`.
 
 Security: authn=shell-access-to-the-host; authz=database-credentials-from-config; secrets=password-prompted-by-default
 
@@ -76,9 +83,9 @@ Downloads third-party security data into `security-data/`: GeoIP databases, IP r
 | `--maxmind-key` | string | MaxMind GeoLite2 license key. Overrides the config value `geo.maxmind_license_key`. Without a key the DB-IP free databases are used |
 | `--force` | bool | Default false. Download again even if the file exists |
 | `--only` | string | Comma-separated list of `geoip`, `geoip-country`, `geoip-city`, `geoip-asn`, `firehol`, `ja4`, `ja3`, `ua`, `malware`, `malware-hashes`. Overrides `--profile` |
-| `--profile` | string | Default `all`. One of `all`, `control-plane`, `agent` |
+| `--profile` | string | Default `all`. One of `all`, `control-plane`, `agent`, `host-agent`. Any other name is refused |
 
-The profiles: `all` is every component; `control-plane` is the three GeoIP databases, `ja4` and `ua`; `agent` is the three GeoIP databases, `firehol`, `ja4`, `ua` and `malware`.
+The profiles: `all` is every component; `control-plane` is the three GeoIP databases, `ja4` and `ua`; `agent` is the three GeoIP databases, `firehol`, `ja4`, `ua` and `malware`; `host-agent` is the country database.
 
 The `malware` component needs a MalwareBazaar auth key: `WAFIO_MALWARE_AUTH_KEY`, or the key saved under Administration > Security data. Without one, a `--profile` run skips the component and keeps the current database; `--only malware` reports the missing key. The previous valid corpus is kept on an error, and the corpus is refreshed after one hour, or at once with `--force`.
 

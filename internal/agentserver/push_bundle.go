@@ -119,37 +119,70 @@ func (s *Server) HostAgentFeature(agentID, projectID, feature string) (supported
 	return supported, connected
 }
 
+// PushBundleToAll sends every connected WAF agent its bundle again, for what the bundles carry beside the
+// projects' own settings.
+func (s *Server) PushBundleToAll() {
+	projects := map[string]bool{}
+	for _, h := range s.streamsWhere(func(h *streamHandle) bool { return h.agentKind == "waf" }) {
+		projects[h.projectID] = true
+	}
+	for id := range projects {
+		go s.PushBundleToProject(id) // of its own: one that cannot be read is tried for long
+	}
+}
+
+// CrawlerRanges returns the published ranges of a search engine crawler, or nil.
+func (s *Server) CrawlerRanges(name string) []string {
+	if s.CrawlerCIDRs == nil {
+		return nil
+	}
+	return s.CrawlerCIDRs(name)
+}
+
 // PushBundleToProject loads the current bundle for projectID and pushes it
 // to every connected WAF agent in that project. Called after any operation
 // that changes the bundle (route creation/deletion, app update, etc.) so
 // agents pick up changes immediately without waiting for a reconnect.
 //
 // Handles are copied under s.mu; loads and sends happen after it is
-// released. The bundle is per agent name (each agent only gets its own
+// released. Pushes of one project never overlap: a request that arrives during one causes one more,
+// which reads the settings afresh, so the last change is what an agent ends with. One that could not
+// be read is tried again while an agent is connected. The bundle is per agent name (each agent only gets its own
 // routes), so it is loaded once per distinct name, not once per connection.
 // Host/eBPF agents never receive a WAF bundle.
 func (s *Server) PushBundleToProject(projectID string) {
-	// Callers run this on its own goroutine; a panic must not kill the process.
-	defer recoverPanic("push-bundle")
 	if s == nil || s.BundleLoader == nil || projectID == "" {
 		return
 	}
-	handles := s.streamsWhere(func(h *streamHandle) bool {
-		return h.projectID == projectID && h.agentKind == "waf"
-	})
+	s.schedulePush(&s.bundlePush, projectID, projectID, func() bool { return s.pushBundleOnce(projectID) },
+		func() bool { return len(s.wafStreams(projectID)) > 0 })
+}
+
+// wafStreams returns the streams of the project's WAF agents.
+func (s *Server) wafStreams(projectID string) []*streamHandle {
+	return s.streamsWhere(func(h *streamHandle) bool { return h.projectID == projectID && h.agentKind == "waf" })
+}
+
+// pushBundleOnce loads and sends the bundles of the project. false means that one could not be read.
+func (s *Server) pushBundleOnce(projectID string) (loaded bool) {
+	// Callers run this on its own goroutine; a panic must not kill the process, nor be met again and again.
+	loaded = true
+	defer recoverPanic("push-bundle")
+	handles := s.wafStreams(projectID)
 	if len(handles) == 0 {
-		return
+		return loaded
 	}
-	// One message per agent name: the bundle depends on the name alone, so replicas that share one
-	// get the same message.
-	type loaded struct {
-		msg *agentv1.ServerMessage
-		ok  bool
+	// One message per agent name and bundle form: replicas that share a name get the same message,
+	// unless one of them is too old for good_bots.
+	type form struct {
+		name       string
+		scoresBots bool
 	}
-	msgs := make(map[string]loaded, len(handles))
+	formOf := func(h *streamHandle) form { return form{h.agentName, h.scoresBots()} }
+	msgs := make(map[form]*agentv1.ServerMessage, len(handles)) // nil: could not be read, or is over the limit
 	changed := make(map[string][]string, len(handles))
 	for _, h := range handles {
-		if _, done := msgs[h.agentName]; done {
+		if _, done := msgs[formOf(h)]; done {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -157,27 +190,33 @@ func (s *Server) PushBundleToProject(projectID string) {
 		cancel()
 		if loadErr != nil {
 			log.Printf("[agentserver] push-bundle load failed agent=%s: %v", h.agentName, loadErr)
-			msgs[h.agentName] = loaded{}
+			msgs[formOf(h)], loaded = nil, false
 			continue
 		}
 		bundle, legacy := engine.NormalizeBundle(agentBundle)
 		changed[h.agentName] = legacy
-		msgs[h.agentName] = loaded{ok: true, msg: &agentv1.ServerMessage{
+		bundle = h.inAgentForm(bundle)
+		s.noteBundleSize(h.agentID, len(bundle))
+		if !h.takes(bundle) {
+			msgs[formOf(h)] = nil
+			continue
+		}
+		msgs[formOf(h)] = &agentv1.ServerMessage{
 			Kind: &agentv1.ServerMessage_Bundle{Bundle: &agentv1.BundleUpdate{
 				CommandId:  fmt.Sprintf("push-%d", time.Now().UnixNano()),
 				Generation: agentGen,
 				BundleJson: bundle,
 			}},
-		}}
+		}
 	}
 	targets := handles[:0]
 	for _, h := range handles {
-		if msgs[h.agentName].ok {
+		if msgs[formOf(h)] != nil {
 			targets = append(targets, h)
 		}
 	}
 	s.fanOut(targets, "push-bundle", func(h *streamHandle) error {
-		msg := msgs[h.agentName].msg
+		msg := msgs[formOf(h)]
 		if err := h.sendHostBundle("waf_config", msg); err != nil {
 			return err
 		}
@@ -185,6 +224,7 @@ func (s *Server) PushBundleToProject(projectID string) {
 		log.Printf("[agentserver] pushed bundle gen=%d to agent=%s", msg.GetBundle().GetGeneration(), h.agentName)
 		return nil
 	})
+	return loaded
 }
 
 // isHostAgentKind reports whether kind is a host/eBPF agent.

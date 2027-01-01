@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wafio/wafio-cp-backend/internal/apicontract"
 
@@ -92,7 +93,7 @@ func do(t *testing.T, app *fiber.App, target string, header string) (int, string
 	if header != "" {
 		req.Header.Set("Authorization", header)
 	}
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, fiber.TestConfig{Timeout: 30 * time.Second, FailOnTimeout: true})
 	if err != nil {
 		t.Fatal(err)
 	}

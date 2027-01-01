@@ -76,17 +76,12 @@ func (h *HostsHandler) disconnectHost(host *repository.Host, agentIDs []string) 
 	h.Streams.DisconnectHost(host.ProjectID, host.ID, agentIDs)
 }
 
-// hostAgentIDs lists the ids of host's agents (nil on error; the stream
+// hostAgentIDs lists the ids of the agents bound to host (nil on error; the stream
 // match by host id still applies).
 func (h *HostsHandler) hostAgentIDs(c fiber.Ctx, host *repository.Host) []string {
-	agents, err := h.Repo.EBPF.ListAgentsByHost(c.Context(), host.ID)
+	ids, err := h.Repo.EBPF.BoundAgentIDs(c.Context(), host.ProjectID, host.ID)
 	if err != nil {
 		slog.Warn("host_agents_lookup_failed", "host_id", host.ID, "err", err)
-		return nil
-	}
-	ids := make([]string, 0, len(agents))
-	for _, a := range agents {
-		ids = append(ids, a.ID)
 	}
 	return ids
 }
@@ -252,8 +247,9 @@ func (h *HostsHandler) RotateKey(c fiber.Ctx) error {
 }
 
 // Revoke marks the host as revoked (keeping the row for audit). Its host key
-// stops verifying, its agents' open gRPC streams are closed and their
-// reconnects are refused at Hello. Every mTLS credential enrolled
+// stops verifying, the open gRPC streams of the agents bound to it are closed
+// and their reconnects are refused at Hello; agents that only their hostname
+// links to it lose the link and go on. Every mTLS credential enrolled
 // for the host is revoked in the same transaction (one credential.revoked
 // row each) and its streams closed, so the machine cannot reconnect under
 // another agent name either. Project-wide credentials (made on the
@@ -281,24 +277,27 @@ func (h *HostsHandler) Revoke(c fiber.Ctx) error {
 	return c.JSON(fiber.Map{"revoked": true, "credentials_revoked": len(creds)})
 }
 
-// Delete removes the host and cascades the removal to all attached agents.
-// Agents registered via gRPC mTLS (host_id IS NULL) are deleted explicitly
-// by matching their hostname column against the host's name. The host's
-// enrolled credentials are revoked (audited) before the row goes, and their
-// streams closed.
+// Delete removes the host and the agents bound to it. Agents that only their
+// hostname links to the host lose the link and stay. The host's enrolled
+// credentials are revoked (audited) before the row goes, and their streams
+// closed.
 func (h *HostsHandler) Delete(c fiber.Ctx) error {
 	host, err := h.owner(c)
 	if err != nil {
 		return nil
 	}
-	// The cascade below removes the linked agents; their ids are read first
+	// The cascade below removes the bound agents; their ids are read first
 	// so their open streams can be closed too.
 	agentIDs := h.hostAgentIDs(c, host)
-	// Delete unlinked (mTLS) agents whose hostname matches the host name before
-	// removing the host row so that ON DELETE CASCADE handles the linked ones.
-	_ = h.Repo.EBPF.DeleteUnattachedAgentsByHostname(c.Context(), host.ProjectID, host.Name)
-
 	creds, err := h.Repo.Host.DeleteWithCredentials(c.Context(), host.ProjectID, host.ID, hostCredentialAudit(c, host, "host_delete"))
+	if shared, ok := errors.AsType[*repository.HostAgentNameSharedError](err); ok {
+		return c.Status(fiber.StatusConflict).JSON(fiber.Map{
+			"error": fmt.Sprintf("two agents of the project are named %q; the one linked to this host does not use its host key and would lose its applications with the host. "+
+				"Delete one of the two first: the one linked to this host if it is offline, otherwise the other one (without a host, or of the other kind). "+
+				"A WAF agent is deleted on the WAF agents page, a host agent without a host on the Hosts page, any other with DELETE /api/projects/{id}/agents/{agentId}", shared.Name),
+			"code": "HOST_AGENT_NAME_SHARED",
+		})
+	}
 	if err != nil {
 		apiErr := ResolveDBError(err, "host")
 		return c.Status(apiErr.HTTPStatus).JSON(fiber.Map{"error": apiErr.Message, "code": apiErr.Code})

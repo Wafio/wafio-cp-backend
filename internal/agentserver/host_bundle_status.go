@@ -130,7 +130,7 @@ func (h *streamHandle) recordHostBundleAck(ack *agentv1.CommandAck) {
 		}
 		state.Status = "failed"
 		state.Code = ""
-		state.Error = ack.GetError()
+		state.Error = clipBytes(ack.GetError(), maxDecisionTextBytes)
 		if code, ok := refusalCode(state.Error); ok {
 			state.Status = "refused"
 			state.Code = code

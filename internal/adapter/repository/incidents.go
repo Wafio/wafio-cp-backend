@@ -9,35 +9,112 @@ import (
 	"github.com/wafio/wafio-cp-backend/internal/domain"
 )
 
+// IncidentStaleAfter is how long an open incident may go without an event before the control plane
+// resolves it, in a project that has incident_auto_close on.
+const IncidentStaleAfter = 14 * 24 * time.Hour
+
+// incidentResolveBatch bounds the rows one statement of ResolveStale locks.
+const incidentResolveBatch = 1000
+
 type IncidentRepo struct {
 	pool *pgxpool.Pool
 }
 
-// Upsert atomically inserts or increments the active grouping key, including concurrent first sightings.
-func (r *IncidentRepo) Upsert(ctx context.Context, in domain.HostIncident, count int64) error {
-	_, err := r.pool.Exec(ctx, `
- INSERT INTO host_incidents(project_id,agent_id,technique_id,comm,tactic,severity,severity_name,event_count,sample_description)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
- ON CONFLICT(project_id,agent_id,technique_id,comm) WHERE status <> 'resolved'
- DO UPDATE SET event_count=host_incidents.event_count+EXCLUDED.event_count,
- last_seen_at=now(),updated_at=now(),severity=GREATEST(host_incidents.severity,EXCLUDED.severity),
- severity_name=CASE WHEN EXCLUDED.severity>host_incidents.severity THEN EXCLUDED.severity_name ELSE host_incidents.severity_name END`,
-		in.ProjectID, in.AgentID, in.TechniqueID, in.Comm, in.Tactic, in.Severity, in.SeverityName, count, in.SampleDesc)
-	return err
+// incidentTakesSample is when an incident takes the sample of the event that is added to it: a higher
+// severity, or the same severity and the first one that names a completed chain.
+const incidentTakesSample = `(EXCLUDED.severity>host_incidents.severity OR (EXCLUDED.severity=host_incidents.severity
+ AND EXCLUDED.sample_description LIKE '%` + domain.CorrelationMark + `%' AND host_incidents.sample_description NOT LIKE '%` + domain.CorrelationMark + `%'))`
+
+// incidentMaxPaths bounds the unresolved incidents that one agent, technique and process name have for
+// different program paths, so that a program started from ever new paths does not fill the queue.
+const incidentMaxPaths = 20
+
+// incidentPathKey is the program part of the grouping key, the same expression as in the index
+// host_incidents_active_program: the path without the kernel's mark of a deleted file, empty for none.
+func incidentPathKey(path string) string {
+	return `md5(regexp_replace(COALESCE(` + path + `,''),' \(deleted\)$',''))`
 }
 
-// ResolveStale auto-resolves OPEN (not acknowledged) incidents whose last_seen
-// is older than the cutoff. Returns the number resolved.
-func (r *IncidentRepo) ResolveStale(ctx context.Context, projectID string, olderThan time.Duration) (int64, error) {
-	tag, err := r.pool.Exec(ctx, `
-		UPDATE host_incidents
-		   SET status='resolved', resolved_at=now(), resolved_by='auto', updated_at=now()
-		 WHERE project_id=$1 AND status='open' AND last_seen_at < now() - $2::interval`,
-		projectID, olderThan.String())
+// Upsert atomically inserts or increments the active grouping key, including concurrent first sightings.
+// The key holds the program path, so a program at another path has an incident of its own. Events without
+// a path are grouped by name alone. Past incidentMaxPaths, events of further paths join them.
+func (r *IncidentRepo) Upsert(ctx context.Context, in domain.HostIncident, count int64) error {
+	exePath, exeOnHost := exeColumns(in.ExePath, in.ExeOnHost)
+	tx, err := r.pool.Begin(ctx)
 	if err != nil {
-		return 0, err
+		return err
 	}
-	return tag.RowsAffected(), nil
+	defer func() { _ = tx.Rollback(ctx) }()
+	if exePath != nil {
+		// One writer at a time for this name, so that the bound holds.
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended(concat_ws(chr(31),$1::text,$2::text,$3::text,$4::text),0))`,
+			in.ProjectID, in.AgentID, in.TechniqueID, in.Comm); err != nil {
+			return err
+		}
+		var paths int
+		var known bool
+		if err := tx.QueryRow(ctx, `
+ SELECT count(*), COALESCE(bool_or(`+incidentPathKey("exe_path")+`=`+incidentPathKey("$5::text")+`),false) FROM host_incidents
+  WHERE project_id=$1 AND agent_id=$2 AND technique_id=$3 AND comm=$4 AND status <> 'resolved' AND exe_path IS NOT NULL`,
+			in.ProjectID, in.AgentID, in.TechniqueID, in.Comm, *exePath).Scan(&paths, &known); err != nil {
+			return err
+		}
+		if !known && paths >= incidentMaxPaths {
+			exePath, exeOnHost = nil, nil
+		}
+	}
+	if _, err := tx.Exec(ctx, `
+ INSERT INTO host_incidents(project_id,agent_id,technique_id,comm,tactic,severity,severity_name,event_count,sample_description,exe_path,exe_on_host)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+ ON CONFLICT(project_id,agent_id,technique_id,comm,(`+incidentPathKey("exe_path")+`)) WHERE status <> 'resolved'
+ DO UPDATE SET event_count=host_incidents.event_count+EXCLUDED.event_count,
+ last_seen_at=now(),updated_at=now(),severity=GREATEST(host_incidents.severity,EXCLUDED.severity),
+ severity_name=CASE WHEN EXCLUDED.severity>host_incidents.severity THEN EXCLUDED.severity_name ELSE host_incidents.severity_name END,
+ sample_description=CASE WHEN `+incidentTakesSample+` THEN EXCLUDED.sample_description ELSE host_incidents.sample_description END,
+ exe_path=CASE WHEN `+incidentTakesSample+` THEN EXCLUDED.exe_path ELSE host_incidents.exe_path END,
+ exe_on_host=CASE WHEN `+incidentTakesSample+` THEN EXCLUDED.exe_on_host ELSE host_incidents.exe_on_host END`,
+		in.ProjectID, in.AgentID, in.TechniqueID, in.Comm, in.Tactic, in.Severity, in.SeverityName, count, in.SampleDesc, exePath, exeOnHost); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// ResolveStale resolves, as "auto", the open (not acknowledged) incidents with no event for
+// IncidentStaleAfter in every project that has incident_auto_close on, and writes one audit entry
+// without an actor for each. It returns how many it resolved. Instances that run it at the same
+// time take different rows. A project that is being deleted is left out: the audit entries need its
+// row, and the deletion waits for the incidents.
+func (r *IncidentRepo) ResolveStale(ctx context.Context) (int64, error) {
+	var total int64
+	for {
+		// The LATERAL walks host_incidents_project_status_seen once per project that asks for it.
+		tag, err := r.pool.Exec(ctx, `
+			WITH stale AS MATERIALIZED (
+			  SELECT s.id FROM projects p
+			  CROSS JOIN LATERAL (
+			    SELECT h.id FROM host_incidents h
+			     WHERE h.project_id = p.id AND h.status = 'open' AND h.last_seen_at < now() - $1::interval
+			     LIMIT $2 FOR UPDATE SKIP LOCKED
+			  ) s
+			  WHERE p.incident_auto_close
+			  LIMIT $2
+			  FOR KEY SHARE OF p SKIP LOCKED
+			), closed AS (
+			  UPDATE host_incidents h SET status = 'resolved', resolved_at = now(), resolved_by = 'auto', updated_at = now()
+			    FROM stale WHERE h.id = stale.id
+			  RETURNING h.id, h.project_id
+			)
+			INSERT INTO agent_audit (project_id, action, target_type, target_id, metadata)
+			SELECT project_id, $3, 'incident', id::text, '{"resolved_by":"auto"}'::jsonb FROM closed`,
+			IncidentStaleAfter, incidentResolveBatch, AuditIncidentResolved)
+		if err != nil {
+			return total, err
+		}
+		total += tag.RowsAffected()
+		if tag.RowsAffected() < incidentResolveBatch {
+			return total, nil
+		}
+	}
 }
 
 // List returns incidents for a project, optionally filtered by status (empty =
@@ -56,7 +133,8 @@ func (r *IncidentRepo) List(ctx context.Context, projectID, status string, limit
 	rows, err := r.pool.Query(ctx, `
 		SELECT id, project_id, agent_id, technique_id, tactic, comm, severity, severity_name,
 		       status, event_count, first_seen_at, last_seen_at, acknowledged_at, acknowledged_by,
-		       resolved_at, resolved_by, sample_description, created_at, updated_at
+		       resolved_at, resolved_by, sample_description, COALESCE(exe_path,''), COALESCE(exe_on_host,false), created_at, updated_at,
+		       COALESCE(behaviour,''), `+behaviourRefs+`
 		  FROM host_incidents
 		 WHERE project_id=$1 AND ($2='' OR status=$2 OR ($2='unresolved' AND status IN ('open','acknowledged'))) AND ($3='' OR EXISTS (SELECT 1 FROM agents a WHERE a.deleted_at IS NULL AND a.id::text=host_incidents.agent_id AND a.project_id=host_incidents.project_id AND a.host_id=NULLIF($3,'')::uuid))
 		 ORDER BY (status='open') DESC, severity DESC, last_seen_at DESC
@@ -68,10 +146,14 @@ func (r *IncidentRepo) List(ctx context.Context, projectID, status string, limit
 	out := []domain.HostIncident{}
 	for rows.Next() {
 		var i domain.HostIncident
+		var refs []byte
 		if err := rows.Scan(&i.ID, &i.ProjectID, &i.AgentID, &i.TechniqueID, &i.Tactic, &i.Comm,
 			&i.Severity, &i.SeverityName, &i.Status, &i.EventCount, &i.FirstSeenAt, &i.LastSeenAt,
 			&i.AcknowledgedAt, &i.AcknowledgedBy, &i.ResolvedAt, &i.ResolvedBy, &i.SampleDesc,
-			&i.CreatedAt, &i.UpdatedAt); err != nil {
+			&i.ExePath, &i.ExeOnHost, &i.CreatedAt, &i.UpdatedAt, &i.Behaviour, &refs); err != nil {
+			return nil, 0, err
+		}
+		if i.BehaviourEntries, err = scanBehaviourRefs(refs); err != nil {
 			return nil, 0, err
 		}
 		out = append(out, i)

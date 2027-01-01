@@ -6,6 +6,7 @@ package tracefilter
 import (
 	"encoding/json"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -218,6 +219,12 @@ func NewTraceRuleEvaluator(rules []DetectionRule) *TraceRuleEvaluator {
 			if match == nil {
 				match = compileNumericCondition(condition)
 			}
+			// In a built-in rule a list that holds "" reads the path as it is sent: none, or one of
+			// the others, confirmed on the host or not. A user's rule keeps the plain list.
+			if rule.BuiltIn && listsNoPath(condition) {
+				paths := stringList(condition.Value)
+				match = func(t *TraceEventPayload) bool { return slices.Contains(paths, t.ExePath) }
+			}
 			conditions = append(conditions, preparedDetectionCondition{condition: condition, match: match})
 		}
 		if valid && argsNameTheirEvent(rule.Conditions) {
@@ -312,7 +319,7 @@ func matchesAllPreparedConditions(t *TraceEventPayload, conds []preparedDetectio
 // matchesCondition evaluates a single rule condition against a trace event.
 // Supported fields: comm, parent_comm, grandparent_comm, event_name, category,
 // severity, filename, addr, port, uid, gid, addr_family, flags, detail, ret_val,
-// is_container, exe_verified.
+// is_container, exe_verified, exe_path.
 func matchesCondition(t *TraceEventPayload, c RuleCondition) bool {
 	if !validTraceCondition(c) {
 		return false
@@ -332,7 +339,16 @@ func validTraceCondition(c RuleCondition) bool {
 	return validationCondition.Validate() == nil
 }
 
+// listsNoPath reports exe_path in a list that holds "".
+func listsNoPath(c RuleCondition) bool {
+	return c.Field == "exe_path" && c.Op == "in" && slices.Contains(stringList(c.Value), "")
+}
+
 func matchesPreparedCondition(t *TraceEventPayload, c RuleCondition) bool {
+	// Without a confirmed path no operator matches, so this is not one of the compiled string getters.
+	if c.Field == "exe_path" && (!t.ExeOnHost || t.ExePath == "") {
+		return false
+	}
 	if field, ok := traceStringField(t, c.Field); ok {
 		return matchesStringCondition(field, c)
 	}
@@ -436,6 +452,8 @@ func traceStringField(t *TraceEventPayload, field string) (string, bool) {
 		return t.Args, true
 	case "addr":
 		return t.Addr, true
+	case "exe_path":
+		return t.ExePath, true
 	case "container_image":
 		return t.ContainerImage, true
 	case "container_name":

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/wafio/wafio-cp-backend/internal/domain"
 	"github.com/wafio/wafio-cp-backend/internal/engine"
 )
@@ -34,13 +35,23 @@ func (r *WAFRepo) AppConfigRevision(ctx context.Context, projectID, appID string
 // SaveAppConfigRevision serializes edits/reset/rollback on the app row. Snapshot,
 // effective override and bundle generation commit together. Raw snapshots are
 // never returned directly by the history read API.
-func (r *WAFRepo) SaveAppConfigRevision(ctx context.Context, projectID, appID, actor string, expected int64, rules []byte, sensitivity int, rollback *int64) (int64, error) {
-	leave, err := enterNestedTx(ctx) // it waits for the row of the application, with a connection in hand
-	if err != nil {
-		return 0, err
-	}
-	defer leave()
-	tx, err := r.pool.Begin(ctx)
+func (r *WAFRepo) SaveAppConfigRevision(ctx context.Context, projectID, appID, actor string, expected int64, rules []byte, sensitivity int, rollback *int64) (revision int64, err error) {
+	err = admitted(ctx, r.pool, r.gate, projectID, appID, func(tx pgx.Tx) error {
+		revision, err = saveAppConfigRevision(ctx, tx, projectID, appID, actor, expected, rules, sensitivity, rollback)
+		return err
+	})
+	return revision, err
+}
+
+// txStarter is the pool, or a transaction: what Begin returns there is a savepoint of it.
+type txStarter interface {
+	Begin(ctx context.Context) (pgx.Tx, error)
+}
+
+// saveAppConfigRevision is SaveAppConfigRevision as a part of the transaction of the caller, which
+// holds its place among the nested transactions and measures the bundles before it commits.
+func saveAppConfigRevision(ctx context.Context, db txStarter, projectID, appID, actor string, expected int64, rules []byte, sensitivity int, rollback *int64) (int64, error) {
+	tx, err := db.Begin(ctx)
 	if err != nil {
 		return 0, err
 	}

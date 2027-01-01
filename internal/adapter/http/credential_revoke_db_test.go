@@ -282,3 +282,20 @@ func fingerprintOf(t *testing.T, cert tls.Certificate) string {
 	sum := sha256.Sum256(leaf.Raw)
 	return hex.EncodeToString(sum[:])
 }
+
+// The answer names the end of the certificate itself, which can come before the days asked for.
+func TestDBNewCredentialNamesTheEndOfItsCertificate(t *testing.T) {
+	f := newRevokeFixture(t)
+	r := call(t, f.app, http.MethodPost, "/api/projects/"+f.project+"/agent-grpc-credentials", f.tokens["memberA"], map[string]any{"name": "long", "validity_days": 36500})
+	if r.status != fiber.StatusCreated {
+		t.Fatalf("provision: %d %s", r.status, r.raw)
+	}
+	certPEM, _ := r.body["client_cert"].(string)
+	end, err := certutil.ParseNotAfter([]byte(certPEM))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := r.body["valid_until"].(string); got != end.Format(time.RFC3339) {
+		t.Errorf("valid_until %q, the certificate ends %s", got, end.Format(time.RFC3339))
+	}
+}

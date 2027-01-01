@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"strings"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 	"github.com/wafio/wafio-cp-backend/internal/agentserver"
+	"github.com/wafio/wafio-cp-backend/internal/domain"
 	"github.com/wafio/wafio-cp-backend/internal/validate"
 )
 
@@ -57,7 +59,7 @@ func (h *HostPolicyHandler) RegisterAgent(c fiber.Ctx) error {
 	// insert the pre-000031 "ebpf" and fail on the constraint.
 	agent, err := h.Repo.EBPF.RegisterAgentKind(c.Context(), userID, projectID, req.Name, apiKey, "host")
 	if err != nil {
-		if isUniqueViolation(err) {
+		if isUniqueViolation(err) || errors.Is(err, domain.ErrEnrollAgentNameTaken) {
 			return c.Status(fiber.StatusConflict).JSON(fiber.Map{
 				"error": "An agent with this name already exists in this project.",
 				"code":  "CONFLICT",

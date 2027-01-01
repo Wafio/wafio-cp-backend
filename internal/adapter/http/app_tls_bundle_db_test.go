@@ -91,10 +91,11 @@ type recordingSizer struct {
 func (s *recordingSizer) BundleBytes(_ context.Context, _, _ string, edit func([]repository.WAFBundleAppRow) []repository.WAFBundleAppRow) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.calls++
-	if edit != nil {
-		s.rows = edit([]repository.WAFBundleAppRow{{AppID: "other-app"}, {AppID: s.target}})
+	if edit == nil { // the bundle before the save
+		return 0, s.err
 	}
+	s.calls++
+	s.rows = edit([]repository.WAFBundleAppRow{{AppID: "other-app"}, {AppID: s.target}})
 	return s.size, s.err
 }
 

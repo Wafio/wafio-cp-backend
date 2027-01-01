@@ -29,3 +29,14 @@ func TestValidateWebSocketRulesJSON(t *testing.T) {
 		}
 	}
 }
+
+func TestWebSocketConnectionLimit(t *testing.T) {
+	if err := ValidateWebSocketRulesJSON([]byte(`{"websocket":{"limits":{"max_connections":100}}}`)); err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []string{"-1", "null", `"10"`} {
+		if err := ValidateWebSocketRulesJSON([]byte(`{"websocket":{"limits":{"max_connections":` + v + `}}}`)); err == nil {
+			t.Errorf("max_connections %s accepted", v)
+		}
+	}
+}

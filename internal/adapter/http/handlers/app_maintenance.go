@@ -58,14 +58,19 @@ func shownName(name string) string {
 	return name
 }
 
-// bundleOverLimit measures the bundle of the agent after edit. over is true when the bundle is
-// larger than engine.MaxAgentBundleBytes; name is then the agent's name. Without a BundleSizer
-// there is nothing to measure with and over is false.
+// bundleOverLimit measures the bundle of the agent after edit. over is true when that bundle is
+// larger than engine.MaxAgentBundleBytes and larger than the bundle without the edit, so that a
+// change that adds nothing passes even while the bundle is over; name is then the agent's name.
+// Without a BundleSizer there is nothing to measure with and over is false.
 func bundleOverLimit(ctx context.Context, repo *repository.Repository, bundles BundleSizer, projectID, agentID string, edit func([]repository.WAFBundleAppRow) []repository.WAFBundleAppRow) (name string, size int, over bool, err error) {
 	if bundles == nil {
 		return "", 0, false, nil
 	}
 	if size, err = bundles.BundleBytes(ctx, projectID, agentID, edit); err != nil || size <= engine.MaxAgentBundleBytes {
+		return "", size, false, err
+	}
+	before, err := bundles.BundleBytes(ctx, projectID, agentID, nil)
+	if err != nil || size <= before {
 		return "", size, false, err
 	}
 	// An agent deleted since is shown by its id.

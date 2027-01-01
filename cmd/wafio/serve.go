@@ -78,6 +78,7 @@ func runServe(*cobra.Command, []string) error {
 		return fmt.Errorf("connect to database: %w", err)
 	}
 	defer repo.Close()
+	warnOldSchema(ctx, repo.DB)
 	keyHold, err := sealSecretsWithConfiguredKey(ctx, repo, cfg)
 	if err != nil {
 		return err
@@ -258,7 +259,7 @@ func cleanupLoginAttempts(ctx context.Context, repo *repository.Repository, cfg 
 }
 
 // exportBotDefaultFiles passes the configured bot list paths to the engine, which reads them
-// from the environment.
+// from the environment. A variable that is set already wins over the configuration file.
 func exportBotDefaultFiles(cfg *config.Config) {
 	for _, f := range []struct{ env, path string }{
 		{"WAFIO_UA_BAD_BOT_FILE", cfg.BotDefaults.UABadBotFile},
@@ -266,7 +267,7 @@ func exportBotDefaultFiles(cfg *config.Config) {
 		{"WAFIO_JA4_BLACKLIST_FILE", cfg.BotDefaults.JA4BlacklistFile},
 		{"WAFIO_JA4_ALLOWLIST_FILE", cfg.BotDefaults.JA4AllowlistFile},
 	} {
-		if f.path != "" {
+		if f.path != "" && os.Getenv(f.env) == "" {
 			_ = os.Setenv(f.env, f.path)
 		}
 	}

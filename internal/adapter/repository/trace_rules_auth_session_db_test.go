@@ -129,7 +129,7 @@ func TestAuthSessionMigrationReplay(t *testing.T) {
 				got.Desc != want.Description || got.Priority != want.Priority {
 				t.Errorf("run %d: %s differs from the seeded library", run, want.Name)
 			}
-			wantEnabled := want.Name != "Escalate /etc/shadow read by unknown process" && want.Name != "Tag sshd credential change"
+			wantEnabled := want.Enabled && want.Name != "Escalate /etc/shadow read by unknown process" && want.Name != "Tag sshd credential change"
 			if got.Enabled != wantEnabled {
 				t.Errorf("run %d: %s enabled=%v", run, want.Name, got.Enabled)
 			}

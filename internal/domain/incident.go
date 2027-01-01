@@ -2,8 +2,11 @@ package domain
 
 import "time"
 
+// CorrelationMark starts the part of an event description that names the chains the event completed.
+const CorrelationMark = " [correlation:"
+
 // HostIncident is a triage unit grouping critical/high runtime-security events
-// by (project, host, MITRE technique, process). It carries persistent triage
+// by (project, host, MITRE technique, process name, program path). It carries persistent triage
 // state (ack/resolve) over the append-only host_security_events telemetry.
 type HostIncident struct {
 	ID             string     `json:"id"`
@@ -23,8 +26,15 @@ type HostIncident struct {
 	ResolvedAt     *time.Time `json:"resolved_at,omitempty"`
 	ResolvedBy     *string    `json:"resolved_by,omitempty"`
 	SampleDesc     string     `json:"sample_description"`
-	CreatedAt      time.Time  `json:"created_at"`
-	UpdatedAt      time.Time  `json:"updated_at"`
+	// Behaviour is what a behaviour incident reports (BehaviourOne and the like), empty for any other.
+	// Comm is then the service, and BehaviourEntries the entries an accept covers.
+	Behaviour        string         `json:"behaviour,omitempty"`
+	BehaviourEntries []BehaviourRef `json:"behaviour_entries,omitempty"`
+	// The program path of the event the incident shows (see TraceEventRow). Part of the grouping key.
+	ExePath   string    `json:"exe_path,omitempty"`
+	ExeOnHost bool      `json:"exe_on_host,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // IncidentStats is the aggregate triage summary for the overview.

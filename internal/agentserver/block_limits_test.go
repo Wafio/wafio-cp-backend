@@ -100,8 +100,8 @@ func TestLockoutCacheTTL(t *testing.T) {
 	if _, ok := c.get("p|a", now); ok {
 		t.Fatal("empty cache hit")
 	}
-	c.put("p|a", []engine.PathExceptionConfig{{}}, now)
-	if exc, ok := c.get("p|a", now.Add(lockoutCacheTTL/2)); !ok || len(exc) != 1 {
+	c.put("p|a", lockoutRules{exceptions: []engine.PathExceptionConfig{{}}}, now)
+	if rules, ok := c.get("p|a", now.Add(lockoutCacheTTL/2)); !ok || len(rules.exceptions) != 1 {
 		t.Fatal("fresh entry missed")
 	}
 	if _, ok := c.get("p|a", now.Add(lockoutCacheTTL)); ok {
@@ -109,20 +109,63 @@ func TestLockoutCacheTTL(t *testing.T) {
 	}
 }
 
-// A request that is only too large is not listed as an active block, whichever agent refused it.
-func TestSizeLimitIsNotAnActiveBlock(t *testing.T) {
+// What the block policy says about the time and the host firewall reaches the rules an active block is made from.
+func TestLockoutRulesOfABlockPolicy(t *testing.T) {
+	for target, inKernel := range map[string]bool{"kernel": true, "waf": false} {
+		rules := parseLockoutRules([]byte(`{"block_policy":{"enabled":true,"block_after_n_blocks":5,"block_duration_sec":600,"target":"` + target + `"}}`))
+		if rules.blockFor != 10*time.Minute || rules.blockInKernel != inKernel {
+			t.Errorf("target %s: %+v", target, rules)
+		}
+	}
+	for doc, want := range map[string]bool{"": true, " {} ": true, "[]": true, "null": true, `{"challenge":{}}`: false} {
+		if replacesNothing([]byte(doc)) != want {
+			t.Errorf("rules %q replace nothing: %t, want %t", doc, !want, want)
+		}
+	}
+}
+
+// Only a refusal that lasts is an active block: the block of the block policy, for the time the app sets, and a
+// lockout of the login protection. Any other refused request says nothing about the next one.
+func TestOnlyLastingRefusalsAreActiveBlocks(t *testing.T) {
 	s := &Server{
 		Repo:         &repository.Repository{EBPF: &repository.EBPFRepo{}},
 		BlockWindow:  NewBlockWindowStore(),
 		agentIDCache: map[string]string{"p1|waf": "a1"},
 	}
-	for _, category := range []string{"BodyLimit", "body_limit", "SQLi"} {
+	s.lockouts.put("p1|app", lockoutRules{blockFor: 10 * time.Minute}, time.Now())
+	refuse := func(category string) {
 		s.recordBlockWindowEntry("p1", "waf", &agentv1.WAFDecisionEvent{
-			Action: "block", RemoteIp: "203.0.113.7", Uri: "/upload", Categories: []string{category},
+			Action: "block", AppId: "app", RemoteIp: "203.0.113.7", Uri: "/upload", Categories: []string{category},
 		}, "/upload")
 	}
+	for _, category := range []string{"BodyLimit", "body_limit", "SQLi", "Geo"} {
+		refuse(category)
+	}
+	if got := s.BlockWindow.ListActive("p1", "a1"); len(got) != 0 {
+		t.Fatalf("active blocks %+v, want none", got)
+	}
+	refuse("Policy")
 	got := s.BlockWindow.ListActive("p1", "a1")
-	if len(got) != 1 || got[0].Reason != "SQLi" {
-		t.Fatalf("active blocks %+v, want the SQLi one only", got)
+	if len(got) != 1 || got[0].Reason != "BlockPolicy" || got[0].UnblockType != "blockpolicy" || got[0].UnblockKey != "203.0.113.7" {
+		t.Fatalf("active blocks %+v, want the one of the block policy", got)
+	}
+	if left := time.Until(got[0].ExpiresAt); left > 10*time.Minute || left < 9*time.Minute {
+		t.Errorf("it ends in %s, want the 10 minutes of the app", left)
+	}
+	ends := got[0].ExpiresAt
+	refuse("Policy")
+	if got := s.BlockWindow.ListActive("p1", "a1"); len(got) != 1 || !got[0].ExpiresAt.Equal(ends) {
+		t.Errorf("a further request moved the end: %+v, was %s", got, ends)
+	}
+	began := got[0].BlockedAt
+	s.recordBlockWindowEntry("p1", "waf", &agentv1.WAFDecisionEvent{
+		Action: "block", AppId: "app", RemoteIp: "203.0.113.7", Uri: "/other", Categories: []string{"Policy"},
+	}, "/other")
+	if got := s.BlockWindow.ListActive("p1", "a1"); len(got) != 1 || !got[0].ExpiresAt.Equal(ends) || !got[0].BlockedAt.Equal(began) {
+		t.Errorf("a request for another path made another block: %+v", got)
+	}
+	refuse("LoginProtection")
+	if got := s.BlockWindow.ListActive("p1", "a1"); len(got) != 2 {
+		t.Errorf("active blocks %+v, want the lockout as well", got)
 	}
 }

@@ -155,8 +155,11 @@ func CertificateFromPEM(certPEM, keyPEM []byte) (tls.Certificate, error) {
 	return tls.X509KeyPair(certPEM, keyPEM)
 }
 
+// ErrCAExpired: the CA that would sign the certificate has ended.
+var ErrCAExpired = errors.New("the certificate authority has expired")
+
 // GenerateClientCert creates a client cert+key (RSA 2048, PKCS#8) signed by the given CA.
-// validity: 0 = 365 days.
+// validity: 0 = 365 days. The certificate ends with the CA at the latest, because a connection checks the whole chain.
 func GenerateClientCert(caCertPEM, caKeyPEM []byte, validity time.Duration) (certPEM, keyPEM []byte, err error) {
 	caBlock, _ := pem.Decode(caCertPEM)
 	if caBlock == nil {
@@ -170,6 +173,14 @@ func GenerateClientCert(caCertPEM, caKeyPEM []byte, validity time.Duration) (cer
 	if err != nil {
 		return nil, nil, err
 	}
+	now := time.Now()
+	if !now.Before(caCert.NotAfter) {
+		return nil, nil, ErrCAExpired
+	}
+	end := now.Add(certValidity(validity))
+	if end.After(caCert.NotAfter) {
+		end = caCert.NotAfter
+	}
 	key, err := rsa.GenerateKey(rand.Reader, rsaBits)
 	if err != nil {
 		return nil, nil, err
@@ -178,8 +189,8 @@ func GenerateClientCert(caCertPEM, caKeyPEM []byte, validity time.Duration) (cer
 	tmpl := &x509.Certificate{
 		SerialNumber: serial,
 		Subject:      pkix.Name{CommonName: "wafio-client"},
-		NotBefore:    time.Now(),
-		NotAfter:     time.Now().Add(certValidity(validity)),
+		NotBefore:    now,
+		NotAfter:     end,
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 	}

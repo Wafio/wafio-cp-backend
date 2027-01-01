@@ -52,16 +52,16 @@ var secretExactNames = map[string]bool{
 	"key": true, "x-key": true, // Google APIs ?key=
 	"sig": true, "x-sig": true, // Azure SAS signature
 	"auth": true, "x-auth": true,
-	"pass": true, "x-pass": true,
 	"ticket": true, // CAS service ticket
 	"code":   true, // OAuth 2.0 authorization code (?code=)
 }
 
-// secretWords are credentials as one word of a name (user-pwd, connect.sid,
-// card-cvv).
+// secretWords are credentials as one word of a name, digits at its end aside
+// (user-pwd, pass2, user[pass], connect.sid, card-cvv).
 var secretWords = map[string]bool{
-	"pwd": true, "pw": true, "sid": true, "otp": true, "totp": true, "pin": true,
-	"cvv": true, "cvv2": true, "cvc": true, "ssn": true,
+	"pass": true, "newpass": true, "oldpass": true, "loginpass": true,
+	"sandi": true, "pwd": true, "pw": true, "sid": true, "otp": true, "totp": true,
+	"pin": true, "cvv": true, "cvc": true, "ssn": true,
 }
 
 // secretSubstrings mark a credential anywhere in the compacted name (lower
@@ -69,6 +69,7 @@ var secretWords = map[string]bool{
 // apiKey, clientSecret, X-Amz-Security-Token, X-Goog-Api-Key, PHPSESSID).
 var secretSubstrings = [][]byte{
 	[]byte("token"), []byte("secret"), []byte("password"), []byte("passwd"), []byte("passphrase"),
+	[]byte("passwort"), []byte("passkey"), []byte("userpass"), []byte("motdepasse"), []byte("katasandi"),
 	[]byte("apikey"), []byte("accesskey"), []byte("privatekey"), []byte("clientkey"), []byte("licensekey"),
 	[]byte("masterkey"), []byte("signingkey"), []byte("encryptionkey"), []byte("subscriptionkey"),
 	[]byte("functionskey"), []byte("authkey"), []byte("signature"), []byte("hmac"), []byte("credential"),
@@ -81,17 +82,24 @@ var secretSubstrings = [][]byte{
 // IsSecretFieldName reports whether a header, query parameter, cookie, form
 // field or JSON key name is one whose value is treated as a credential in a
 // stored decision. Case-insensitive (ASCII); '-', '_', '.', ' ', '[' and ']'
-// are separators. It allocates nothing for names up to 128 bytes (it runs for
+// are separators, and a capital after a small letter or a digit starts a word
+// ("newPass"). It allocates nothing for names up to 128 bytes (it runs for
 // every header of every decision on the WAF agent).
 func IsSecretFieldName(name string) bool {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return false
 	}
-	var nb, cb [128]byte
+	var nb [192]byte
+	var cb [128]byte
 	norm, compact := nb[:0], cb[:0]
+	last := byte(0)
 	for i := 0; i < len(name); i++ {
 		c := name[i]
+		if 'A' <= c && c <= 'Z' && ('a' <= last && last <= 'z' || '0' <= last && last <= '9') {
+			norm = append(norm, '-')
+		}
+		last = c
 		switch {
 		case 'A' <= c && c <= 'Z':
 			c += 'a' - 'A'
@@ -115,7 +123,7 @@ func IsSecretFieldName(name string) bool {
 		} else {
 			rest = nil
 		}
-		if secretWords[string(w)] {
+		if secretWords[string(bytes.TrimRight(w, "0123456789"))] {
 			return true
 		}
 	}
@@ -707,11 +715,9 @@ func redactQuery(q string, e evidence, pairKind string, keepPayload bool) string
 	if e.kind == pairKind && e.countsTargets() && (e.cut || countPairs(q, e.target) > 1) {
 		e.multi = true // which of the values was flagged is unknown
 	}
-	// The builder starts at the first redacted pair: most queries hold no
-	// credential and are returned without allocating.
-	var b strings.Builder
-	copied := 0 // bytes of q already in b
-	changed := false
+	// Most queries hold no credential and are returned without allocating.
+	w := bodyRewriter{s: q}
+	hidden := false // the last pair with a value was a secret one whose value is not stored
 	for start := 0; start <= len(q); {
 		end := strings.IndexAny(q[start:], "&;")
 		if end < 0 {
@@ -720,24 +726,27 @@ func redactQuery(q string, e evidence, pairKind string, keepPayload bool) string
 			end += start
 		}
 		name, val, ok := strings.Cut(q[start:end], "=")
-		if nv, keep := queryValue(name, val, ok, e, pairKind, keepPayload); !keep {
-			if !changed {
-				b.Grow(len(q) + len(DecisionRedactedMarker))
-				changed = true
+		// A server that splits on '&' alone reads what follows ';' as more of the value before it, '=' and all.
+		if hidden && start > 0 && q[start-1] == ';' {
+			secret := q[start:end]
+			if ok && isSecretParamName(name) {
+				secret = val
 			}
-			b.WriteString(q[copied:start])
-			b.WriteString(name)
-			b.WriteByte('=')
-			b.WriteString(nv)
-			copied = end
+			if secret != "" && !isRedactedValue(secret) {
+				w.replace(end-len(secret), end, DecisionRedactedMarker)
+			}
+		} else {
+			nv, keep := queryValue(name, val, ok, e, pairKind, keepPayload)
+			stored := val
+			if !keep {
+				stored = nv
+				w.replace(start, end, name+"="+nv)
+			}
+			hidden = ok && (stored == "" || isRedactedValue(stored)) && isSecretParamName(name)
 		}
 		start = end + 1
 	}
-	if !changed {
-		return q
-	}
-	b.WriteString(q[copied:])
-	return b.String()
+	return w.result()
 }
 
 // countPairs counts the pairs of q whose URL-decoded name is target and whose
@@ -759,16 +768,26 @@ func countPairs(q, target string) int {
 	return n
 }
 
+// queryName is the URL-decoded form of a parameter name, or the name as written when it does not decode.
+func queryName(name string) string {
+	if dec, err := url.QueryUnescape(name); err == nil {
+		return dec
+	}
+	return name
+}
+
+func isSecretParamName(name string) bool { return IsSecretFieldName(queryName(name)) }
+
 // queryValue decides one pair: keep it as is, or store nv as its value.
 func queryValue(name, val string, hasValue bool, e evidence, pairKind string, keepPayload bool) (nv string, keep bool) {
 	if !hasValue || val == "" || isRedactedValue(val) {
 		return "", true
 	}
-	dn := name
-	if dec, err := url.QueryUnescape(name); err == nil {
-		dn = dec
-	}
+	dn := queryName(name)
 	if !IsSecretFieldName(dn) {
+		if nv, ok := redactEmbeddedJSON(val); ok {
+			return nv, false
+		}
 		return "", true
 	}
 	switch {

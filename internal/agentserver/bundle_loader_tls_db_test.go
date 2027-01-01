@@ -188,3 +188,31 @@ func (f *tlsDB) settingsWithRedirect(source, redirect string, hosts ...string) d
 	}
 	return s
 }
+
+// The bundle carries the ranges of each crawler under its own key, beside the merged IPv4 list.
+func TestDBBundleCarriesTheCrawlerRanges(t *testing.T) {
+	f := newTLSDB(t)
+	a := f.boundAgent("edge-a@waf")
+	f.app(a.id)
+	fetched := &GoodBotFetcher{
+		cidrs:  []string{"66.249.64.0/27", "157.55.39.0/24"},
+		byName: map[string][]string{"Googlebot": {"66.249.64.0/27", "2001:4860:4801::/48"}, "Bingbot": {"157.55.39.0/24"}},
+	}
+	raw, _, err := NewProjectBundleLoaderWithGoodBot(f.repo, fetched).LoadBundle(context.Background(), f.project, a.name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bundle map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &bundle); err != nil {
+		t.Fatal(err)
+	}
+	for key, want := range map[string]string{
+		"good_bot_cidrs":  `["66.249.64.0/27","157.55.39.0/24"]`,
+		"googlebot_cidrs": `["66.249.64.0/27","2001:4860:4801::/48"]`,
+		"bingbot_cidrs":   `["157.55.39.0/24"]`,
+	} {
+		if got := string(bundle[key]); got != want {
+			t.Errorf("%s: %s, want %s", key, got, want)
+		}
+	}
+}

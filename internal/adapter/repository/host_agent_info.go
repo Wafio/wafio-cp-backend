@@ -129,8 +129,9 @@ func (r *EBPFRepo) UpdateAgentWAFHealth(ctx context.Context, projectID, agentID 
 
 // UpdateAgentFeatures stores what the WAF agent reported in Hello: whether it can run script rules
 // (engine.AgentScriptRules), whether it supports maintenance mode (engine.AgentMaintenanceMode),
-// whether it serves TLS certificates (engine.AgentTLSCertificates) and whether it applies each_value in
-// custom rules (engine.AgentRuleEachValue); nil = unknown. Called on every
+// whether it serves TLS certificates (engine.AgentTLSCertificates), whether it applies each_value in
+// custom rules (engine.AgentRuleEachValue) and whether their regexes read long text
+// (engine.AgentRuleLongText); nil = unknown. Called on every
 // connect, so an agent replaced by an older build goes back to unknown or false. An unchanged row is
 // not written: many connects of one agent would queue on its row lock and hold the pool.
 //
@@ -141,7 +142,7 @@ func (r *EBPFRepo) UpdateAgentWAFHealth(ctx context.Context, projectID, agentID 
 // flag from any stream, as the other two flags. A row can have a host without such a credential: a
 // project-wide agent that a host was linked to by its host name, whose own stream must still write
 // the flag.
-func (r *EBPFRepo) UpdateAgentFeatures(ctx context.Context, projectID, agentID string, scriptRules, maintenance, tlsCertificates, eachValue *bool, hostBound bool) error {
+func (r *EBPFRepo) UpdateAgentFeatures(ctx context.Context, projectID, agentID string, scriptRules, maintenance, tlsCertificates, eachValue, longText *bool, hostBound bool) error {
 	if r == nil || r.pool == nil {
 		return nil
 	}
@@ -150,11 +151,11 @@ func (r *EBPFRepo) UpdateAgentFeatures(ctx context.Context, projectID, agentID s
 		               AND c.host_id = agents.host_id AND c.agent_kind = 'waf' AND c.agent_name = agents.name
 		        ) THEN $5::boolean ELSE tls_certificates END`
 	_, err := r.pool.Exec(ctx,
-		`UPDATE agents SET script_rules = $3, maintenance_mode = $4, tls_certificates = `+tlsFlag+`, rule_each_value = $7
+		`UPDATE agents SET script_rules = $3, maintenance_mode = $4, tls_certificates = `+tlsFlag+`, rule_each_value = $7, rule_long_text = $8
 		 WHERE deleted_at IS NULL AND id = $1 AND project_id = $2
-		   AND (script_rules, maintenance_mode, tls_certificates, rule_each_value)
-		       IS DISTINCT FROM ($3::boolean, $4::boolean, `+tlsFlag+`, $7::boolean)`,
-		agentID, projectID, scriptRules, maintenance, tlsCertificates, hostBound, eachValue)
+		   AND (script_rules, maintenance_mode, tls_certificates, rule_each_value, rule_long_text)
+		       IS DISTINCT FROM ($3::boolean, $4::boolean, `+tlsFlag+`, $7::boolean, $8::boolean)`,
+		agentID, projectID, scriptRules, maintenance, tlsCertificates, hostBound, eachValue, longText)
 	return err
 }
 
@@ -192,6 +193,42 @@ func (r *EBPFRepo) AgentBodySpool(ctx context.Context, agentID string) (*bool, e
 		err = nil
 	}
 	return bodySpool, err
+}
+
+// AgentFingerprintHeaders says whether the agent takes proxy_config.fingerprint_headers_any_peer, as
+// UpdateEdgeFeatures stored it: nil when unknown, when the agent is a host agent, or when it does not exist.
+func (r *EBPFRepo) AgentFingerprintHeaders(ctx context.Context, agentID string) (*bool, error) {
+	var takes *bool
+	err := r.pool.QueryRow(ctx,
+		`SELECT fingerprint_headers FROM agents WHERE deleted_at IS NULL AND id = $1`, agentID).Scan(&takes)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = nil
+	}
+	return takes, err
+}
+
+// AgentCrawlerAddresses says whether the agent takes proxy_config.verify_crawler_addresses, as
+// UpdateEdgeFeatures stored it: nil when unknown, when the agent is a host agent, or when it does not exist.
+func (r *EBPFRepo) AgentCrawlerAddresses(ctx context.Context, agentID string) (*bool, error) {
+	var takes *bool
+	err := r.pool.QueryRow(ctx,
+		`SELECT crawler_addresses FROM agents WHERE deleted_at IS NULL AND id = $1`, agentID).Scan(&takes)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = nil
+	}
+	return takes, err
+}
+
+// AgentBotScore says whether the agent gives each request a bot score, as UpdateEdgeFeatures stored it:
+// nil when unknown, when the agent is a host agent, or when it does not exist.
+func (r *EBPFRepo) AgentBotScore(ctx context.Context, agentID string) (*bool, error) {
+	var takes *bool
+	err := r.pool.QueryRow(ctx,
+		`SELECT bot_score FROM agents WHERE deleted_at IS NULL AND id = $1`, agentID).Scan(&takes)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = nil
+	}
+	return takes, err
 }
 
 // AgentMaintenanceMode returns what UpdateAgentFeatures stored for the agent: whether it supports

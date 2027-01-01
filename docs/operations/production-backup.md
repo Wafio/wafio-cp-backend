@@ -4,7 +4,30 @@ This runbook creates a PostgreSQL custom-format dump, packages explicitly select
 
 The tool does not choose a production bucket, schedule, retention policy, RPO or RTO. Before enabling a timer, the operator must approve those values and possess both the recipient private key and working database credentials in separate recovery custody. GnuPG public-key encryption is described in the [GnuPG manual](https://www.gnupg.org/documentation/manuals/gnupg/Operational-GPG-Commands.html). The S3 transport uses the established AWS CLI `s3api` interface, which works with MinIO through an explicit endpoint URL. Its provider-chain and named-profile behavior is described in the [AWS CLI configuration documentation](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-files.html).
 
+## What must be in a backup
+
+| Item | What it is for | Without it |
+|---|---|---|
+| Database | Users, projects, settings, events, uploaded certificates, and the private key of the authority that signs agent certificates | Everything is set up again and every agent gets a new certificate |
+| `/etc/wafio/config.yaml` | Database login, `jwt.secret` (signs logins), `totp.enc_key` (encrypts second factor secrets, the SMTP password, the MalwareBazaar key and the keys of uploaded certificates) | Without `totp.enc_key` those values cannot be read |
+| `/etc/wafio/certs` | Certificate and private key of the agents on this server | Those agents need new certificates |
+
+The database dump and `config.yaml` together open every secret. Store them only encrypted, and keep the key that decrypts the backup away
+from the control plane server. The tool below encrypts them.
+
+Agents on other servers have their own settings file and certificate in `/etc/wafio`. You can issue new ones, see
+[agent certificates](agent-certificates.md). A WAF agent keeps the certificates it obtained for your applications in
+`/var/lib/wafio-waf-agent`.
+
 ## Prepare protected configuration
+
+The tool is `scripts/backup-controlplane.py` in [wafio-cp-backend](https://github.com/Wafio/wafio-cp-backend). The release bundles and
+`install.sh` do not install it: take the file from the tag of your release. It needs Python 3.11.4 or newer, `pg_dump`, `pg_restore` and
+`psql` of the server's PostgreSQL version or newer, `gpg`, and `aws` if you use S3. The systemd service and timer are in `deploy/systemd/`
+of the same repository.
+
+`database_url_file` holds one line such as `postgres://wafio:<password>@127.0.0.1:5432/wafio?sslmode=disable`. The host, port, user,
+password and database name are in the `database` section of `config.yaml`. Percent-encode special characters in the password.
 
 Install `scripts/backup-controlplane.py` as `/usr/local/libexec/wafio/backup-controlplane.py`. Create an existing backup directory owned by root with mode `0700`. Store the source PostgreSQL URL in a root-owned `0600` file such as `/etc/wafio/backup-database-url`; the URL is read into the child process environment and is never placed in a command argument or result manifest. Explicit URL routing clears ambient `PGSERVICE`, `PGSERVICEFILE` and `PGHOSTADDR` values. The accepted URL query parameters are `sslmode`, `sslrootcert`, `sslcert`, `sslkey` and `connect_timeout`; unknown, empty or repeated parameters fail rather than being silently ignored.
 
@@ -77,6 +100,88 @@ sudo /usr/local/libexec/wafio/backup-controlplane.py verify \
 The checked-in service and timer are templates. Copy and inspect them, then edit `OnCalendar` to match the approved RPO. Do not enable the timer until its destination, retention, alerting and recovery-key custody are accepted. Installing the files alone does not activate a schedule.
 
 `retention_count` counts only complete local artifact/manifest pairs whose filename, size and SHA-256 validate. Orphaned or invalid newer files do not consume retention slots and therefore cannot cause an older valid recovery point to be deleted. Pruning occurs only after encryption and all configured uploads plus verification downloads succeed. It does not delete S3 objects or set bucket retention; configure and audit the MinIO lifecycle separately. Omitting it keeps all local generations.
+
+## Verify with the private key kept elsewhere
+
+`verify` decrypts, so the run on the control plane server fails when the private key is not there. Run it on another computer that holds
+the private key. Copy the artifact and its manifest there. The command needs no database and no root.
+
+```sh
+mkdir -m 0700 ~/wafio-verify && cd ~/wafio-verify
+install -m 0600 /dev/null unused-url
+cat > verify.json <<JSON
+{
+  "database_url_file": "$PWD/unused-url",
+  "destination_directory": "$PWD",
+  "gpg_recipient": "FULL_RECIPIENT_FINGERPRINT"
+}
+JSON
+chmod 0600 verify.json
+python3 backup-controlplane.py verify --config verify.json --artifact <file>.tar.gpg --manifest <file>.manifest.json
+```
+
+It exits with code 0 when the backup is whole. On the control plane server, check after each run that the service succeeded.
+
+## Database user for a restore
+
+The restore creates the TimescaleDB extension and puts the database into restore mode. Use a PostgreSQL superuser in the target URL. The
+role `wafio`, which the installer creates, is not one. The role `wafio` must exist on the target server, because it owns the restored
+tables. Make a superuser for the restore and drop it afterwards:
+
+```sql
+CREATE ROLE wafio_restore SUPERUSER LOGIN PASSWORD '<new password>';
+CREATE DATABASE wafio_restored OWNER wafio;
+-- after the restore
+DROP ROLE wafio_restore;
+```
+
+Run these as the PostgreSQL administrator: `sudo -u postgres psql`, or `sudo docker exec -it wafio-db psql -U postgres` for the Docker
+database.
+
+## Restore onto a new server
+
+You need the artifact, its manifest and the private key. The PostgreSQL and TimescaleDB versions should match the source server. Note them
+with each backup: `select version(), extversion from pg_extension where extname = 'timescaledb';`.
+
+1. Install the control plane on the new server with `sudo bash install.sh controlplane` ([install](install.md)). Any first administrator
+   will do: the restored database replaces it. Then stop it: `sudo systemctl stop wafio`.
+2. Create the superuser and the empty database as above.
+3. Put the tool on the server. Import the private key into a GnuPG home with mode `0700`. Make `/root/restore.json` (mode `0600`) with
+   `database_url_file`, `destination_directory`, `gpg_recipient` and `gpg_homedir`, and no `include_paths`. The `database_url_file` here
+   names the source database, `.../wafio`. The restore does not connect to it, and refuses a target with the same name, host and port.
+4. Make a file with mode `0600` that holds the URL of the target, with user `wafio_restore` and database `wafio_restored`. Run `restore` as
+   in "Restore rehearsal" below, with these two files.
+5. The files are now under the restore directory, in `files/etc/wafio/`. Keep a copy of the new `/etc/wafio/config.yaml`. Copy the restored
+   `config.yaml` over it, then put the `database` section of the new server back in and set `name: wafio_restored`.
+
+```sh
+sudo chown root:wafio-cp /etc/wafio/config.yaml && sudo chmod 0640 /etc/wafio/config.yaml
+cd /opt/wafio && sudo -u wafio-cp /usr/local/bin/wafio migrate up --migrations /opt/wafio/migrations
+sudo systemctl start wafio
+```
+
+6. Sign in with an account of the old server.
+   If the old server also ran agents, install them now and give them new certificates ([add an agent](install.md#add-an-agent-on-another-server)).
+7. Point the agents on other servers to the new server: move the DNS name, or change `WAFIO_GRPC_SERVER` in their settings file and restart them. Keep
+   `server.grpc_domain` as the old `config.yaml` has it, because agents check that name. Check that each agent shows as connected.
+8. Drop the role `wafio_restore`. Delete the private key, the URL files and the restore directory from the new server.
+
+## Restore a plain dump
+
+A `pg_dump -Fc` file, such as the one made before an upgrade, is restored with the same superuser and empty database:
+
+```sh
+url='postgres://wafio_restore:<password>@127.0.0.1:5432/wafio_restored'
+psql "$url" -c "CREATE EXTENSION IF NOT EXISTS timescaledb"
+psql "$url" -c "SELECT timescaledb_pre_restore()"
+pg_restore --exit-on-error --dbname "$url" <file>.dump
+psql "$url" -c "SELECT timescaledb_post_restore()"
+```
+
+The user who runs `pg_restore` must be able to read the file. `pg_dump` warns about circular foreign keys in tables of TimescaleDB such as
+`continuous_agg`. The steps above restore such a dump.
+
+The password is visible in the process list while these run. Run them on a server that only administrators use.
 
 ## Restore rehearsal
 

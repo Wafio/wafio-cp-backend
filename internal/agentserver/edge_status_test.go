@@ -23,7 +23,7 @@ const (
 // fakeEdgeStore stands in for the edge repository and records what it was asked.
 type fakeEdgeStore struct {
 	mu        sync.Mutex
-	features  [][6]bool
+	features  [][10]bool
 	reports   []repository.EdgeStatusReport
 	upsertErr error
 	// pending is what PendingCachePurges returns for the project and agent of the test stream.
@@ -34,10 +34,10 @@ type fakeEdgeStore struct {
 
 type finishedPurge struct{ id, state, code string }
 
-func (f *fakeEdgeStore) UpdateEdgeFeatures(_ context.Context, projectID, agentID string, redirects, compression, staticFiles, cache, pathUpstreams, bodySpool bool) error {
+func (f *fakeEdgeStore) UpdateEdgeFeatures(_ context.Context, projectID, agentID string, redirects, compression, staticFiles, cache, pathUpstreams, bodySpool, fingerprintHeaders, crawlerAddresses, botScore, policyChoices bool) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.features = append(f.features, [6]bool{redirects, compression, staticFiles, cache, pathUpstreams, bodySpool})
+	f.features = append(f.features, [10]bool{redirects, compression, staticFiles, cache, pathUpstreams, bodySpool, fingerprintHeaders, crawlerAddresses, botScore, policyChoices})
 	return nil
 }
 
@@ -124,6 +124,7 @@ func TestEdgeStatusStoresWhatTheProtocolAllows(t *testing.T) {
 			{Feature: "static_files", State: "refused", Code: "root_unreadable", Detail: "/home/x\r\n\x00/‮web", RunningPrevious: true},
 			{Feature: "cache", State: "refused", Code: "free text of an agent", Detail: strings.Repeat("é", 200)},
 			{Feature: "bogus", State: "maybe"},
+			{Feature: "app", State: "refused", Code: "invalid", Detail: "proxy_config.read_ms is not a number", RunningPrevious: true},
 			{Feature: "compression", State: "applied"},
 		}
 		es.Cache = &agentv1.EdgeCacheCounters{Requests: 10, HitsMemory: 4, Objects: 1 << 60, DiskBytes: 1 << 53, Corrupt: 1<<53 - 1}
@@ -137,8 +138,8 @@ func TestEdgeStatusStoresWhatTheProtocolAllows(t *testing.T) {
 	if r.ProjectID != e2eProject || r.AgentID != e2eAgentID || r.AppID != edgeTestApp || r.Generation != edgeTestGeneration {
 		t.Fatalf("report: %+v", r)
 	}
-	if len(r.Features) != 4 {
-		t.Fatalf("%d entries kept, want the first 4: %+v", len(r.Features), r.Features)
+	if len(r.Features) != 5 {
+		t.Fatalf("%d entries kept, want the first 5: %+v", len(r.Features), r.Features)
 	}
 	if got := r.Features[0]; got != (repository.EdgeFeatureState{Feature: "redirects", State: "applied"}) {
 		t.Errorf("an applied part keeps no code, detail or running_previous: %+v", got)
@@ -151,6 +152,9 @@ func TestEdgeStatusStoresWhatTheProtocolAllows(t *testing.T) {
 	}
 	if got := r.Features[3]; got.Feature != "unknown" || got.State != "unknown" {
 		t.Errorf("a name outside the lists reads unknown: %+v", got)
+	}
+	if got := r.Features[4]; got != (repository.EdgeFeatureState{Feature: "app", State: "refused", Code: "invalid", Detail: "proxy_config.read_ms is not a number", RunningPrevious: true}) {
+		t.Errorf("the application itself: %+v", got)
 	}
 	var cache, comp map[string]uint64
 	if err := json.Unmarshal(r.Cache, &cache); err != nil {
@@ -283,15 +287,19 @@ func TestStoreEdgeFeatures(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		features []string
-		want     [6]bool
+		want     [10]bool
 	}{
-		{"an agent that sends none", []string{engine.FeatureScriptRules, engine.FeatureTLSCertificates}, [6]bool{}},
-		{"all four", allEdgeFeatures(), [6]bool{true, true, true, true, false, false}},
-		{"the cache alone", []string{engine.FeatureEdgeCache}, [6]bool{false, false, false, true, false, false}},
-		{"paths with their own backend alone", []string{engine.FeaturePathUpstreams}, [6]bool{false, false, false, false, true, false}},
-		{"a current agent", append(allEdgeFeatures(), engine.FeaturePathUpstreams), [6]bool{true, true, true, true, true, false}},
-		{"the body_spool key alone", []string{engine.FeatureBodySpool}, [6]bool{false, false, false, false, false, true}},
-		{"no list at all", nil, [6]bool{}},
+		{"an agent that sends none", []string{engine.FeatureScriptRules, engine.FeatureTLSCertificates}, [10]bool{}},
+		{"all four", allEdgeFeatures(), [10]bool{true, true, true, true, false, false, false, false, false, false}},
+		{"the cache alone", []string{engine.FeatureEdgeCache}, [10]bool{false, false, false, true, false, false, false, false, false, false}},
+		{"paths with their own backend alone", []string{engine.FeaturePathUpstreams}, [10]bool{false, false, false, false, true, false, false, false, false, false}},
+		{"a current agent", append(allEdgeFeatures(), engine.FeaturePathUpstreams), [10]bool{true, true, true, true, true, false, false, false, false, false}},
+		{"the body_spool key alone", []string{engine.FeatureBodySpool}, [10]bool{false, false, false, false, false, true, false, false, false, false}},
+		{"the fingerprint headers key alone", []string{engine.FeatureFingerprintHeaders}, [10]bool{false, false, false, false, false, false, true, false, false, false}},
+		{"the crawler addresses key alone", []string{engine.FeatureCrawlerAddresses}, [10]bool{false, false, false, false, false, false, false, true, false, false}},
+		{"the bot score alone", []string{engine.FeatureBotScore}, [10]bool{false, false, false, false, false, false, false, false, true, false}},
+		{"the policy choices alone", []string{engine.FeaturePolicyChoices}, [10]bool{false, false, false, false, false, false, false, false, false, true}},
+		{"no list at all", nil, [10]bool{}},
 	} {
 		s, store, _ := edgeServer()
 		s.storeEdgeFeatures(e2eProject, e2eAgentID, tc.features)

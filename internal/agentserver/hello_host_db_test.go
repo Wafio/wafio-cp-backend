@@ -59,23 +59,26 @@ func TestDBHelloRefusesAgentsOfRevokedHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, h := range map[string]*agentv1.Hello{
-		"known host agent, revoked key":   helloMsg("edge-1@ebpf", "host", key, "edge-1"),
-		"known host agent, no key":        helloMsg("edge-1@ebpf", "host", "", "edge-1"),
-		"known WAF agent, no key":         helloMsg("edge-1-waf", "waf", "", "edge-1"),
-		"new agent, revoked key":          helloMsg("edge-1-new", "waf", key, "edge-1"),
-		"new agent, hostname of the host": helloMsg("edge-1-other", "host", "", "edge-1"),
+		"known host agent, revoked key": helloMsg("edge-1@ebpf", "host", key, "edge-1"),
+		"known host agent, no key":      helloMsg("edge-1@ebpf", "host", "", "edge-1"),
+		"known WAF agent, no key":       helloMsg("edge-1-waf", "waf", "", "edge-1"),
+		"known WAF agent, new hostname": helloMsg("edge-1-waf", "waf", "", "edge-9"),
+		"new agent, revoked key":        helloMsg("edge-1-new", "waf", key, "edge-1"),
 	} {
 		if _, _, _, err := s.validateHello(ctx, project, h); status.Code(err) != codes.PermissionDenied {
 			t.Fatalf("%s: %v, want PermissionDenied", name, err)
 		}
 	}
-	// An agent on another machine is unaffected.
+	// An agent on another machine is unaffected, one with the same hostname too.
+	if _, _, _, err := s.validateHello(ctx, project, helloMsg("edge-1-other", "host", "", "edge-1")); err != nil {
+		t.Fatalf("agent with the hostname of a revoked host: %v", err)
+	}
 	if _, _, _, err := s.validateHello(ctx, project, helloMsg("edge-2-waf", "waf", "", "edge-2")); err != nil {
 		t.Fatalf("unrelated agent refused: %v", err)
 	}
 	// The machine rebuilt under the same OS hostname and registered as a
-	// new host: a live host claiming the hostname wins over the revoked
-	// row kept for audit.
+	// new host: its agents are grouped with it, not with the revoked row kept
+	// for audit.
 	rebuilt, _, err := repo.Host.Create(ctx, user, project, "edge-1-rebuilt", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -83,8 +86,11 @@ func TestDBHelloRefusesAgentsOfRevokedHost(t *testing.T) {
 	if _, err := repo.DB.Exec(ctx, `UPDATE hosts SET host_info = '{"hostname":"edge-1"}' WHERE id = $1`, rebuilt.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, hid, err := s.validateHello(ctx, project, helloMsg("edge-1-fresh", "waf", "", "edge-1")); err != nil || hid != rebuilt.ID {
-		t.Fatalf("agent of the rebuilt host: host %q err %v, want admitted and linked to %s", hid, err, rebuilt.ID)
+	if _, _, hid, err := s.validateHello(ctx, project, helloMsg("edge-1-fresh", "waf", "", "edge-1")); err != nil || hid != "" {
+		t.Fatalf("agent of the rebuilt host: bound to %q, err %v; want admitted and not bound", hid, err)
+	}
+	if linked, bound, err := repo.EBPF.AgentHost(ctx, s.resolveAgentID(project, "edge-1-fresh")); err != nil || linked != rebuilt.ID || bound == nil || *bound {
+		t.Fatalf("agent of the rebuilt host: linked to %q (bound %v), %v; want %s", linked, bound, err, rebuilt.ID)
 	}
 }
 

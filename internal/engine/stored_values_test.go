@@ -3,6 +3,7 @@ package engine
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -242,5 +243,79 @@ func TestStoredContainsValueIsNotAStoredRegex(t *testing.T) {
 	err := ValidateGUIConditionsReplacing([]RuleCondition{{Field: "path", Operator: "matches", Value: heavy}}, "and", stored)
 	if err == nil || !strings.HasPrefix(err.Error(), "condition 1: ") {
 		t.Errorf("got %v", err)
+	}
+}
+
+// A rule spells operator and transform names exactly. A save corrects what the stored rule spells otherwise,
+// and nothing else.
+func TestOperatorAndTransformNamesAreExact(t *testing.T) {
+	for _, c := range []RuleCondition{
+		{Field: "path", Operator: "CONTAINS", Value: "a"},
+		{Field: "path", Operator: "contains ", Value: "a"},
+		{Field: "path", Operator: "contains", Value: "a", Transforms: []string{" URL_decode"}},
+	} {
+		if err := ValidateCondition(c); err == nil {
+			t.Errorf("new %q %q accepted", c.Operator, c.Transforms)
+		}
+		if len(SpellingProblems([]RuleCondition{c})) != 1 {
+			t.Errorf("%q %q: problems %q", c.Operator, c.Transforms, SpellingProblems([]RuleCondition{c}))
+		}
+		var nothing *StoredValues
+		if nothing.Operator(c.Operator) != c.Operator {
+			t.Errorf("a new %q is corrected", c.Operator)
+		}
+		stored := NewStoredRule([]RuleCondition{c}, TuningTarget{})
+		saved := c
+		saved.Operator = stored.Operator(c.Operator)
+		saved.Transforms = slices.Clone(c.Transforms)
+		for i, name := range saved.Transforms {
+			saved.Transforms[i] = stored.Transform(name)
+		}
+		if err := ValidateGUIConditionsReplacing([]RuleCondition{saved}, "and", stored); err != nil {
+			t.Errorf("stored %q %q: %v", c.Operator, c.Transforms, err)
+		}
+		if problems := SpellingProblems([]RuleCondition{saved}); problems != nil {
+			t.Errorf("after the save: %q", problems)
+		}
+	}
+	negated := RuleCondition{Field: "path", Operator: "Contains", Value: "a", Negate: true}
+	want := `condition 1 is negated and always holds: operator spelled "Contains", write "contains"`
+	if got := SpellingProblems([]RuleCondition{negated}); len(got) != 1 || got[0] != want {
+		t.Errorf("negated: %q", got)
+	}
+}
+
+// A name that no other case or spacing makes a known one is reported too, and the text does not offer a correction.
+func TestUnknownNamesAreReported(t *testing.T) {
+	conds := []RuleCondition{
+		{Field: "path", Operator: "startswith", Value: "a"},
+		{Field: "url", Operator: "contains", Value: "a", Transforms: []string{"urldecode"}},
+		{Field: "path", Operator: "startswith", Value: "a", Negate: true},
+		{Field: "header", Operator: "exists"},
+		{Field: "json:user", Operator: "exists"},
+		{Field: "query:", Operator: "exists"},
+	}
+	want := []string{
+		`condition 1 has no effect: operator "startswith" is unknown and saving does not correct it`,
+		`condition 2 does not depend on the request: field "url" is unknown and saving does not correct it`,
+		`condition 2: a transform has no effect: "urldecode" is unknown and saving does not correct it`,
+		`condition 3 is negated and always holds: operator "startswith" is unknown and saving does not correct it`,
+		`condition 4 does not depend on the request: field "header" is unknown and saving does not correct it`,
+		`condition 5 does not depend on the request: field "json:user" reads as empty, a JSON pointer starts with "/"`,
+		`condition 6 does not depend on the request: field "query:" is unknown and saving does not correct it`,
+	}
+	if got := SpellingProblems(conds); !slices.Equal(got, want) {
+		t.Errorf("problems %q", got)
+	}
+	// What the agent reads is not reported, though a new rule may not use every such name.
+	for _, field := range []string{"Path", "query", "header:x", "path:x", "json", "json:/a"} {
+		if got := SpellingProblems([]RuleCondition{{Field: field, Operator: "equals"}}); got != nil {
+			t.Errorf("%q: %q", field, got)
+		}
+	}
+	for _, field := range []string{" path", "path ", " header:x"} {
+		if err := ValidateCondition(RuleCondition{Field: field, Operator: "equals", Value: "a"}); err == nil {
+			t.Errorf("new %q accepted", field)
+		}
 	}
 }

@@ -25,7 +25,7 @@ func (fixedFirewallGeo) Enrich(ip string) (string, string, float64, float64, str
 	return "Other City", "GB", 3, 4, "Other ISP"
 }
 
-func TestFirewallCacheWarmerReadsTopIPsOncePerRange(t *testing.T) {
+func TestDBFirewallCacheWarmerReadsTopIPsOncePerRange(t *testing.T) {
 	dsn := os.Getenv("TEST_DB_URL")
 	if dsn == "" {
 		t.Skip("TEST_DB_URL not set")

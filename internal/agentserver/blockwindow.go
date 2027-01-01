@@ -43,6 +43,7 @@ type BlockEntry struct {
 	UnblockType  string `json:"-"` // "ratelimit" | "blockpolicy"
 	UnblockScope string `json:"-"` // scope string for rate-limit unblock
 	UnblockKey   string `json:"-"` // key value for unblock
+	InKernel     bool   `json:"-"` // the host firewall may drop the client too
 }
 
 // BlockWindowStore tracks active block entries per (projectID, agentID).
@@ -70,6 +71,7 @@ func NewBlockWindowStore() *BlockWindowStore {
 // Record adds a new block entry. Duplicate keys from the same agent/path/reason
 // within the same expiry window are deduplicated: an existing unexpired entry
 // for the same (agentID, key, reason, path) is refreshed rather than added again.
+// A client of the block policy has one entry, whatever the path.
 func (s *BlockWindowStore) Record(entry BlockEntry) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -100,7 +102,7 @@ func (s *BlockWindowStore) Record(entry BlockEntry) {
 			continue
 		}
 		fresh = append(fresh, id)
-		if dup == nil && existing.Key == entry.Key && existing.Reason == entry.Reason && existing.Path == entry.Path {
+		if dup == nil && existing.Key == entry.Key && existing.Reason == entry.Reason && (existing.Path == entry.Path || entry.Reason == "BlockPolicy") {
 			dup = existing
 		}
 	}
@@ -108,8 +110,13 @@ func (s *BlockWindowStore) Record(entry BlockEntry) {
 		s.byAgent[agentKey] = fresh
 	}
 	if dup != nil {
-		dup.ExpiresAt = entry.ExpiresAt
-		dup.BlockedAt = entry.BlockedAt
+		// The block policy refuses the client on every path and a further request does not make the block longer.
+		// A lockout can start anew.
+		if entry.Reason != "BlockPolicy" {
+			dup.ExpiresAt = entry.ExpiresAt
+			dup.BlockedAt = entry.BlockedAt
+		}
+		dup.InKernel = dup.InKernel || entry.InKernel
 		return
 	}
 

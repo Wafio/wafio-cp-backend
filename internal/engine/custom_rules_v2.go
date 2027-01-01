@@ -86,7 +86,10 @@ type TuningTarget struct {
 
 type TuningEffect struct {
 	SkipSemantic []string `json:"skip_semantic,omitempty"`
-	ScanMode     string   `json:"scan_mode,omitempty"`
+	// SkipSemanticInTarget lists the engines that read the fields named by the target as empty. They
+	// read everything else, and the other engines read the whole request.
+	SkipSemanticInTarget []string `json:"skip_semantic_in_target,omitempty"`
+	ScanMode             string   `json:"scan_mode,omitempty"`
 	// Action "log" records a blocking detection of a matched request as LOG and lets the request through.
 	// It is the only value a save accepts.
 	Action string `json:"action,omitempty"`

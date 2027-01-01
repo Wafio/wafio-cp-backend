@@ -58,3 +58,14 @@ func TestRedactWAFConfigSecrets(t *testing.T) {
 		t.Fatalf("invalid JSON returned %s, want {}", out)
 	}
 }
+
+// The hash of a good bot's secret header is blanked like a key and raises none of the flags.
+func TestRedactGoodBotHeaderHash(t *testing.T) {
+	out, found := RedactWAFConfigSecrets([]byte(`{"bot_protection":{"good_bots":[{"id":"m","header":{"name":"X-Bot-Token","sha256":"abc123"}}]}}`))
+	if strings.Contains(string(out), "abc123") || !strings.Contains(string(out), "X-Bot-Token") {
+		t.Fatalf("redacted form: %s", out)
+	}
+	if found != (WAFConfigSecrets{}) {
+		t.Fatalf("flags = %+v, want none", found)
+	}
+}

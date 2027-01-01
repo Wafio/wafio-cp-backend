@@ -101,6 +101,7 @@ database_integration() {
   go test -count=1 -race -p 1 -timeout 30m ./internal/adapter/... ./internal/domain/... || rc=1
   go test -count=1 -race -p 1 -run '^TestDB' ./internal/agentserver/... || rc=1
   go test -count=1 -race -p 1 -run '^TestDB' ./internal/application/... || rc=1
+  go test -count=1 -race -run '^TestAPITimestampsAreUTC$' ./cmd/wafio/ || rc=1
   return $rc
 }
 

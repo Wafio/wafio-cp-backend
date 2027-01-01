@@ -1,6 +1,8 @@
 package engine_test
 
 import (
+	"encoding/json"
+	"os"
 	"testing"
 
 	"github.com/wafio/wafio-cp-backend/internal/engine"
@@ -124,5 +126,28 @@ func TestTransforms_InvalidInputPassthrough(t *testing.T) {
 				t.Errorf("%s(%q) = %q, want passthrough %q", tt.name, tt.input, got, tt.input)
 			}
 		})
+	}
+}
+
+// TestTransforms_SharedCases runs testdata/transform_cases.json. The agent keeps the same file, so
+// that the dry run of a rule and the agent give the same output.
+func TestTransforms_SharedCases(t *testing.T) {
+	data, err := os.ReadFile("testdata/transform_cases.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases [][3]string
+	if err := json.Unmarshal(data, &cases); err != nil || len(cases) == 0 {
+		t.Fatalf("%d cases, %v", len(cases), err)
+	}
+	for _, c := range cases {
+		name, input, want := c[0], c[1], c[2]
+		fn, ok := engine.ValidTransforms[name]
+		if !ok {
+			t.Fatalf("transform %q not registered", name)
+		}
+		if got := fn(input); got != want {
+			t.Errorf("%s(%q) = %q, want %q", name, input, got, want)
+		}
 	}
 }

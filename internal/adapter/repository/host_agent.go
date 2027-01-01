@@ -87,17 +87,61 @@ func (r *EBPFRepo) RegisterAgentKind(ctx context.Context, userID, projectID, nam
 	}
 	kind = normalized
 	agent := &EBPFAgent{Kind: kind}
-	err := r.pool.QueryRow(ctx,
-		`INSERT INTO agents (user_id, project_id, name, kind)
-		 SELECT $1, $2, $3, $4
-		  WHERE (SELECT count(*) FROM agents WHERE project_id = $2 AND deleted_at IS NULL) < $5
-		 RETURNING id, user_id, project_id, name, created_at`,
-		userID, projectID, name, kind, agentsPerProjectLimit,
-	).Scan(&agent.ID, &agent.UserID, &agent.ProjectID, &agent.Name, &agent.CreatedAt)
+	err := inTx(ctx, r.pool, func(tx pgx.Tx) error {
+		if err := claimAgentName(ctx, tx, projectID, "", kind, name); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx,
+			`INSERT INTO agents (user_id, project_id, name, kind)
+			 SELECT $1, $2, $3, $4
+			  WHERE (SELECT count(*) FROM agents WHERE project_id = $2 AND deleted_at IS NULL) < $5
+			 RETURNING id, user_id, project_id, name, created_at`,
+			userID, projectID, name, kind, agentsPerProjectLimit,
+		).Scan(&agent.ID, &agent.UserID, &agent.ProjectID, &agent.Name, &agent.CreatedAt)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrAgentLimit
 	}
 	return agent, err
+}
+
+// hostRevokedSQL says whether a row of agents went with its revoked host. An
+// agent that only its hostname links to the host did not.
+const hostRevokedSQL = `(agents.host_bound IS NOT FALSE AND EXISTS (SELECT 1 FROM hosts h WHERE h.id = agents.host_id AND h.revoked_at IS NOT NULL))`
+
+// claimAgentName holds the name in the project until tx ends. It returns
+// domain.ErrEnrollAgentNameTaken when a live agent row or an enrolled credential
+// has the name, other than those of the agent of that kind on hostID ("": an
+// agent without a host). An agent that only its hostname links to the host is
+// not the host's. The agents of a revoked host hold no name: they cannot
+// connect, and a server that replaces another one takes over its name.
+// A transaction that locks a host row does so before it calls this.
+func claimAgentName(ctx context.Context, tx pgx.Tx, projectID, hostID, kind, name string) error {
+	if err := lockAgentName(ctx, tx, projectID, name); err != nil {
+		return err
+	}
+	var taken bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM agents
+		                WHERE project_id = $1 AND deleted_at IS NULL AND name = $2
+		                  AND NOT `+hostRevokedSQL+`
+		                  AND (host_id = NULLIF($3, '')::uuid AND host_bound IS NOT FALSE AND `+enrollAgentKindSQL+` = $4) IS NOT TRUE)
+		    OR EXISTS (SELECT 1 FROM mtls_credentials
+		                WHERE project_id = $1 AND agent_name = $2 AND host_id IS NOT NULL
+		                  AND (host_id = NULLIF($3, '')::uuid AND agent_kind = $4) IS NOT TRUE)`,
+		projectID, name, hostID, kind).Scan(&taken); err != nil {
+		return err
+	}
+	if taken {
+		return domain.ErrEnrollAgentNameTaken
+	}
+	return nil
+}
+
+// lockAgentName makes other transactions on that agent name wait until tx ends.
+func lockAgentName(ctx context.Context, tx pgx.Tx, projectID, name string) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "agent-name:"+projectID+":"+name)
+	return err
 }
 
 // MaxAgentsPerProject bounds the live agent rows of one project:
@@ -116,6 +160,9 @@ var agentsPerProjectLimit = MaxAgentsPerProject
 // concurrency.
 var ErrAgentLimit = errors.New("agent limit reached for the project")
 
+// ErrHostAgentLimit is the ErrAgentLimit of one host (HostAgentForHostKey).
+var ErrHostAgentLimit = fmt.Errorf("%w: a host key registers at most %d host agents", ErrAgentLimit, domain.MaxEnrolledCredentialsPerHost)
+
 // TouchAgentLastSeen updates the last_seen timestamp for an agent.
 // Scoped by project_id as the mandatory second isolation layer.
 func (r *EBPFRepo) TouchAgentLastSeen(ctx context.Context, projectID, agentID string) error {
@@ -125,64 +172,66 @@ func (r *EBPFRepo) TouchAgentLastSeen(ctx context.Context, projectID, agentID st
 	return err
 }
 
-// TouchAgentLastSeenByName updates last_seen for the agent row matching
-// (project_id, name). Used by the gRPC stream where the agent identity is
-// resolved via mTLS credential rather than host-key, so we don't have an
-// agent_id directly. Returns nil if no row matched.
+// TouchAgentLastSeenByName updates last_seen of the WAF agent of that name:
+// the stream of a WAF agent has no agent_id at hand. Returns nil if no row
+// matched.
 func (r *EBPFRepo) TouchAgentLastSeenByName(ctx context.Context, projectID, name string) error {
 	if projectID == "" || name == "" {
 		return nil
 	}
 	_, err := r.pool.Exec(ctx,
-		`UPDATE agents SET last_seen = NOW() WHERE deleted_at IS NULL AND project_id = $1 AND name = $2`,
+		`UPDATE agents SET last_seen = NOW()
+		  WHERE deleted_at IS NULL AND project_id = $1 AND name = $2 AND COALESCE(kind, 'waf') = 'waf'`,
 		projectID, name)
 	return err
 }
 
-// LookupAgentIDByName returns the agent_id for a (project_id, name) pair.
-// Used by the gRPC stream to attribute live WAF decisions to a row in
-// agents, needed for the waf_decisions.agent_id foreign key.
+// LookupAgentIDByName returns the id of the WAF agent of that name. The gRPC
+// stream loads its bundle and stores its decisions and health with it, so a
+// host agent of the same name is never returned.
 func (r *EBPFRepo) LookupAgentIDByName(ctx context.Context, projectID, name string) (string, error) {
 	if projectID == "" || name == "" {
 		return "", nil
 	}
 	var id string
 	err := r.pool.QueryRow(ctx,
-		`SELECT id FROM agents WHERE deleted_at IS NULL AND project_id = $1 AND name = $2 ORDER BY last_seen DESC NULLS LAST LIMIT 1`,
+		`SELECT id FROM agents
+		  WHERE deleted_at IS NULL AND project_id = $1 AND name = $2 AND COALESCE(kind, 'waf') = 'waf'
+		  ORDER BY `+hostRevokedSQL+`, last_seen DESC NULLS LAST, created_at LIMIT 1`,
 		projectID, name,
 	).Scan(&id)
 	return id, err
 }
 
 // LookupAgentByName returns the agent_id and kind for a (project_id, name)
-// pair. Returns ("", "", nil) when no row is found (pgx returns pgx.ErrNoRows
-// which is mapped to empty strings here for convenience).
+// pair, or ("", "", nil) when the project has no such agent.
 // WAF-kind rows are preferred over eBPF rows when duplicates exist (e.g. after
-// a botched migration created both).
-func (r *EBPFRepo) LookupAgentByName(ctx context.Context, projectID, name string) (id, kind string, err error) {
+// a botched migration created both), then the row on hostID ("": none known).
+func (r *EBPFRepo) LookupAgentByName(ctx context.Context, projectID, name, hostID string) (id, kind string, err error) {
 	if projectID == "" || name == "" {
 		return "", "", nil
 	}
-	e := r.pool.QueryRow(ctx,
+	err = r.pool.QueryRow(ctx,
 		`SELECT id, COALESCE(kind, 'waf') FROM agents
 		 WHERE deleted_at IS NULL AND project_id = $1 AND name = $2
 		 ORDER BY CASE WHEN COALESCE(kind,'waf') = 'waf' THEN 0 ELSE 1 END,
-		          last_seen DESC NULLS LAST
+		          COALESCE(host_id = NULLIF($3, '')::uuid, false) DESC,
+		          `+hostRevokedSQL+`,
+		          last_seen DESC NULLS LAST, created_at
 		 LIMIT 1`,
-		projectID, name,
+		projectID, name, hostID,
 	).Scan(&id, &kind)
-	if e != nil {
-		// pgx.ErrNoRows or other error: return empty, not an error
+	if errors.Is(err, pgx.ErrNoRows) {
 		return "", "", nil
 	}
-	return id, kind, nil
+	return id, kind, err
 }
 
 // UpsertUnattachedAgent returns the id of an existing unattached agent row
 // for (project_id, name, kind), or creates one. Used when an eBPF agent
 // connects via mTLS without a host_key; the host_id column stays NULL and
 // the mTLS cert already proves project membership, so no second credential
-// is required.
+// is required. The name of another agent is domain.ErrEnrollAgentNameTaken.
 func (r *EBPFRepo) UpsertUnattachedAgent(ctx context.Context, projectID, name, kind string) (string, error) {
 	if name == "" {
 		name = kind
@@ -205,32 +254,62 @@ func (r *EBPFRepo) UpsertUnattachedAgent(ctx context.Context, projectID, name, k
 	).Scan(&userID); e != nil {
 		return "", fmt.Errorf("resolve project user: %w", e)
 	}
-	// Insert (capped per project); tolerate a race by re-reading on
-	// any error.
-	e := r.pool.QueryRow(ctx,
-		`INSERT INTO agents (user_id, project_id, name, kind)
-		 SELECT $1, $2, $3, $4
-		  WHERE (SELECT count(*) FROM agents WHERE project_id = $2 AND deleted_at IS NULL) < $5
-		 RETURNING id`,
-		userID, projectID, name, kind, agentsPerProjectLimit,
+	return r.addAgent(ctx, "", userID, projectID, kind, name, 0)
+}
+
+// addAgent returns the id of the agent of that kind and name on hostID ("": no
+// host), creating the row when the name is free (claimAgentName). hostLimit,
+// when not 0, bounds the live agents of the kind on the host.
+func (r *EBPFRepo) addAgent(ctx context.Context, hostID, userID, projectID, kind, name string, hostLimit int) (id string, err error) {
+	err = inTx(ctx, r.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM hosts WHERE id = NULLIF($1, '')::uuid FOR NO KEY UPDATE`, hostID); err != nil {
+			return err
+		}
+		nameErr := claimAgentName(ctx, tx, projectID, hostID, kind, name)
+		if nameErr != nil && !errors.Is(nameErr, domain.ErrEnrollAgentNameTaken) {
+			return nameErr
+		}
+		// A request that waited for the name finds the row the other one made.
+		var onHost int
+		if err := tx.QueryRow(ctx, `
+			SELECT COALESCE((SELECT id::text FROM agents
+			                  WHERE deleted_at IS NULL AND project_id = $1 AND kind = $2 AND name = $3
+			                    AND host_id IS NOT DISTINCT FROM NULLIF($4, '')::uuid
+			                    AND (host_id IS NULL OR host_bound IS NOT FALSE) LIMIT 1), ''),
+			       (SELECT count(*) FROM agents
+			         WHERE deleted_at IS NULL AND host_id = NULLIF($4, '')::uuid AND kind = $2)`,
+			projectID, kind, name, hostID).Scan(&id, &onHost); err != nil || id != "" {
+			return err
+		}
+		if nameErr != nil {
+			return nameErr
+		}
+		if hostLimit > 0 && onHost >= hostLimit {
+			return ErrHostAgentLimit
+		}
+		var err error
+		id, err = insertAgent(ctx, tx, hostID, userID, projectID, kind, name)
+		return err
+	})
+	return id, err
+}
+
+// insertAgent inserts an agent row on hostID ("": no host), capped per project.
+// The conflict target is uq_agents_host_kind_name.
+func insertAgent(ctx context.Context, db dbtx, hostID, userID, projectID, kind, name string) (id string, err error) {
+	err = db.QueryRow(ctx, `
+		INSERT INTO agents (user_id, project_id, host_id, host_bound, name, kind)
+		SELECT $1, $2, NULLIF($3, '')::uuid, $3 <> '', $4, $5
+		 WHERE (SELECT count(*) FROM agents WHERE project_id = $2 AND deleted_at IS NULL) < $6
+		ON CONFLICT (host_id, kind, name) WHERE host_id IS NOT NULL AND deleted_at IS NULL
+		    DO UPDATE SET host_bound = true
+		RETURNING id`,
+		userID, projectID, hostID, name, kind, agentsPerProjectLimit,
 	).Scan(&id)
-	if e == nil {
-		return id, nil
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrAgentLimit
 	}
-	err = e
-	if errors.Is(e, pgx.ErrNoRows) {
-		err = ErrAgentLimit
-	}
-	// Race: another goroutine inserted it first; re-read.
-	if e := r.pool.QueryRow(ctx,
-		`SELECT id FROM agents
-		  WHERE deleted_at IS NULL AND project_id = $1 AND name = $2 AND kind = $3 AND host_id IS NULL
-		  ORDER BY last_seen DESC NULLS LAST LIMIT 1`,
-		projectID, name, kind,
-	).Scan(&id); e == nil {
-		return id, nil
-	}
-	return "", err
+	return id, err
 }
 
 // GetAgentByID returns a single agent by id including its last_seen timestamp.
@@ -250,25 +329,10 @@ func (r *EBPFRepo) GetAgentByID(ctx context.Context, agentID string) (*EBPFAgent
 	return agent, nil
 }
 
-// GetHostIDByHostname returns the host_id of any existing agent in the same project
-// with the matching hostname that has an attached host_id.
-func (r *EBPFRepo) GetHostIDByHostname(ctx context.Context, projectID, hostname string) string {
-	if projectID == "" || hostname == "" {
-		return ""
-	}
-	var hostID string
-	_ = r.pool.QueryRow(ctx, `
-		SELECT host_id::text
-		  FROM agents
-		 WHERE deleted_at IS NULL AND project_id = $1 AND hostname = $2 AND host_id IS NOT NULL
-		 LIMIT 1`, projectID, hostname).Scan(&hostID)
-	return hostID
-}
-
 // UpsertAgentForHost returns the (id) of the agent row matching
-// (host_id, kind, name); creates one on first sight. This is the hook the
-// agent-auth middleware calls after validating a Host Key so the rest of
-// the pipeline can keep working with a stable agent_id.
+// (host_id, kind, name); creates one on first sight. An agent name belongs to
+// one host of a project: the name of any other agent is
+// domain.ErrEnrollAgentNameTaken.
 //
 // Notes:
 //   - `name` distinguishes multiple WAF agent processes on the same host;
@@ -276,84 +340,82 @@ func (r *EBPFRepo) GetHostIDByHostname(ctx context.Context, projectID, hostname 
 //   - The row carries project_id + user_id denormalised from the owning
 //     host so project-scoping queries stay cheap.
 func (r *EBPFRepo) UpsertAgentForHost(ctx context.Context, hostID, userID, projectID, kind, name string) (string, error) {
+	return r.upsertAgentForHost(ctx, hostID, userID, projectID, kind, name, 0)
+}
+
+// HostAgentForHostKey is UpsertAgentForHost for the host agent of a request
+// that carries a host key and no certificate. A host gets as many host agents
+// this way as it may enroll, then ErrHostAgentLimit.
+func (r *EBPFRepo) HostAgentForHostKey(ctx context.Context, hostID, userID, projectID, name string) (string, error) {
+	return r.upsertAgentForHost(ctx, hostID, userID, projectID, domain.AgentKindHost, name, domain.MaxEnrolledCredentialsPerHost)
+}
+
+func (r *EBPFRepo) upsertAgentForHost(ctx context.Context, hostID, userID, projectID, kind, name string, hostLimit int) (string, error) {
 	if name == "" {
 		name = kind
 	}
 	// Fast path: fetch existing.
 	var id string
+	var bound bool
 	err := r.pool.QueryRow(ctx, `
-		SELECT id FROM agents
-		 WHERE deleted_at IS NULL AND host_id = $1 AND kind = $2 AND name = $3`,
+		SELECT id, host_bound IS TRUE FROM agents
+		 WHERE deleted_at IS NULL AND host_id = $1 AND kind = $2 AND name = $3 AND host_bound IS NOT FALSE`,
 		hostID, kind, name,
-	).Scan(&id)
+	).Scan(&id, &bound)
+	if err == nil && !bound {
+		_, err = r.pool.Exec(ctx, `UPDATE agents SET host_bound = true WHERE deleted_at IS NULL AND id = $1 AND project_id = $2`, id, projectID)
+		return id, err
+	}
 	if err == nil {
 		return id, nil
 	}
-
-	// Insert (capped per project). The (host_id, kind, name) partial
-	// unique index `uq_agents_host_kind_name` from migration 000014 is the
-	// conflict target.
-	err = r.pool.QueryRow(ctx, `
-		INSERT INTO agents (user_id, project_id, host_id, name, kind)
-		SELECT $1, $2, $3, $4, $5
-		 WHERE (SELECT count(*) FROM agents WHERE project_id = $2 AND deleted_at IS NULL) < $6
-		ON CONFLICT (host_id, kind, name) WHERE host_id IS NOT NULL AND deleted_at IS NULL
-		    DO UPDATE SET name = EXCLUDED.name
-		RETURNING id`,
-		userID, projectID, hostID, name, kind, agentsPerProjectLimit,
-	).Scan(&id)
-	if err == nil {
-		return id, nil
-	}
-	if errors.Is(err, pgx.ErrNoRows) {
-		err = ErrAgentLimit
-	}
-	// Last-resort re-read in case the conflict target index isn't yet
-	// present (first run before migration 000014 applied).
-	reErr := r.pool.QueryRow(ctx, `
-		SELECT id FROM agents
-		 WHERE deleted_at IS NULL AND host_id = $1 AND kind = $2 AND name = $3`,
-		hostID, kind, name,
-	).Scan(&id)
-	if reErr == nil {
-		return id, nil
-	}
-	return "", err
+	return r.addAgent(ctx, hostID, userID, projectID, kind, name, hostLimit)
 }
 
-// LinkAgentToHost sets host_id on an unattached agent so that ON DELETE
-// CASCADE removes it when the host row is deleted.
+// LinkAgentToHost groups an unattached agent with the host its hostname names.
+// That proves nothing, so it does not bind the agent to the host.
 // Scoped by project_id as the mandatory second isolation layer.
 func (r *EBPFRepo) LinkAgentToHost(ctx context.Context, projectID, agentID, hostID string) error {
 	_, err := r.pool.Exec(ctx,
-		`UPDATE agents SET host_id = $1 WHERE deleted_at IS NULL AND id = $2 AND host_id IS NULL AND project_id = $3`,
+		`UPDATE agents SET host_id = $1, host_bound = false WHERE deleted_at IS NULL AND id = $2 AND host_id IS NULL AND project_id = $3`,
 		hostID, agentID, projectID)
 	return err
 }
 
-// SetAgentHostID unconditionally sets host_id on an agent row. Used when an
-// agent (any kind) presents a host_key on connect, ensures ON DELETE CASCADE
-// cleans up the agent if the host is later deleted.
+// SetAgentHostID binds an agent to the host whose key it presented on connect:
+// it goes with the host when that is revoked or deleted. An agent enrolled on
+// another host stays there.
 // Scoped by project_id as the mandatory second isolation layer.
 func (r *EBPFRepo) SetAgentHostID(ctx context.Context, projectID, agentID, hostID string) error {
 	_, err := r.pool.Exec(ctx,
-		`UPDATE agents SET host_id = $1 WHERE deleted_at IS NULL AND id = $2 AND project_id = $3`,
+		`UPDATE agents SET host_id = $1, host_bound = true WHERE deleted_at IS NULL AND id = $2 AND project_id = $3
+		    AND (host_id IS DISTINCT FROM $1::uuid OR host_bound IS NOT TRUE)
+		    AND NOT EXISTS (SELECT 1 FROM mtls_credentials c
+		                     WHERE c.project_id = $3 AND c.agent_name = agents.name AND c.host_id <> $1)`,
 		hostID, agentID, projectID)
 	return err
 }
 
-// DeleteUnattachedAgentsByHostname removes any agent rows in the project that
-// still have host_id IS NULL but whose hostname column matches the supplied
-// name. Called when a host is deleted to clean up agents that registered via
-// gRPC mTLS before being linked (or when linking was never done).
-func (r *EBPFRepo) DeleteUnattachedAgentsByHostname(ctx context.Context, projectID, hostname string) error {
-	if projectID == "" || hostname == "" {
-		return nil
-	}
-	_, err := r.pool.Exec(ctx,
-		`DELETE FROM agents WHERE deleted_at IS NULL AND project_id = $1 AND hostname = $2 AND host_id IS NULL`,
-		projectID, hostname)
-	return err
+// MarkAgentLinked records that an agent whose way to its host is not known
+// (host_bound NULL) is only linked to it: it connected without a host key. The
+// row stays as it is when the agent is enrolled on that host and the connection
+// is one of its old process, and when the host is revoked.
+func (r *EBPFRepo) MarkAgentLinked(ctx context.Context, projectID, agentID, name string) error {
+	return inTx(ctx, r.pool, func(tx pgx.Tx) error {
+		// An enrollment in progress has checked the row under this lock.
+		if err := lockAgentName(ctx, tx, projectID, name); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			UPDATE agents SET host_bound = false
+			 WHERE deleted_at IS NULL AND id = $1 AND project_id = $2 AND host_id IS NOT NULL AND host_bound IS NULL
+			   AND NOT `+hostRevokedSQL+`
+			   AND NOT EXISTS (SELECT 1 FROM mtls_credentials c
+			                    WHERE c.project_id = $2 AND c.host_id = agents.host_id AND c.agent_name = agents.name
+			                      AND c.agent_kind = `+enrollAgentKindSQL+`)`,
+			agentID, projectID)
+		return err
+	})
 }
 
 // DeleteAgent soft-deletes an agent: it sets agents.deleted_at and
@@ -398,6 +460,25 @@ func (r *EBPFRepo) DeleteAgent(ctx context.Context, projectID, agentID string) e
 		}
 	}
 	return tx.Commit(ctx)
+}
+
+// AgentHost returns the host an agent is linked to ("" for none) and whether it
+// is bound to it, nil when that is not known (migration 000148).
+func (r *EBPFRepo) AgentHost(ctx context.Context, agentID string) (hostID string, bound *bool, err error) {
+	err = r.pool.QueryRow(ctx,
+		`SELECT COALESCE(host_id::text, ''), host_bound FROM agents WHERE deleted_at IS NULL AND id = $1`, agentID,
+	).Scan(&hostID, &bound)
+	return hostID, bound, err
+}
+
+// BoundAgentIDs lists the live agents bound to a host.
+func (r *EBPFRepo) BoundAgentIDs(ctx context.Context, projectID, hostID string) ([]string, error) {
+	rows, err := r.pool.Query(ctx,
+		`SELECT id::text FROM agents WHERE deleted_at IS NULL AND project_id = $1 AND host_id = $2 AND host_bound`, projectID, hostID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
 // GetAgentHostID returns the host_id linked to an agent, or "" if none.

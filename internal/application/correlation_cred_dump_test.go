@@ -176,3 +176,45 @@ func TestApplyCorrelationSetsIncidentMITRE(t *testing.T) {
 		t.Fatalf("plain connect MITRE = %s %s", tech, tac)
 	}
 }
+
+// A refused open read nothing, so it starts no credential chain. A result of 0
+// is also an open whose result is not known yet, and a chain the agent kills or
+// one of the customer's own keeps every open it matches.
+func TestCredDumpChainLeavesOutRefusedOpens(t *testing.T) {
+	builtin := func(action string) *CorrelationRule {
+		r := CanonicalBuiltinCorrelationRule("Credential_Dump_Exfiltration_Chain")
+		r.Action = action
+		return r
+	}
+	custom := builtin("")
+	custom.Technique = ""
+	for _, c := range []struct {
+		what  string
+		rules []*CorrelationRule // nil: the built-ins
+		ret   int                // of the open
+		conn  int                // of the connect
+		want  int
+	}{
+		{"denied", nil, -13, 0, 3},
+		{"no such file", nil, -2, 0, 3},
+		{"descriptor", nil, 3, 0, 4},
+		{"result not known", nil, 0, 0, 4},
+		// A non-blocking connect returns EINPROGRESS: it still left the host.
+		{"connect in progress", nil, 3, -115, 4},
+		{"kill chain", []*CorrelationRule{builtin(CorrelationActionKill)}, -13, 0, 4},
+		{"custom chain", []*CorrelationRule{custom}, -13, 0, 4},
+	} {
+		project := "refused " + c.what
+		if c.rules != nil {
+			Correlations().SetRules(project, c.rules)
+		}
+		t.Cleanup(func() { Correlations().Reset(project) })
+		read := &TraceEventPayload{EventName: "openat", Comm: "python3", Filename: "/etc/shadow", PID: 7, ProcessStartNS: "1", RetVal: c.ret, Severity: 3}
+		send := &TraceEventPayload{EventName: "connect", Comm: "python3", Addr: "203.0.113.7", PID: 7, ProcessStartNS: "1", RetVal: c.conn, Severity: 3}
+		escalateCompletedChains(read, "agent", project)
+		escalateCompletedChains(send, "agent", project)
+		if send.Severity != c.want {
+			t.Errorf("%s: the connect has severity %d, want %d", c.what, send.Severity, c.want)
+		}
+	}
+}

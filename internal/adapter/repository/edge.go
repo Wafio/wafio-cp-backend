@@ -19,6 +19,7 @@ import (
 // copies (migration 000127). Every query matches the project.
 type EdgeRepo struct {
 	pool *pgxpool.Pool
+	gate *bundleGate
 }
 
 // The parts of the edge settings, as the agent names them in EdgeStatus. "redirects" is the main host
@@ -26,6 +27,8 @@ type EdgeRepo struct {
 // is the list of paths with their own backend in the route; the agent says nothing about it in
 // EdgeStatus, only in Hello, so it is not in agentserver's list of reported parts.
 const (
+	// EdgeApp stands for the application itself: refused when the agent could not take its settings.
+	EdgeApp           = "app"
 	EdgeRedirects     = "redirects"
 	EdgeCompression   = "compression"
 	EdgeStaticFiles   = "static_files"
@@ -167,18 +170,19 @@ func admitEdgeMove(ctx context.Context, q queryer, projectID, appID, agentID str
 }
 
 // UpdateEdgeFeatures stores what the WAF agent reported in Hello: whether it applies each part of the
-// edge settings, paths with their own backend and the body_spool key. Called on every connect, so
+// edge settings, paths with their own backend, the body_spool, fingerprint_headers_any_peer and
+// verify_crawler_addresses keys, the bot score and the policy choices. Called on every connect, so
 // an agent replaced by an older build goes back to false. An unchanged row is not written, as in
 // UpdateAgentFeatures.
-func (r *EdgeRepo) UpdateEdgeFeatures(ctx context.Context, projectID, agentID string, redirects, compression, staticFiles, cache, pathUpstreams, bodySpool bool) error {
+func (r *EdgeRepo) UpdateEdgeFeatures(ctx context.Context, projectID, agentID string, redirects, compression, staticFiles, cache, pathUpstreams, bodySpool, fingerprintHeaders, crawlerAddresses, botScore, policyChoices bool) error {
 	if r == nil || r.pool == nil {
 		return nil
 	}
-	_, err := r.pool.Exec(ctx, `UPDATE agents SET edge_redirects = $3, edge_compression = $4, edge_static_files = $5, edge_cache = $6, path_upstreams = $7, body_spool = $8
+	_, err := r.pool.Exec(ctx, `UPDATE agents SET edge_redirects = $3, edge_compression = $4, edge_static_files = $5, edge_cache = $6, path_upstreams = $7, body_spool = $8, fingerprint_headers = $9, crawler_addresses = $10, bot_score = $11, policy_choices = $12
 		WHERE deleted_at IS NULL AND id = $1 AND project_id = $2
-		  AND (edge_redirects, edge_compression, edge_static_files, edge_cache, path_upstreams, body_spool)
-		      IS DISTINCT FROM ($3::boolean, $4::boolean, $5::boolean, $6::boolean, $7::boolean, $8::boolean)`,
-		agentID, projectID, redirects, compression, staticFiles, cache, pathUpstreams, bodySpool)
+		  AND (edge_redirects, edge_compression, edge_static_files, edge_cache, path_upstreams, body_spool, fingerprint_headers, crawler_addresses, bot_score, policy_choices)
+		      IS DISTINCT FROM ($3::boolean, $4::boolean, $5::boolean, $6::boolean, $7::boolean, $8::boolean, $9::boolean, $10::boolean, $11::boolean, $12::boolean)`,
+		agentID, projectID, redirects, compression, staticFiles, cache, pathUpstreams, bodySpool, fingerprintHeaders, crawlerAddresses, botScore, policyChoices)
 	return err
 }
 
@@ -370,6 +374,9 @@ func (r *EdgeRepo) UpdateDelivery(ctx context.Context, projectID, appID string, 
 		} else if err := tx.QueryRow(ctx, `SELECT generation FROM waf_agent_bundles WHERE agent_id = $1`, out.AgentID).Scan(&out.Generation); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return DeliveryUpdate{}, err
 		}
+	}
+	if err := r.gate.admit(ctx, tx, projectID, appID); err != nil {
+		return DeliveryUpdate{}, err
 	}
 	return out, tx.Commit(ctx)
 }

@@ -9,6 +9,7 @@ import (
 	"github.com/wafio/wafio-cp-backend/internal/adapter/repository"
 	"github.com/wafio/wafio-cp-backend/internal/domain"
 	"github.com/wafio/wafio-cp-backend/internal/validate"
+	"github.com/wafio/wafio-cp-backend/shared/tracefilter"
 )
 
 // DetectionRulesHandler handles CRUD for per-host trace detection rules.
@@ -182,10 +183,25 @@ func validateDetectionRuleInput(in detectionRuleInput, projectID, hostID string)
 		Priority:         priority,
 		Tags:             in.Tags,
 	}
-	if err := candidate.Validate(); err != nil {
+	err := errors.Join(errLongText(candidate.Name, candidate.Description), errLargeRule(candidate, nil), errBehaviourCondition(candidate))
+	if err == nil {
+		err = candidate.Validate()
+	}
+	if err != nil {
 		return domain.DetectionRule{}, &ruleInputError{code: "INVALID_RULE", msg: err.Error(), err: err}
 	}
 	return candidate, nil
+}
+
+// errBehaviourCondition refuses a "behaviour" condition in a user's rule: ingest reads it from the built-in
+// rules only, so another rule with one would never do anything.
+func errBehaviourCondition(rule domain.DetectionRule) error {
+	for _, c := range rule.Conditions {
+		if c.Field == tracefilter.BehaviourField {
+			return errors.New(`the "behaviour" condition is used by the built-in rules only; turn those on or off instead`)
+		}
+	}
+	return nil
 }
 
 // Update updates a detection rule. Built-in rules only allow toggling enabled.
@@ -248,6 +264,9 @@ func (h *DetectionRulesHandler) Update(c fiber.Ctx) error {
 	}
 
 	if !existing.BuiltIn {
+		if err := errors.Join(errLongText(update.Name, update.Description), errLargeRule(update, existing), errBehaviourCondition(update)); err != nil {
+			return invalidInput(c, "INVALID_RULE", err)
+		}
 		if err := update.Validate(); err != nil {
 			return invalidInput(c, "INVALID_RULE", err)
 		}

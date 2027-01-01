@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"strings"
 	"time"
@@ -126,12 +127,23 @@ func (h *AgentCredentialHandler) Provision(c fiber.Ctx) error {
 	clientCertPEM, clientKeyPEM, cerr := certutil.GenerateClientCert(
 		[]byte(ca.CertPEM), []byte(ca.KeyPEM), clientValidity,
 	)
+	if errors.Is(cerr, certutil.ErrCAExpired) {
+		return c.Status(fiber.StatusConflict).JSON(fiber.Map{"error": "The certificate authority of this control plane has expired, so a new credential could not connect.", "code": "CA_EXPIRED"})
+	}
 	if cerr != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
 			"error": "failed to sign client cert",
 		})
 	}
 
+	// The certificate can end before the days asked for, with the CA.
+	validUntil, nerr := certutil.ParseNotAfter(clientCertPEM)
+	if nerr != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
+			"error": "failed to sign client cert",
+		})
+	}
+	validityDays = int(time.Until(validUntil).Round(time.Hour).Hours() / 24)
 	// The credential and its audit row commit together: a client
 	// certificate is never trusted without an audit entry.
 	userID, _ := c.Locals("user_id").(string)
@@ -160,7 +172,7 @@ func (h *AgentCredentialHandler) Provision(c fiber.Ctx) error {
 		Fingerprint: cred.CertFingerprintSHA256,
 		ServerHint:  h.grpcEndpoint(),
 		CreatedAt:   cred.CreatedAt.Format(time.RFC3339),
-		ValidUntil:  time.Now().Add(clientValidity).Format(time.RFC3339),
+		ValidUntil:  validUntil.Format(time.RFC3339),
 	})
 }
 
